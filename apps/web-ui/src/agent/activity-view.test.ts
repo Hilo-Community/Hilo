@@ -21,7 +21,7 @@ const button = (label: string, click: () => void) => {
 const actions = { openLocation: vi.fn(), answer: vi.fn() };
 const timeline = (tools: ToolCard[]) => tools.map(({ id }) => ({ type: "tool" as const, id }));
 
-function setup(tools: ToolCard[]) {
+function setup(tools: ToolCard[], extra: Partial<AgentState> = {}) {
   const root = document.createElement("div");
   document.body.append(root);
   const view = new ConversationView();
@@ -29,6 +29,7 @@ function setup(tools: ToolCard[]) {
     ...new AgentStore(() => {}).getState(),
     tools,
     timeline: timeline(tools),
+    ...extra,
   };
   const render = (next: AgentState = state) => view.render(root, next, button, actions);
   render();
@@ -74,7 +75,16 @@ describe("work groups", () => {
     expect(activityEntries(timeline([edit]), new Map([[edit.id, edit]]))[0]?.type).toBe("tool");
   });
 
-  it("says Working… and stays open while it is the turn's latest step, then Worked for", () => {
+  it("hides the MCP relay's echo of a call the agent shows itself, unless it was refused", () => {
+    const own = tool("exec-1", "execute");
+    const echo = tool("mcp-1", "query_local_mcp");
+    const refused = tool("mcp-2", "query_local_mcp", "denied");
+    const all = [own, echo, refused];
+    const [work] = activityEntries(timeline(all), new Map(all.map((t) => [t.id, t])));
+    expect(work?.type === "work" && work.tools.map((t) => t.id)).toEqual(["exec-1", "mcp-2"]);
+  });
+
+  it("says Working… and stays open while it is the turn's latest step, then how many steps it completed", () => {
     const timed = (id: string, kind: string, startedAt: number, durationMs: number) => ({
       ...tool(id, kind),
       startedAt,
@@ -93,7 +103,8 @@ describe("work groups", () => {
       busy: false,
       tools: [timed("a", "read", 1_000, 500), timed("b", "execute", 2_000, 9_200)],
     });
-    expect(header(root).textContent).toContain("Worked for 10s");
+    expect(header(root).textContent).toContain("Read 1 file, ran 1 command");
+    expect(header(root).title).toBe("Worked for 10s");
     expect(header(root).getAttribute("aria-expanded")).toBe("false");
     root.remove();
   });
@@ -106,7 +117,7 @@ describe("work groups", () => {
     const root = document.createElement("div");
     const view = new ConversationView();
     const render = () => view.render(root, store.getState(), button, actions);
-    const live = () => root.querySelector(".hilo-agent-live")?.textContent;
+    const live = () => root.querySelector(".hilo-agent-live-label")?.textContent;
     const update = (u: Record<string, unknown>) => store.enqueue({ type: "update", update: u });
 
     store.enqueue({ type: "message", role: "user", text: "check the logs" });
@@ -137,7 +148,7 @@ describe("work groups", () => {
 
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found it" } });
     render();
-    expect(header(root).textContent).toContain("Worked");
+    expect(header(root).textContent).toMatch(/Read|Searched|Ran|Called/);
     expect(header(root).getAttribute("aria-expanded")).toBe("false");
 
     update({
@@ -207,10 +218,18 @@ describe("work groups", () => {
   });
 
   it("stays open while a tool waits for permission, and keeps a failure visible in its row", () => {
-    const { root } = setup([tool("a", "read", "pending")]);
+    const asked = { type: "permission" as const, id: "p", reason: "Read a.ts?", options: [] };
+    const { root } = setup([tool("a", "read", "pending")], { permissions: [asked] });
     expect(root.querySelector(".hilo-agent-work")?.getAttribute("data-status")).toBe("pending");
     expect(header(root).getAttribute("aria-expanded")).toBe("true");
     root.remove();
+    // Without a question on screen, "pending" only means its input is still being written.
+    const writing = setup([tool("a", "read", "pending")]);
+    expect(writing.root.querySelector(".hilo-agent-work")?.getAttribute("data-status")).toBe(
+      "running",
+    );
+    expect(writing.root.textContent).not.toContain("!");
+    writing.root.remove();
     const failed = setup([tool("b", "execute", "failed")]);
     expect(failed.root.querySelector(".hilo-agent-work")?.getAttribute("data-status")).toBe(
       "failed",
@@ -247,6 +266,27 @@ describe("work groups", () => {
     view.render(root, state, button, actions);
     expect(root.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
     root.remove();
+  });
+});
+
+describe("a command that ends", () => {
+  it("folds at once when its output arrives with its end, so the conversation never jolts", () => {
+    const view = new ToolCardView(document);
+    const running = { ...tool("cmd", "execute", "running"), command: "ls -a" };
+    view.update(running, vi.fn());
+    expect(view.card.element.dataset.open).toBe("true");
+    // The whole output and the end in one update: folded without the animation.
+    view.update({ ...running, status: "done", output: ".\n..\n01.cpp\n" }, vi.fn());
+    expect(view.card.element.dataset.open).toBe("false");
+    expect(view.card.element.dataset.instant).toBe("");
+  });
+  it("still animates a fold when nothing new arrived with it", () => {
+    const view = new ToolCardView(document);
+    const running = { ...tool("cmd", "execute", "running"), command: "ls", output: "a\n" };
+    view.update(running, vi.fn());
+    view.update({ ...running, status: "done" }, vi.fn());
+    expect(view.card.element.dataset.open).toBe("false");
+    expect(view.card.element.dataset.instant).toBeUndefined();
   });
 });
 

@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { AgentPanel } from "./panel.js";
 import { type AgentHost, AgentStore } from "./store.js";
 
+const openLink = vi.fn(async (_url: string) => undefined);
 const host: AgentHost = {
+  openLink,
   start: vi.fn(async () => ({
     prompt: vi.fn(),
     cancel: vi.fn(),
@@ -16,7 +18,7 @@ const settle = async () => {
 };
 
 describe("files the agent mentions", () => {
-  it("open in the editor at their line, and nothing else is opened", async () => {
+  it("open in the editor at their line; web pages open in the browser", async () => {
     const open = vi.fn(async () => undefined);
     const store = new AgentStore((callback) => callback());
     const panel = new AgentPanel(
@@ -51,8 +53,17 @@ describe("files the agent mentions", () => {
     ref?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     expect(open).toHaveBeenCalledTimes(2);
-    // A web address is only shown: clicking it opens nothing.
+    // A web address opens in the browser, through the Host; never anything but http(s).
     panel.element.querySelector<HTMLElement>(".hilo-agent-link")?.click();
+    await settle();
+    expect(openLink).toHaveBeenCalledWith("https://example.com");
+    const script = document.createElement("span");
+    script.className = "hilo-agent-link";
+    script.dataset.url = "javascript:alert(1)";
+    panel.element.querySelector(".hilo-agent-output")?.append(script);
+    script.click();
+    await settle();
+    expect(openLink).toHaveBeenCalledTimes(1);
     // The panel checks again what it is about to open.
     for (const path of ["/etc/passwd", "../secret", "C:\\x"]) {
       const forged = document.createElement("button");

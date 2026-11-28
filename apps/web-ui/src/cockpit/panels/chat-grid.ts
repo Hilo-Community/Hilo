@@ -18,7 +18,9 @@ import { type AgentBadgeInputs, nextAgentBadge } from "../../stores/session-stat
 import { SETTINGS_ICON } from "../../theme/icons.js";
 import { ChatComposer, type NativeChatHost } from "../../ui/chat-composer.js";
 import { reconcile } from "../../ui/dom-utils.js";
+import { attachMarquee } from "../../ui/marquee.js";
 import { IncrementalMarkdownCache, renderChatMessage } from "../../ui/stream-renderer.js";
+import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS, uiText } from "../../ui/ui-strings.js";
 import { VirtualChatMessageListRenderer } from "../../ui/virtualizer.js";
 import {
@@ -93,6 +95,16 @@ interface ChatCellNodes {
  * place, so token streaming does not rebuild anything. The split containers are only rebuilt
  * when the shape of the layout changes; a resize just updates the sizes.
  */
+/** A chat without an agent: its messages, composer and status in one pane. */
+interface NativePane {
+  wrapper: HTMLElement;
+  composer: ChatComposer;
+  status: HTMLElement;
+  requestId: string | undefined;
+  /** The thin overlay scrollbar of the messages, on the pane's right edge. */
+  scrollbar?: { scroller: HTMLElement; bar: ThinScrollbar };
+}
+
 export class ChatGrid {
   readonly element: HTMLElement;
   private readonly grid: HTMLElement;
@@ -121,15 +133,7 @@ export class ChatGrid {
   /** One pane per terminal session, alive for as long as the session exists (any group). */
   private readonly panes = new Map<string, TerminalPane>();
   private readonly agentPanes = new Map<string, AgentPanel>();
-  private readonly nativePanes = new Map<
-    string,
-    {
-      wrapper: HTMLElement;
-      composer: ChatComposer;
-      status: HTMLElement;
-      requestId: string | undefined;
-    }
-  >();
+  private readonly nativePanes = new Map<string, NativePane>();
   private readonly newPanelMenu: NewPanelMenu;
   private readonly restoredChats: Set<string>;
   private readonly stopOpenRequests: (() => void) | undefined;
@@ -634,6 +638,9 @@ export class ChatGrid {
         );
         this.agentPanes.set(chat.chatId, pane);
         pane.store.subscribe((state, prevState) => {
+          // The agent named its session: that name becomes the panel's and the sidebar's.
+          if (state.sessionTitle && state.sessionTitle !== prevState.sessionTitle)
+            this.stores.applyAgentTitle(chat.chatId, state.sessionTitle);
           const tab = this.stores.zone3.getState().chats.find((c) => c.chatId === chat.chatId);
           const current = tab?.kind === "agent" ? tab.statusBadge : undefined;
           const badge = nextAgentBadge(badgeInputs(prevState), badgeInputs(state), current);
@@ -675,6 +682,16 @@ export class ChatGrid {
       const pane = this.nativePanes.get(chat.chatId) ?? this.createNativePane(chat.chatId);
       if (pane.wrapper.parentElement !== cell.el) cell.el.append(pane.wrapper);
       if (cell.messages.parentElement !== pane.wrapper) pane.wrapper.prepend(cell.messages);
+      if (pane.scrollbar?.scroller !== cell.messages) {
+        pane.scrollbar?.bar.destroy();
+        pane.scrollbar = {
+          scroller: cell.messages,
+          bar: attachThinScrollbar(pane.wrapper, cell.messages, "y", {
+            alignToScroller: true,
+            followContent: true,
+          }),
+        };
+      }
       this.renderNativeMessages(cell.messages, messages);
       this.updateNativeComposer(chat.chatId);
     } else {
@@ -725,7 +742,7 @@ export class ChatGrid {
       (query) => this.mentionPaths(this.stores.navigation.getState().projectPath, query),
     );
     wrapper.append(status, composer.element);
-    const pane = { wrapper, status, composer, requestId: undefined };
+    const pane: NativePane = { wrapper, status, composer, requestId: undefined };
     this.nativePanes.set(chatId, pane);
     return pane;
   }
@@ -807,6 +824,7 @@ export class ChatGrid {
   private removeNativePane(chatId: string): void {
     this.cancelNativePrompt(chatId);
     this.nativePanes.get(chatId)?.composer.destroy();
+    this.nativePanes.get(chatId)?.scrollbar?.bar.destroy();
     this.nativePanes.delete(chatId);
   }
 
@@ -870,6 +888,8 @@ export class ChatGrid {
     titleIconWrap.append(titleIcon, titleStatusDot);
     const titleText = doc.createElement("span");
     title.append(titleIconWrap, titleText);
+    // A long title fades at its edge and glides along under the pointer.
+    attachMarquee(titleText);
     const actions = doc.createElement("div");
     actions.className = "hilo-chat-cell-actions";
     const action = (className: string, icon: string, label: string, run: () => void) => {

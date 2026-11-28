@@ -13,10 +13,33 @@ export function toolVariant(kind: string): ToolVariant {
   if (kind === "edit" || kind === "delete") return "diff";
   return "simple";
 }
+/** A title that names only the tool ("Terminal"), not what this call does. */
+function genericTitle(title: string): boolean {
+  const text = title.trim().toLowerCase();
+  return !text || text === "terminal" || text === UI_STRINGS.agent.toolCall.toLowerCase();
+}
 export function toolLabel(tool: ToolCard): { verb: string; target: string } {
   const verbs = UI_STRINGS.agent.toolVerbs;
   const kind = Object.hasOwn(verbs, tool.kind) ? (tool.kind as keyof typeof verbs) : "other";
   const tense = tool.status === "running" ? 1 : tool.status === "done" ? 2 : 0;
+  if (tool.kind === "execute" && !tool.edit) {
+    // A command moved to the background keeps running after the call returned.
+    if (tool.background && tool.status === "done")
+      return {
+        verb: UI_STRINGS.agent.inBackground,
+        target: tool.description ?? tool.command ?? "",
+      };
+    // What the agent says the command is for reads better than the shell line itself, which
+    // stays in the card's body.
+    if (tool.description) return { verb: "", target: tool.description };
+    // The command is still being written: the agent has only said it will use a terminal.
+    if (
+      !tool.command &&
+      genericTitle(tool.title) &&
+      (tool.status === "pending" || tool.status === "running")
+    )
+      return { verb: "", target: UI_STRINGS.agent.preparingCommand };
+  }
   const target = tool.edit?.path ?? tool.locations[0]?.path ?? tool.command ?? tool.title;
   return {
     verb: verbs[kind][tense],
@@ -93,6 +116,12 @@ export class CardView {
     autoOpen = false,
     /** A file card shows the icon of that file's type instead of the kind's. */
     file?: string,
+    /**
+     * The body changed in this same update: if the card folds by itself now, it folds at once.
+     * Animated, the fold would start from the new, never-seen content (a command's whole output
+     * arriving with its end), so the conversation would grow by it and shrink back: a jolt.
+     */
+    bodyChanged = false,
   ): void {
     this.element.dataset.status = status;
     this.icon.className = `hilo-agent-card-icon${file ? ` explorer-icon ${fileTreeIconColor(file)}` : ""}`;
@@ -115,9 +144,19 @@ export class CardView {
     this.state.setAttribute("aria-hidden", "true");
     this.header.disabled = !hasBody;
     this.chevron.hidden = !hasBody;
-    this.setOpen(hasBody && (this.userOpen ?? autoOpen));
+    const open = hasBody && (this.userOpen ?? autoOpen);
+    const folding = !open && this.element.dataset.open === "true" && this.userOpen === undefined;
+    this.setOpen(open, folding && bodyChanged);
   }
-  private setOpen(open: boolean): void {
+  private setOpen(open: boolean, instant = false): void {
+    if (instant) {
+      this.element.dataset.instant = "";
+      const win = this.element.ownerDocument.defaultView;
+      const clear = () => delete this.element.dataset.instant;
+      if (win?.requestAnimationFrame)
+        win.requestAnimationFrame(() => win.requestAnimationFrame(clear));
+      else clear();
+    }
     this.element.dataset.open = String(open);
     this.header.setAttribute("aria-expanded", String(open));
     // Inert removes closed descendants from keyboard navigation while CSS animates the grid.
@@ -260,6 +299,7 @@ export class ToolCardView {
         (variant === "command" && (this.failed || tool.status === "running")) ||
         (thinking ? tool.status === "running" : !!tool.reason),
       iconPath ? baseName(iconPath) : undefined,
+      tool.output !== this.previous?.output,
     );
     if (iconPath) this.card.header.title = iconPath;
     this.previous = tool;

@@ -42,6 +42,7 @@ fn installed_gateway_transport_smoke() {
             ..Default::default()
         },
         false,
+        agent_registry::toolchains::HostToolchains::default(),
         |_| {
             Ok(Some(zeroize::Zeroizing::new(
                 "hilo-synthetic-invalid-key".into(),
@@ -96,6 +97,7 @@ fn installed_gateway_transport_smoke() {
         }),
         // The smoke test checks the launch only: it has no task store for the local MCP server.
         mcp_relay: None,
+        prompt_context: None,
     };
     let mut session = AcpSessionSupervisor::start(
         host,

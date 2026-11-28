@@ -93,6 +93,7 @@ pub fn run() {
             commands::agent::agent_stop_command,
             commands::agent::agent_permission_command,
             commands::agent::agent_elicitation_command,
+            commands::agent::agent_open_link_command,
             commands::agent::agent_terminal_auth_start_command,
             commands::agent::agent_auth_choose_command,
             commands::agent::agent_option_command,

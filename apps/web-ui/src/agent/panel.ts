@@ -1,5 +1,7 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
 import { ChatComposer } from "../ui/chat-composer.js";
+import { ChatScroll } from "../ui/chat-scroll.js";
+import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import { authChoiceCard, authenticationCards } from "./auth-panel.js";
 import { ConversationView } from "./conversation-view.js";
@@ -38,6 +40,10 @@ export class AgentPanel {
   private readonly composer: ChatComposer;
   private readonly start: HTMLButtonElement;
   private readonly output: HTMLElement;
+  /** The thin overlay scrollbar of the conversation, on the panel's right edge. */
+  private readonly scrollbar: ThinScrollbar;
+  /** Follows the answer as it is written, and brings a sent message to the top. */
+  private readonly scroll: ChatScroll;
   private readonly conversation = new ConversationView();
   private readonly error: HTMLElement;
   private readonly status: HTMLElement;
@@ -77,6 +83,15 @@ export class AgentPanel {
     this.output.className = "hilo-agent-output";
     // A file the agent mentions (`[App.jsx](<src/App.jsx:6>)`) opens in the editor at that line.
     const openReference = (event: Event) => {
+      // A web address the user clicked opens in their browser, never inside the app.
+      const link = (event.target as Element | null)?.closest<HTMLElement>(".hilo-agent-link");
+      const url = link?.dataset.url;
+      if (url && /^https?:\/\/[^\s]+$/i.test(url) && this.host.openLink) {
+        event.preventDefault();
+        const open = this.host.openLink;
+        this.run(() => open(url));
+        return;
+      }
       const ref = (event.target as Element | null)?.closest<HTMLElement>(".hilo-agent-ref");
       const path = ref?.dataset.path;
       const line = Number(ref?.dataset.line);
@@ -129,6 +144,11 @@ export class AgentPanel {
     this.signInBar.className = "hilo-agent-auth-bar";
     this.signInBar.hidden = true;
     this.element.append(this.output, this.signInBar, this.status, this.composer.element, meta);
+    this.scrollbar = attachThinScrollbar(this.element, this.output, "y", {
+      alignToScroller: true,
+      followContent: true,
+    });
+    this.scroll = new ChatScroll(this.output, { userMessages: 'article[data-role="user"]' });
     // Getting ready to type is the user's signal: connect in the background meanwhile, so a
     // restored chat answers its first message as fast as a live one.
     this.composer.element.addEventListener("focusin", () => this.activate());
@@ -149,6 +169,8 @@ export class AgentPanel {
   private submit(text: string): void {
     if (this.pendingPrompt || this.store.getState().busy) return;
     this.pendingPrompt = text;
+    // Once the message is on screen it goes to the top, with room under it for the answer.
+    this.scroll.sending();
     if (this.store.getState().error || this.lost) void this.begin();
     else this.activate();
     this.sendPending();
@@ -399,6 +421,8 @@ export class AgentPanel {
     void this.flushTranscript();
     clearInterval(this.tick);
     this.conversation.dispose();
+    this.scrollbar.destroy();
+    this.scroll.destroy();
     this.options.close();
     this.login.dispose();
     this.generation += 1;

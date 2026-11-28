@@ -10,6 +10,7 @@ export function createTauriAgentHost(invoke: Invoke, channel: () => AgentChannel
       save: (chatId, json) => invoke("agent_transcript_save_command", { chatId, payload: json }),
       remove: (chatId) => invoke("agent_transcript_delete_command", { chatId }),
     },
+    openLink: (url) => invoke("agent_open_link_command", { url }),
     signOut: (installedAgentId) =>
       invoke("agent_account_sign_out_command", { agentId: installedAgentId }),
     async start(config, onEvent) {

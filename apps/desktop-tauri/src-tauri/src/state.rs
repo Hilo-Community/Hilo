@@ -17,6 +17,8 @@ use crate::bridge::DesktopBinaryEditorBridge;
 pub(crate) struct AgentEntry {
     pub(crate) gate: WorkspaceTrustGate,
     pub(crate) session: Arc<Mutex<judge_orchestrator::acp::AcpSessionSupervisor>>,
+    /// The chat's persistent worktree slot, when the session belongs to a saved chat.
+    pub(crate) slot: Option<String>,
 }
 
 /// A terminal and the root of the workspace it was opened in.

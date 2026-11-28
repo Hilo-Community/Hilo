@@ -52,7 +52,9 @@ describe("agent Markdown", () => {
   });
   it("never makes a link that navigates, and drops what could run", () => {
     const web = renderInline("[docs](https://example.com/a?b=1)");
-    expect(web).toBe('<span class="hilo-agent-link" title="https://example.com/a?b=1">docs</span>');
+    expect(web).toBe(
+      '<span role="link" tabindex="0" class="hilo-agent-link" data-url="https://example.com/a?b=1" title="https://example.com/a?b=1">docs</span>',
+    );
     expect(web).not.toContain("<a ");
     for (const bad of [
       "[x](javascript:alert(1))",
@@ -101,7 +103,7 @@ describe("agent Markdown", () => {
   });
   it("shows a bare web address as a link, but not file names that look like domains", () => {
     expect(renderInline("see https://example.com/x now")).toBe(
-      'see <span class="hilo-agent-link" title="https://example.com/x">https://example.com/x</span> now',
+      'see <span role="link" tabindex="0" class="hilo-agent-link" data-url="https://example.com/x" title="https://example.com/x">https://example.com/x</span> now',
     );
     expect(renderInline("edit README.md and App.swift")).toBe("edit README.md and App.swift");
   });

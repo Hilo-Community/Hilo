@@ -1,6 +1,7 @@
 //! ACP Host entry points: the Tauri commands of the agent panel. Native dialogs provide the
 //! human decision; signing stays in Rust. Starting a session lives in `session_start`, the
 //! sign-in pages the Host opens in `login_pages`.
+mod acp_trace;
 mod login_pages;
 mod session_start;
 #[cfg(all(test, target_os = "macos"))]
@@ -246,6 +247,32 @@ pub async fn agent_elicitation_command(
     agent
         .answer_elicitation(request_id, action)
         .map_err(|e| e.to_string())
+}
+
+/// A web address from a chat that the user clicked: only a plain http(s) page, with no
+/// credentials in it, is handed to the system browser. Nothing runs inside the app's webview.
+fn web_link(text: &str) -> Result<tauri::Url, &'static str> {
+    if text.len() > 4096 {
+        return Err("This link is too long to open");
+    }
+    let url = tauri::Url::parse(text).map_err(|_| "This is not a web address")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().map_or(true, str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Only web pages (http or https) open from a chat");
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+pub fn agent_open_link_command(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = web_link(&url)?;
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|_| "Could not open the link in the browser".to_string())
 }
 
 #[tauri::command]
@@ -529,5 +556,27 @@ mod tests {
         assert!(check_launch("agent", &[]).is_err());
         assert!(check_launch(program, &vec![String::new(); MAX_LAUNCH_ARGS + 1]).is_err());
         assert!(check_launch(program, &["x".repeat(MAX_LAUNCH_BYTES)]).is_err());
+    }
+
+    #[test]
+    fn only_plain_web_pages_open_from_a_chat() {
+        assert_eq!(
+            web_link("https://example.com/a?b=1").unwrap().as_str(),
+            "https://example.com/a?b=1"
+        );
+        assert!(web_link("http://example.com").is_ok());
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "tauri://localhost",
+            "ftp://example.com",
+            "https://user:secret@example.com",
+            "https://user@example.com",
+            "not a url",
+            "",
+        ] {
+            assert!(web_link(bad).is_err(), "{bad} must not open");
+        }
+        assert!(web_link(&format!("https://example.com/{}", "a".repeat(5000))).is_err());
     }
 }

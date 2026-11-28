@@ -48,18 +48,44 @@
   outline: 2px solid var(--agent-focus);
   outline-offset: 2px;
 }
+/* The conversation scrolls across the panel's whole width, so its thin overlay scrollbar sits on
+   the panel's right edge; the text stays in a centred column of the content width. */
 .hilo-agent-output {
   box-sizing: border-box;
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: var(--agent-content-width);
-  margin: 0 auto;
-  overflow: auto;
+  margin: 0;
+  padding-inline: max(12px, calc((100% - var(--agent-content-width)) / 2 + 12px));
+  /* Only up and down: something wide (a long path, a code block, a negative margin) never
+     slides the whole conversation sideways; wide content scrolls inside its own box. */
+  padding-bottom: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-x: none;
+  /* The view is placed by `chat-scroll.ts`; the browser's own anchoring would move it as well
+     when a block above changes height, and the two corrections fight. */
+  overflow-anchor: none;
+  scrollbar-width: none;
   user-select: text;
+}
+.hilo-agent-output::-webkit-scrollbar {
+  display: none;
+}
+/* After the last message: a fixed margin, so the end never sits against the composer, and,
+   under a message just sent, room for the answer so the message can sit at the top
+   (`--chat-room`, set by `chat-scroll.ts`). A spacer inside the content, not padding: padding
+   would set the scroller's own minimum height in its flex column, and the room, sized to the
+   view, would then grow the view it is sized to. */
+.hilo-agent-output::after {
+  content: "";
+  display: block;
+  height: calc(48px + var(--chat-room, 0px));
 }
 .hilo-agent-output article {
   margin-bottom: 12px;
+  /* A long path or address breaks onto the next line instead of running past the edge. */
+  overflow-wrap: anywhere;
 }
 .hilo-agent-output article p,
 .hilo-agent-output article ul,
@@ -507,6 +533,10 @@
   grid-template-rows: 0fr;
   visibility: hidden;
   transition: grid-template-rows 180ms ease, visibility 180ms;
+}
+/* A card that folds in the same update its content changed folds at once (`CardView`). */
+.hilo-agent-card[data-instant] > .hilo-agent-card-disclosure {
+  transition: none;
 }
 .hilo-agent-card[data-open="true"] > .hilo-agent-card-disclosure {
   grid-template-rows: 1fr;
@@ -1314,9 +1344,11 @@
 }
 .hilo-agent-work > .hilo-agent-card-header > .hilo-agent-card-chevron {
   order: -1;
-  margin: 0 6px 0 0;
+  margin: 0;
 }
+/* The chevron sits close to its label: the two read as one control. */
 .hilo-agent-panel .hilo-agent-work > .hilo-agent-card-header {
+  gap: 4px;
   min-height: 28px;
   color: var(--color-text-muted);
   font-size: var(--agent-reading-size);
@@ -1349,7 +1381,11 @@
  * at every moment; only the brightness moves.
  */
 .hilo-agent-live-label,
-.hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb {
+.hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb,
+.hilo-agent-activity[data-status="running"]
+  > .hilo-agent-card-header
+  .hilo-agent-card-verb:empty
+  + .hilo-agent-card-target {
   --shimmer-base: var(--color-text-muted);
   --shimmer-peak: var(--color-text-primary);
   background-image: linear-gradient(
@@ -1383,7 +1419,11 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .hilo-agent-live-label,
-  .hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb {
+  .hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb,
+  .hilo-agent-activity[data-status="running"]
+    > .hilo-agent-card-header
+    .hilo-agent-card-verb:empty
+    + .hilo-agent-card-target {
     animation: none;
     background-image: none;
     color: var(--color-text-muted);
@@ -1563,6 +1603,33 @@
   .hilo-agent-card-body {
   padding: 2px 0 8px;
 }
+/* A title the agent wrote ("Read the session module") stands alone, without a verb before it. */
+.hilo-agent-card-verb:empty {
+  display: none;
+}
+/* Read by screen readers, not shown: the live line's phase while it shows a playful word. */
+.hilo-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* After a few quiet seconds, how long it has been, after "Thinking…". */
+.hilo-agent-live-time {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+/* A short line right before some work is that step's heading: quieter, close to its tools. */
+.hilo-agent-output article.hilo-agent-step-note {
+  margin-bottom: 2px;
+  color: var(--color-text-secondary, var(--color-text-muted));
+}
 /* The live line sits on the same rhythm. */
 .hilo-agent-live {
   min-height: var(--agent-row-height);
@@ -1571,11 +1638,13 @@
 
 /* Under a finished answer: Copy and Retry as small round buttons, and how long the turn took.
    It fades in once the turn ends, as the answer settles. */
+/* Copy and Retry sit at the right edge of the answer; how long the turn took stays on the left. */
 .hilo-agent-response-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
-  margin: 2px 0 16px -6px;
+  margin: 2px -6px 16px 0;
   animation: hilo-agent-actions-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .hilo-agent-panel .hilo-agent-response-actions > .hilo-agent-response-action {
@@ -1607,7 +1676,8 @@
   display: none;
 }
 .hilo-agent-response-actions > .hilo-agent-turn-time {
-  margin: 0 0 0 8px;
+  order: -1;
+  margin: 0 auto 0 0;
   font-size: 12.5px;
 }
 @keyframes hilo-agent-actions-in {
@@ -1629,5 +1699,39 @@
 @keyframes hilo-agent-actions-fade {
   from {
     opacity: 0;
+  }
+}
+
+/* When each block began ("14:27"), in the margin on its left while the pointer is over it. Only
+   where the margin is wide enough to hold it without touching the text. */
+@container (min-width: 900px) {
+  .hilo-agent-output > [data-time] {
+    position: relative;
+  }
+  .hilo-agent-output > [data-time]::before {
+    content: attr(data-time);
+    position: absolute;
+    top: 0;
+    right: calc(100% + 16px);
+    color: var(--color-text-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: var(--agent-row-height);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+  /* A message's first line is a line of text, not an activity row. */
+  .hilo-agent-output > article[data-time]::before {
+    line-height: calc(var(--agent-reading-size) * var(--agent-reading-line));
+  }
+  /* The reader's own message is a bubble: its time sits just left of it, level with its text. */
+  .hilo-agent-output > article[data-role="user"][data-time]::before {
+    top: 9px;
+    right: calc(100% + 10px);
+  }
+  .hilo-agent-output > [data-time]:hover::before {
+    opacity: 1;
   }
 }
