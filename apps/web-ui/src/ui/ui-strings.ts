@@ -224,6 +224,35 @@ export const UI_STRINGS = {
     thought: "Thought",
     thoughtBriefly: "Thought briefly",
     exploring: "Exploring…",
+    /** Shown in turn while the agent thinks, after "Thinking…": Greek myth, gambling, the kitchen. */
+    thinkingWords: [
+      "Philosophizing…",
+      "Socratizing…",
+      "Consulting the oracle…",
+      "Odysseying…",
+      "Sisyphusing…",
+      "Labyrinthing…",
+      "Eureka-ing…",
+      "Pythagorizing…",
+      "Herculeaning…",
+      "Gambling…",
+      "Rolling the dice…",
+      "Counting cards…",
+      "Doubling down…",
+      "Bluffing…",
+      "Shuffling…",
+      "Spinning the wheel…",
+      "Pondering…",
+      "Ruminating…",
+      "Cogitating…",
+      "Noodling…",
+      "Percolating…",
+      "Marinating…",
+      "Conjuring…",
+      "Divining…",
+    ],
+    preparingCommand: "Preparing command…",
+    inBackground: "In background",
     working: "Working…",
     copyResponse: "Copy response",
     copiedResponse: "Copied",
@@ -332,6 +361,32 @@ export const uiText = {
     ]
       .filter(Boolean)
       .join(", "),
+  completedSteps: (count: number) => `Completed ${count} ${count === 1 ? "step" : "steps"}`,
+  /** "Read 3 files, searched 2 times, ran 1 command". */
+  workSummary: (
+    parts: readonly (readonly ["read" | "search" | "edit" | "fetch" | "run" | "other", number])[],
+  ) => {
+    const plural = (count: number, one: string, many: string) =>
+      `${count} ${count === 1 ? one : many}`;
+    const phrases = parts.map(([action, count]) => {
+      switch (action) {
+        case "read":
+          return `read ${plural(count, "file", "files")}`;
+        case "search":
+          return `searched ${plural(count, "time", "times")}`;
+        case "edit":
+          return `edited ${plural(count, "file", "files")}`;
+        case "fetch":
+          return `fetched ${plural(count, "page", "pages")}`;
+        case "run":
+          return `ran ${plural(count, "command", "commands")}`;
+        default:
+          return `called ${plural(count, "tool", "tools")}`;
+      }
+    });
+    const text = phrases.join(", ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  },
   workedFor: (time: string, waiting?: string) =>
     `Worked for ${time}${waiting ? ` · ${waiting} waiting for you` : ""}`,
   agentOption: (name: string, current: string) => `${name}: ${current}`,

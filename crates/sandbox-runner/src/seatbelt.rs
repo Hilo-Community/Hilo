@@ -55,7 +55,10 @@ const SYSTEM_READ_ROOTS: &[&str] = &[
     "/private/etc/protocols",
     "/private/var/select",
     "/dev",
-    "/Applications/Xcode.app/Contents/Developer",
+    // The whole signed bundle, not only `Contents/Developer`: the compiler driver (`cc`, `xcrun`)
+    // reads its version files and runs `xcodebuild`, which loads the bundle's frameworks and
+    // plug-ins to find the SDK. Needed to link a Rust or C program. It holds no user data.
+    "/Applications/Xcode.app/Contents",
 ];
 /// The only files outside the worktree a process may write.
 const WRITABLE_DEVICES: &[&str] = &["/dev/null", "/dev/dtracehelper", "/dev/tty"];
@@ -162,6 +165,19 @@ pub(crate) fn render_profile(spec: &ValidatedSpec, home: &Path) -> Result<Profil
         .map(|root| format!("(subpath \"{root}\")"))
         .collect();
     let system = system.join(" ");
+    // `stat` of the directories above the system roots (`/Applications/Xcode.app`, ...), and of
+    // the `/var` link, so that `realpath` of a system tool works. Constant text, no parameter.
+    let system_ancestors: BTreeSet<&Path> = SYSTEM_READ_ROOTS
+        .iter()
+        .flat_map(|root| Path::new(root).ancestors().skip(1))
+        .chain([Path::new("/var")])
+        .filter(|ancestor| ancestor.parent().is_some())
+        .collect();
+    let system_ancestors: Vec<String> = system_ancestors
+        .iter()
+        .map(|ancestor| format!("(literal \"{}\")", ancestor.display()))
+        .collect();
+    let system_ancestors = system_ancestors.join(" ");
     let worktree = profile.subpath("WT", &spec.worktree_root);
     let read_only: Vec<String> = spec
         .read_only_paths
@@ -245,7 +261,7 @@ pub(crate) fn render_profile(spec: &ValidatedSpec, home: &Path) -> Result<Profil
         ));
     }
     text.push_str(&format!(
-        "(allow file-read-metadata (literal \"/\") (literal \"/private\") (literal \"/private/etc\") (literal \"/etc\") {system} {})\n",
+        "(allow file-read-metadata (literal \"/\") (literal \"/private\") (literal \"/private/etc\") (literal \"/etc\") {system_ancestors} {system} {})\n",
         ancestors.join(" ")
     ));
     text.push_str(&format!(
@@ -578,6 +594,33 @@ mod tests {
         assert!(profile
             .text
             .contains("(allow network-outbound (remote ip \"localhost:8123\"))"));
+    }
+
+    #[test]
+    fn the_linker_can_resolve_the_developer_tools_but_lists_no_other_application() {
+        let profile = render_profile(&spec(), Path::new("/Users/u")).unwrap();
+        let metadata = profile
+            .text
+            .lines()
+            .find(|line| line.starts_with("(allow file-read-metadata"))
+            .unwrap();
+        // `realpath` of the SDK and the `xcode-select` link (`/var` -> `/private/var`).
+        for literal in [
+            "(literal \"/var\")",
+            "(literal \"/Applications\")",
+            "(literal \"/Applications/Xcode.app\")",
+        ] {
+            assert!(metadata.contains(literal), "{literal}: {metadata}");
+        }
+        assert!(!metadata.contains("(subpath \"/Applications\")"));
+        let read = profile
+            .text
+            .lines()
+            .find(|line| line.starts_with("(allow file-read*"))
+            .unwrap();
+        assert!(read.contains("(subpath \"/Applications/Xcode.app/Contents\")"));
+        assert!(!read.contains("(subpath \"/Applications\")"));
+        assert!(!read.contains("(subpath \"/var\")") && !read.contains("(literal \"/var\")"));
     }
 
     #[test]

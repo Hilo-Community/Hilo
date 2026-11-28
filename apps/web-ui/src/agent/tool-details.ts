@@ -27,6 +27,10 @@ export function isWorktreePath(path: string): boolean {
 
 export interface ToolDetails {
   command?: string;
+  /** What the agent says the call is for ("Read the session module"): the card's title. */
+  description?: string;
+  /** The command was moved to the background: it keeps running after the call returned. */
+  background?: boolean;
   output?: string;
   arguments?: [string, string][];
   exitCode?: number;
@@ -67,6 +71,8 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     details.command = command.slice(0, TOOL_INPUT_LIMIT);
     if (command.length > TOOL_INPUT_LIMIT) details.truncated = true;
   }
+  if (typeof input.description === "string" && input.description.trim())
+    details.description = input.description.trim().replace(/\s+/g, " ").slice(0, 200);
   if (update.rawInput !== undefined) {
     let remaining = TOOL_INPUT_LIMIT;
     details.arguments = [];
@@ -139,6 +145,8 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     }
   }
   if (hasText) details.output = text;
+  // Claude moves a long command to the background and answers at once: it is not finished.
+  if (hasText && BACKGROUND_NOTICE.test(text)) details.background = true;
   // Streaming agents put the output of a running command in `_meta`, a chunk at a time.
   const meta = record(update._meta);
   const chunk = record(meta.terminal_output_delta ?? meta.terminal_output);
@@ -151,9 +159,12 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     details.exitCode = exit.exit_code;
   return details;
 }
+/** What Claude's terminal tool answers when it moves a command to the background. */
+const BACKGROUND_NOTICE = /^(?:`{3}\w*\n)?Command running in background with ID:/;
 export function detailsSize(details: ToolDetails): number {
   return (
     (details.command?.length ?? 0) +
+    (details.description?.length ?? 0) +
     (details.output?.length ?? 0) +
     (details.arguments?.reduce((sum, [key, value]) => sum + key.length + value.length, 0) ?? 0) +
     (details.diffs?.reduce(

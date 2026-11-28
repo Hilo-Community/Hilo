@@ -108,6 +108,10 @@
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--md-link) 40%, transparent);
   text-underline-offset: 2px;
+  cursor: pointer;
+}
+.hilo-agent-output .hilo-markdown .hilo-agent-link:hover {
+  text-decoration-color: currentColor;
 }
 
 /* Code: a rounded card with the language and a Copy button in its header. */
@@ -183,35 +187,43 @@
   color: var(--shiki-light, inherit);
 }
 
-/* Tables: rounded, a tinted header, rows separated by hairlines. */
+/* Tables: open and airy, no frame or column rules; rows separated by hairlines that run the
+   whole width of the text, edge to edge with the heading above. Long cells wrap rather than
+   widen the table. */
 .hilo-agent-output article.hilo-markdown table,
 .hilo-markdown table {
-  display: block;
-  width: max-content;
+  display: table;
+  width: 100%;
   max-width: 100%;
   margin: 4px 0 12px;
-  overflow-x: auto;
-  border: 1px solid var(--md-border);
-  border-radius: var(--md-radius);
-  border-collapse: separate;
-  border-spacing: 0;
+  border-collapse: collapse;
   font-size: 0.94em;
 }
 .hilo-agent-output article.hilo-markdown :is(th, td),
 .hilo-markdown :is(th, td) {
-  padding: 6px 12px;
+  padding: 10px 24px 10px 0;
   border: 0;
   border-bottom: 1px solid var(--md-border);
   vertical-align: top;
+  /* Words, code included, wrap whole: with `anywhere` a column's narrowest width is one
+     letter, so the table squeezed short columns letter by letter ("P / r / i / o…",
+     "01.cpp: / 8"). */
+  overflow-wrap: break-word;
+  word-break: normal;
 }
-.hilo-agent-output article.hilo-markdown :is(th, td) + :is(th, td) {
-  border-left: 1px solid var(--md-border);
+.hilo-agent-output article.hilo-markdown :is(th, td) *,
+.hilo-markdown :is(th, td) * {
+  overflow-wrap: inherit;
+}
+.hilo-agent-output article.hilo-markdown :is(th, td):last-child,
+.hilo-markdown :is(th, td):last-child {
+  padding-right: 8px;
 }
 .hilo-agent-output article.hilo-markdown tbody tr:last-child td {
   border-bottom: 0;
 }
 .hilo-agent-output article.hilo-markdown th {
-  background: var(--md-surface);
+  background: transparent;
   color: var(--color-text-primary);
   font-weight: 600;
 }

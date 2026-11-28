@@ -91,6 +91,7 @@ impl Fixture {
                     let _ = tx.send(event);
                 }),
                 mcp_relay: None,
+                prompt_context: None,
             },
             rx,
         )
@@ -1136,4 +1137,37 @@ fn an_untrusted_workspace_never_installs_the_relay() {
     // An untrusted workspace cannot even launch the agent, so the relay is never installed.
     assert!(AcpSessionSupervisor::start(host, f.launch("mcp")).is_err());
     assert!(slot.lock().unwrap().is_none());
+}
+
+fn prompt_texts(rx: &Receiver<AcpEvent>) -> String {
+    loop {
+        if let AcpEvent::Update { update } = next(rx) {
+            if let Some(text) = update["content"]["text"].as_str() {
+                if let Some(texts) = text.strip_prefix("prompt=") {
+                    return texts.to_owned();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn the_hosts_prompt_context_goes_with_the_first_prompt_of_a_session_only() {
+    let f = Fixture::new();
+    let runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink)).unwrap();
+    let (mut host, rx) = f.host(Arc::from(runner));
+    host.prompt_context = Some("no .git here".into());
+    let mut session = AcpSessionSupervisor::start(host, f.launch("context")).unwrap();
+    assert!(matches!(next(&rx), AcpEvent::Ready { .. }));
+    session.prompt("first".into()).unwrap();
+    let first = prompt_texts(&rx);
+    assert!(first.contains("no .git here"), "{first}");
+    assert!(first.ends_with("|first"), "{first}");
+    while !matches!(next(&rx), AcpEvent::Update { update } if update["sessionUpdate"] == "turn_complete")
+    {
+    }
+    session.prompt("second".into()).unwrap();
+    assert_eq!(prompt_texts(&rx), "second");
+    session.stop();
 }

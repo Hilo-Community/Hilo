@@ -14,9 +14,60 @@ export function renderChatMessage(
   article.setAttribute("aria-label", role);
   article.classList.add("hilo-markdown", "prose", "max-w-none");
   if (html.length) {
-    article.innerHTML = html.join("\n");
+    patchBlocks(article, html);
     enhanceCodeBlocks(article);
-  } else article.textContent = text;
+  } else {
+    drawnBlocks.delete(article);
+    if (article.textContent !== text) article.textContent = text;
+  }
+}
+
+/** The Markdown blocks a message shows, and the DOM nodes each one became. */
+interface DrawnBlocks {
+  sources: string[];
+  nodes: Node[][];
+}
+const drawnBlocks = new WeakMap<HTMLElement, DrawnBlocks>();
+
+/**
+ * Replaces only the blocks whose HTML changed. Rewriting the whole message on every streamed
+ * frame destroyed the reader's selection (and the nodes it was anchored in) even in paragraphs
+ * that had long stopped changing; now a selection in a finished block survives the stream.
+ */
+function patchBlocks(article: HTMLElement, html: readonly string[]): void {
+  // Same text as `html.join("\n")`: the line break before each block is part of that block.
+  const sources = html.map((block, index) => (index ? `\n${block}` : block));
+  let drawn = drawnBlocks.get(article);
+  const tracked = drawn?.nodes.reduce((sum, nodes) => sum + nodes.length, 0) ?? 0;
+  // Something else wrote into the article (or nothing was drawn yet): start over.
+  if (
+    !drawn ||
+    tracked !== article.childNodes.length ||
+    drawn.nodes.some((nodes) => nodes.some((node) => node.parentNode !== article))
+  ) {
+    article.replaceChildren();
+    drawn = { sources: [], nodes: [] };
+    drawnBlocks.set(article, drawn);
+  }
+  for (let index = sources.length; index < drawn.nodes.length; index += 1) {
+    for (const node of drawn.nodes[index] ?? []) article.removeChild(node);
+  }
+  drawn.sources.length = Math.min(drawn.sources.length, sources.length);
+  drawn.nodes.length = Math.min(drawn.nodes.length, sources.length);
+  const doc = article.ownerDocument;
+  for (const [index, source] of sources.entries()) {
+    if (drawn.sources[index] === source) continue;
+    const template = doc.createElement("template");
+    template.innerHTML = source;
+    const fresh = Array.from(template.content.childNodes);
+    const old = drawn.nodes[index] ?? [];
+    const before = old[0] ?? drawn.nodes.slice(index + 1).find((nodes) => nodes.length)?.[0];
+    if (before) for (const node of fresh) article.insertBefore(node, before);
+    else article.append(...fresh);
+    for (const node of old) article.removeChild(node);
+    drawn.sources[index] = source;
+    drawn.nodes[index] = fresh;
+  }
 }
 
 const renderMarkdownBlockToHtml = renderMarkdownBlock;

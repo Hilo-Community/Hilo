@@ -29,7 +29,7 @@ export interface Snapshot {
   sessionId?: string;
   draft?: string;
   savedOptions?: readonly SavedAgentOption[];
-  messages: { id: string; role: string; text: string }[];
+  messages: { id: string; role: string; text: string; at?: number }[];
   timeline: TimelineRef[];
   tools: ToolCard[];
   thoughts: Thought[];
@@ -56,7 +56,12 @@ export function serializeTranscript(state: AgentState, agentId: string, draft = 
       ...(draft ? { draft } : {}),
       ...(state.sessionId ? { sessionId: state.sessionId } : {}),
       ...(state.savedOptions?.length ? { savedOptions: state.savedOptions } : {}),
-      messages: state.messages.map(({ id, role, text }) => ({ id, role, text })),
+      messages: state.messages.map(({ id, role, text, at }) => ({
+        id,
+        role,
+        text,
+        ...(at === undefined ? {} : { at }),
+      })),
       timeline: state.timeline,
       tools: withOutput
         ? state.tools
@@ -174,7 +179,8 @@ export function parseTranscript(json: string, agentId: string): Snapshot | null 
     const id = text(item.id, 64);
     const body = text(item.text, MAX_TEXT);
     if (!id || body === null || (item.role !== "user" && item.role !== "assistant")) return [];
-    return [{ id, role: item.role as string, text: body }];
+    const at = time(item.at);
+    return [{ id, role: item.role as string, text: body, ...(at === undefined ? {} : { at }) }];
   });
   const tools = list(data.tools, MAX_TOOLS).flatMap((entry) => tool(entry) ?? []);
   const thoughts = list(data.thoughts, MAX_THOUGHTS).flatMap((entry) => {

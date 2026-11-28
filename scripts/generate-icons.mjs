@@ -18,7 +18,9 @@ import { fileURLToPath } from "node:url";
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "../apps/desktop-tauri");
 const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
 const exportsDir = join(app, "branding/Icon Exports");
-const source = join(exportsDir, "Icon-iOS-Default-1024@1x.png");
+// The app icon uses the Dark appearance (black background); the favicon keeps a light/dark pair.
+const source = join(exportsDir, "Icon-iOS-Dark-1024@1x.png");
+const lightSource = join(exportsDir, "Icon-iOS-Default-1024@1x.png");
 const temporary = mkdtempSync(join(tmpdir(), "hilo-icons-"));
 
 function generate(input, output, ...options) {
@@ -51,20 +53,23 @@ try {
   const platformIcons = join(temporary, "platform");
   const macIcons = join(temporary, "macos");
   const macSource = join(temporary, "macos.svg");
+  const lightFavicon = join(temporary, "light-favicon");
   const darkFavicon = join(temporary, "dark-favicon");
   generate(source, platformIcons);
-  generate(join(exportsDir, "Icon-iOS-Dark-1024@1x.png"), darkFavicon, "--png", "64");
+  generate(lightSource, lightFavicon, "--png", "64");
+  generate(source, darkFavicon, "--png", "64");
 
-  // 824 px of artwork centered in a 1024 px canvas: 100 px of transparency on each side.
+  // 880 px of artwork centered in a 1024 px canvas: 72 px of transparency on each side,
+  // slightly larger than Apple's 824 px grid so the icon does not look small in the Dock.
   // The exported rounded corners, colors and proportions remain part of the original image.
   writeFileSync(
     macSource,
-    `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><image x="100" y="100" width="824" height="824" href="data:image/png;base64,${readFileSync(source).toString("base64")}"/></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><image x="72" y="72" width="880" height="880" href="data:image/png;base64,${readFileSync(source).toString("base64")}"/></svg>`,
   );
   generate(macSource, macIcons);
   copyFileSync(join(macIcons, "icon.icns"), join(platformIcons, "icon.icns"));
   syncFiles(platformIcons, join(app, "src-tauri/icons"));
-  copyFileSync(join(platformIcons, "64x64.png"), join(app, "public/hilo.png"));
+  copyFileSync(join(lightFavicon, "64x64.png"), join(app, "public/hilo.png"));
   copyFileSync(join(darkFavicon, "64x64.png"), join(app, "public/hilo-dark.png"));
 } finally {
   rmSync(temporary, { recursive: true, force: true });

@@ -7,6 +7,10 @@ use serde_json::{json, Value};
 use crate::{ContextBundleAssembler, SqliteWalContextEngine};
 
 const MAX_MESSAGE_BYTES: usize = 1_048_576;
+/// MCP revisions this server implements, oldest first.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
+/// Offered to a client that asks for a revision this server does not know.
+pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 const TOOLS: [&str; 5] = [
     "search_codebase",
     "get_symbol_definition",
@@ -240,13 +244,14 @@ impl LocalMcpServer {
         }
         let result = match method {
             "initialize" => {
-                let version = params
-                    .get("protocolVersion")
-                    .and_then(Value::as_str)
-                    .unwrap_or("2024-11-05");
-                if !["2024-11-05", "2025-03-26", "2025-06-18"].contains(&version) {
-                    return Some(error(id, -32602, "Unsupported protocol version"));
-                }
+                // MCP version negotiation: echo a version this server speaks, otherwise answer
+                // with its latest one and let the client decide whether to disconnect. An error
+                // here makes newer clients (e.g. Claude Code) drop the whole server.
+                let requested = params.get("protocolVersion").and_then(Value::as_str);
+                let version = requested
+                    .and_then(|v| SUPPORTED_PROTOCOL_VERSIONS.iter().find(|s| **s == v))
+                    .copied()
+                    .unwrap_or(LATEST_PROTOCOL_VERSION);
                 self.initialized = true;
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"hilo-context","version":env!("CARGO_PKG_VERSION")}})
             }
