@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
-use crate::acl::Grant;
+use crate::acl::{is_owned_by_current_user, verify_appcontainer_read_execute, Grant};
 use crate::command_line::{build_command_line, build_environment_block};
 use crate::container::Container;
 use crate::job::{Job, KILLED_EXIT_CODE};
@@ -239,20 +239,30 @@ fn check_config(config: &LaunchConfig) -> io::Result<()> {
     Ok(())
 }
 
+enum ReadGrantKind {
+    UserOwned { path: PathBuf, shallow: bool },
+    ExternalVerified { path: PathBuf },
+}
+
 /// AppContainer access is grant-gated: a deny on the package SID cannot carve a hole
-/// in a recursive allow. Split shares around exclusions, granting their ancestors
-/// only on the directory itself. Every resulting ACL mutation is journaled.
-fn read_grants(config: &LaunchConfig) -> io::Result<Vec<(PathBuf, bool)>> {
+/// in a recursive allow. User-owned shares are split around exclusions and journaled;
+/// non-user-owned system directories are never passed to `SetNamedSecurityInfoW` and are
+/// instead verified read-only for AppContainer read/execute access (fail-closed).
+fn read_grants(config: &LaunchConfig) -> io::Result<Vec<ReadGrantKind>> {
     let denied = config
         .denied_read_paths
         .iter()
         .map(std::fs::canonicalize)
         .collect::<io::Result<Vec<_>>>()?;
-    for writable in &config.writable_dirs {
-        let writable = std::fs::canonicalize(writable)?;
+    let writable_canon = config
+        .writable_dirs
+        .iter()
+        .map(std::fs::canonicalize)
+        .collect::<io::Result<Vec<_>>>()?;
+    for writable in &writable_canon {
         if denied
             .iter()
-            .any(|path| path.starts_with(&writable) || writable.starts_with(path))
+            .any(|path| path.starts_with(writable) || writable.starts_with(path))
         {
             return Err(invalid_input(
                 "a writable share overlaps a forbidden read path",
@@ -269,6 +279,23 @@ fn read_grants(config: &LaunchConfig) -> io::Result<Vec<(PathBuf, bool)>> {
         if denied.iter().any(|denied| path.starts_with(denied)) {
             continue;
         }
+        if !is_owned_by_current_user(&path)? {
+            if denied.iter().any(|denied| denied.starts_with(&path)) {
+                return Err(invalid_input(
+                    "a non-user-owned directory cannot contain forbidden worktree paths",
+                ));
+            }
+            if writable_canon
+                .iter()
+                .any(|writable| writable.starts_with(&path) || path.starts_with(writable))
+            {
+                return Err(invalid_input(
+                    "a writable share overlaps a non-user-owned read-only directory",
+                ));
+            }
+            grants.push(ReadGrantKind::ExternalVerified { path });
+            continue;
+        }
         let shallow = denied.iter().any(|denied| denied.starts_with(&path));
         if shallow {
             // Check before walking: reparse points must never widen the share.
@@ -277,7 +304,7 @@ fn read_grants(config: &LaunchConfig) -> io::Result<Vec<(PathBuf, bool)>> {
                 pending.push(entry?.path());
             }
         }
-        grants.push((path, shallow));
+        grants.push(ReadGrantKind::UserOwned { path, shallow });
     }
     Ok(grants)
 }
@@ -330,7 +357,10 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
     let changed_paths: Vec<_> = config
         .writable_dirs
         .iter()
-        .chain(read_grants.iter().map(|(path, _)| path))
+        .chain(read_grants.iter().filter_map(|grant| match grant {
+            ReadGrantKind::UserOwned { path, .. } => Some(path),
+            ReadGrantKind::ExternalVerified { .. } => None,
+        }))
         .chain(&config.denied_read_paths)
         .cloned()
         .collect();
@@ -348,13 +378,20 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
         changes.grants.push(Grant::prepare(dir, &sid)?);
         changes.grants[index].full_access()?;
     }
-    for (dir, shallow) in &read_grants {
-        let index = changes.grants.len();
-        changes.grants.push(Grant::prepare(dir, &sid)?);
-        if *shallow {
-            changes.grants[index].read_only_shallow()?;
-        } else {
-            changes.grants[index].read_only()?;
+    for grant in &read_grants {
+        match grant {
+            ReadGrantKind::UserOwned { path, shallow } => {
+                let index = changes.grants.len();
+                changes.grants.push(Grant::prepare(path, &sid)?);
+                if *shallow {
+                    changes.grants[index].read_only_shallow()?;
+                } else {
+                    changes.grants[index].read_only()?;
+                }
+            }
+            ReadGrantKind::ExternalVerified { path } => {
+                verify_appcontainer_read_execute(path, &sid)?;
+            }
         }
     }
     for path in &config.denied_read_paths {

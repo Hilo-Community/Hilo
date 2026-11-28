@@ -5,6 +5,7 @@ mod mcp_relay;
 mod options;
 mod protocol;
 mod session;
+mod toolchain;
 
 pub use auth::{AgentCredentials, AuthMethod};
 pub use executor::{AgentToolExecutor, WorkspaceText};
@@ -15,3 +16,4 @@ pub use protocol::{
     MAX_TERMINAL_OUTPUT_BYTES,
 };
 pub use session::{AcpHost, AcpLaunch, AcpOptionPreference, AcpSessionSupervisor, AgentNetwork};
+pub use toolchain::{ResolvedCommand, ToolchainEntry, ToolchainError, ToolchainResolver};

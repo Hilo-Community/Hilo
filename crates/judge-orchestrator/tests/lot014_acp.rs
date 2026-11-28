@@ -73,6 +73,17 @@ impl Fixture {
         }
     }
     fn host(&self, runner: Arc<dyn SandboxRunner>) -> (AcpHost, Receiver<AcpEvent>) {
+        let toolchain = Arc::new(
+            ToolchainResolver::host_default(self.root.path())
+                .expect("host default toolchain"),
+        );
+        self.host_with_toolchain(runner, toolchain)
+    }
+    fn host_with_toolchain(
+        &self,
+        runner: Arc<dyn SandboxRunner>,
+        toolchain: Arc<ToolchainResolver>,
+    ) -> (AcpHost, Receiver<AcpEvent>) {
         let (tx, rx) = mpsc::channel();
         (
             AcpHost {
@@ -86,6 +97,7 @@ impl Fixture {
                 runner,
                 text: Arc::new(Text),
                 shared_read_only_paths: vec![],
+                toolchain,
                 clock: Arc::new(|| 2),
                 events: Arc::new(move |event| {
                     let _ = tx.send(event);
@@ -115,9 +127,20 @@ impl Fixture {
         }
     }
     fn start(&self, mode: &str) -> (AcpSessionSupervisor, Receiver<AcpEvent>) {
+        let toolchain = Arc::new(
+            ToolchainResolver::host_default(self.root.path())
+                .expect("host default toolchain"),
+        );
+        self.start_with_toolchain(mode, toolchain)
+    }
+    fn start_with_toolchain(
+        &self,
+        mode: &str,
+        toolchain: Arc<ToolchainResolver>,
+    ) -> (AcpSessionSupervisor, Receiver<AcpEvent>) {
         let runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink))
             .expect("native sandbox is a blocking requirement");
-        let (host, rx) = self.host(Arc::from(runner));
+        let (host, rx) = self.host_with_toolchain(Arc::from(runner), toolchain);
         let session = AcpSessionSupervisor::start(host, self.launch(mode)).unwrap();
         match next(&rx) {
             AcpEvent::Ready { .. } => {}
@@ -1136,4 +1159,451 @@ fn an_untrusted_workspace_never_installs_the_relay() {
     // An untrusted workspace cannot even launch the agent, so the relay is never installed.
     assert!(AcpSessionSupervisor::start(host, f.launch("mcp")).is_err());
     assert!(slot.lock().unwrap().is_none());
+}
+
+fn bundle_with_fake_tool(worktree: &std::path::Path) -> (tempfile::TempDir, ToolchainResolver, std::path::PathBuf) {
+    let bundle = tempfile::tempdir().unwrap();
+    let bin = bundle.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let tool_name = if cfg!(windows) {
+        "fake-tool.exe"
+    } else {
+        "fake-tool"
+    };
+    let runtime_name = if cfg!(windows) {
+        "fake-runtime.exe"
+    } else {
+        "fake-runtime"
+    };
+    let tool_path = bin.join(tool_name);
+    let runtime_path = bin.join(runtime_name);
+    std::fs::copy(env!("CARGO_BIN_EXE_hilo-acp-test-agent"), &tool_path).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_hilo-acp-test-agent"), &runtime_path).unwrap();
+
+    let mut ro_runtime_dirs = vec![bundle.path().to_path_buf()];
+    let mut synthetic_path_dirs = vec![bin.clone()];
+    #[cfg(windows)]
+    {
+        if let Some(sys_root) = std::env::var_os("SystemRoot") {
+            let system32 = std::path::PathBuf::from(sys_root).join("System32");
+            ro_runtime_dirs.push(system32.clone());
+            synthetic_path_dirs.push(system32);
+        }
+    }
+    #[cfg(unix)]
+    {
+        for dir in ["/usr/bin", "/bin"] {
+            let p = std::path::Path::new(dir);
+            if p.is_dir() {
+                synthetic_path_dirs.push(p.to_path_buf());
+            }
+        }
+    }
+
+    let mut toolchain = ToolchainResolver::empty(worktree).unwrap();
+    toolchain
+        .register(ToolchainEntry {
+            short_name: "fake-tool".into(),
+            program: tool_path.clone(),
+            ro_runtime_dirs,
+            synthetic_path_dirs,
+        })
+        .unwrap();
+    (bundle, toolchain, tool_path)
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    }
+}
+
+#[test]
+fn short_command_runs_in_read_only_sandbox_with_confined_synthetic_path_and_runtime_mounts() {
+    let f = Fixture::new();
+    let (_bundle, toolchain, tool_path) = bundle_with_fake_tool(f.root.path());
+    let canonical_tool = tool_path.canonicalize().unwrap();
+    let (mut session, rx) = f.start_with_toolchain("short-command", Arc::new(toolchain));
+
+    let mut saw_agent_no_path = false;
+    let mut saw_permission_canonical = false;
+    let mut terminal_reply = None;
+    while !(saw_agent_no_path && terminal_reply.is_some()) {
+        match next(&rx) {
+            AcpEvent::Permission { id, reason, .. } => {
+                let canonical_debug = format!("{:?}", canonical_tool.to_string_lossy());
+                assert!(
+                    reason.contains(&canonical_debug)
+                        && !reason.contains(r#"Text("fake-tool")"#),
+                    "permission prompt must expose the canonical resolved path, got: {reason}"
+                );
+                saw_permission_canonical = true;
+                session.answer_permission(id, true).unwrap();
+            }
+            AcpEvent::Update { update } => {
+                let text = update["content"]["text"].as_str().unwrap_or("");
+                if text == "agent-has-path=false" {
+                    saw_agent_no_path = true;
+                } else if text == "agent-has-path=true" {
+                    panic!("synthetic PATH leaked into the main ACP agent process");
+                } else if let Ok(echoed) = serde_json::from_str::<serde_json::Value>(text) {
+                    if echoed["id"] == 10 {
+                        terminal_reply = Some(echoed);
+                    }
+                }
+            }
+            AcpEvent::Stopped { reason, .. } => panic!("session stopped unexpectedly: {reason}"),
+            _ => {}
+        }
+    }
+    assert!(saw_agent_no_path);
+    assert!(saw_permission_canonical);
+    let reply = terminal_reply.unwrap();
+    assert!(
+        reply.get("error").is_none(),
+        "approved short command must succeed, got: {reply}"
+    );
+    assert!(reply["result"]["terminalId"].is_string());
+
+    let snapshot = f.repository.snapshot("task").unwrap();
+    assert!(snapshot.pending_intents.is_empty());
+    let terminal_outcome = snapshot
+        .resolved_intents
+        .values()
+        .find(|outcome| outcome.summary.contains("runtime-ok=from-fake-runtime"))
+        .expect("expected runtime-ok=from-fake-runtime in brokered terminal output");
+    assert!(terminal_outcome.succeeded);
+    session.stop();
+    assert_eq!(f.disk(), "disk text");
+}
+
+#[cfg(unix)]
+#[test]
+fn shebang_script_short_command_resolves_runtime_via_synthetic_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let (bundle, mut toolchain, _) = bundle_with_fake_tool(f.root.path());
+    let bin = bundle.path().join("bin");
+    let script = bin.join("shebang-tool");
+    std::fs::write(&script, "#!/usr/bin/env fake-runtime\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    toolchain
+        .register(ToolchainEntry {
+            short_name: "shebang-tool".into(),
+            program: script,
+            ro_runtime_dirs: vec![bundle.path().to_path_buf()],
+            synthetic_path_dirs: vec![
+                bin,
+                std::path::PathBuf::from("/usr/bin"),
+                std::path::PathBuf::from("/bin"),
+            ],
+        })
+        .unwrap();
+
+    let (mut session, rx) = f.start_with_toolchain("shebang-command", Arc::new(toolchain));
+    let mut saw_agent_no_path = false;
+    let mut terminal_done = false;
+    while !(saw_agent_no_path && terminal_done) {
+        match next(&rx) {
+            AcpEvent::Permission { id, .. } => session.answer_permission(id, true).unwrap(),
+            AcpEvent::Update { update } => {
+                let text = update["content"]["text"].as_str().unwrap_or("");
+                if text == "agent-has-path=false" {
+                    saw_agent_no_path = true;
+                } else if text == "agent-has-path=true" {
+                    panic!("synthetic PATH leaked into the main ACP agent process");
+                } else if let Ok(echoed) = serde_json::from_str::<serde_json::Value>(text) {
+                    if echoed["id"] == 10 {
+                        assert!(echoed.get("error").is_none(), "{echoed}");
+                        terminal_done = true;
+                    }
+                }
+            }
+            AcpEvent::Stopped { reason, .. } => panic!("session stopped: {reason}"),
+            _ => {}
+        }
+    }
+    let snapshot = f.repository.snapshot("task").unwrap();
+    assert!(snapshot
+        .resolved_intents
+        .values()
+        .any(|outcome| outcome.summary.contains("from-fake-runtime")));
+    session.stop();
+}
+
+#[test]
+fn unregistered_short_command_and_host_path_fallback_are_rejected_fail_closed() {
+    let f = Fixture::new();
+    let host_bin = tempfile::tempdir().unwrap();
+    let unregistered = if cfg!(windows) {
+        "host-only-unregistered.exe"
+    } else {
+        "host-only-unregistered"
+    };
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_hilo-acp-test-agent"),
+        host_bin.path().join(unregistered),
+    )
+    .unwrap();
+
+    let prev_path = std::env::var_os("PATH");
+    let augmented_path = std::env::join_paths(
+        std::iter::once(host_bin.path().to_path_buf())
+            .chain(prev_path.iter().flat_map(std::env::split_paths)),
+    )
+    .unwrap();
+    std::env::set_var("PATH", augmented_path);
+    let toolchain = ToolchainResolver::host_default(f.root.path()).unwrap();
+    assert!(toolchain.resolve("host-only-unregistered", vec![]).is_err());
+
+    let empty_toolchain = ToolchainResolver::empty(f.root.path()).unwrap();
+    let (mut session, rx) = f.start_with_toolchain("unregistered-command", Arc::new(empty_toolchain));
+    loop {
+        match next(&rx) {
+            AcpEvent::Permission { .. } => {
+                panic!("unregistered command must fail closed before requesting permission")
+            }
+            AcpEvent::Update { update } => {
+                let text = update["content"]["text"].as_str().unwrap_or("");
+                if let Ok(echoed) = serde_json::from_str::<serde_json::Value>(text) {
+                    if echoed["id"] == 10 {
+                        assert!(echoed.get("error").is_some(), "{echoed}");
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(prev) = prev_path {
+        std::env::set_var("PATH", prev);
+    } else {
+        std::env::remove_var("PATH");
+    }
+    session.stop();
+    assert_eq!(
+        f.repository
+            .snapshot("task")
+            .unwrap()
+            .resolved_intents
+            .len(),
+        1,
+        "only launch ran"
+    );
+}
+
+#[test]
+fn relative_traversal_mutable_dir_and_agent_env_are_rejected_fail_closed() {
+    let f = Fixture::new();
+    let (_bundle, toolchain, _) = bundle_with_fake_tool(f.root.path());
+    let (mut session, rx) = f.start_with_toolchain("bad-terminal-requests", Arc::new(toolchain));
+    let mut errors = 0;
+    while errors < 5 {
+        match next(&rx) {
+            AcpEvent::Permission { .. } => {
+                panic!("invalid terminal request must be rejected before approval")
+            }
+            AcpEvent::Update { update } => {
+                let text = update["content"]["text"].as_str().unwrap_or("");
+                if let Ok(echoed) = serde_json::from_str::<serde_json::Value>(text) {
+                    if echoed.get("error").is_some() {
+                        errors += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    session.stop();
+    assert_eq!(
+        f.repository
+            .snapshot("task")
+            .unwrap()
+            .resolved_intents
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn host_authority_approval_binds_canonical_resolved_command_not_short_name() {
+    use judge_orchestrator::policy::{approval_inputs, Decision, PolicyEngine};
+    let f = Fixture::new();
+    let (_bundle, toolchain, _) = bundle_with_fake_tool(f.root.path());
+    let resolved = toolchain
+        .resolve("fake-tool", vec!["--helper-tool".into(), "call-runtime".into()])
+        .unwrap();
+    let binding_digest = resolved.binding_digest().unwrap();
+
+    let resolved_call = ToolCall {
+        schema_version: CONTRACT_SCHEMA_VERSION,
+        call_id: "10".into(),
+        task_id: f.lease.task_id().into(),
+        tool_name: "run_sandbox_command".into(),
+        validated_args: std::collections::BTreeMap::from([
+            (
+                "program".into(),
+                ToolArgValue::Text(resolved.canonical_program.to_string_lossy().into_owned()),
+            ),
+            ("cwd".into(), ToolArgValue::Text(".".into())),
+            (
+                "args".into(),
+                ToolArgValue::StringList(resolved.args.clone()),
+            ),
+        ]),
+        required_capabilities: vec![ToolCapability::RunSandboxCommand],
+        preconditions: vec![ToolPrecondition {
+            description: format!("resolved-command:{binding_digest}"),
+            required_snapshot_hash: None,
+            requires_human_approval: true,
+        }],
+        idempotency_key: "acp:1:10".into(),
+    };
+
+    let mut unresolved_call = resolved_call.clone();
+    unresolved_call
+        .validated_args
+        .insert("program".into(), ToolArgValue::Text("fake-tool".into()));
+    unresolved_call.preconditions = vec![ToolPrecondition {
+        description: "Host consent for one exact ACP call".into(),
+        required_snapshot_hash: None,
+        requires_human_approval: true,
+    }];
+
+    let (bad_call_hash, plan_hash) = approval_inputs(&f.signed, &unresolved_call).unwrap();
+    let kind = ApprovalActionKind::ExecuteToolCall;
+    let unresolved_approval = f
+        .authority
+        .sign_approval(Approval {
+            schema_version: CONTRACT_SCHEMA_VERSION,
+            approval_id: "acp:10".into(),
+            actor_identity: "Host user".into(),
+            target_env: f.signed.spec.target_env.clone(),
+            action_kind: kind,
+            approved_digest: Approval::compute_action_digest(
+                &bad_call_hash,
+                &plan_hash,
+                &f.signed.spec.target_env,
+                &kind,
+            ),
+            expires_at: 100,
+        })
+        .unwrap();
+
+    let policy = PolicyEngine::new(f.authority.clone());
+    assert!(
+        matches!(
+            policy.evaluate(&f.signed, &resolved_call, &[unresolved_approval], TaskState::Running, 2),
+            Decision::RequiresApproval(_, _)
+        ),
+        "approval signed on unresolved short name must never authorize ResolvedCommand"
+    );
+
+    let (good_call_hash, _) = approval_inputs(&f.signed, &resolved_call).unwrap();
+    let resolved_approval = f
+        .authority
+        .sign_approval(Approval {
+            schema_version: CONTRACT_SCHEMA_VERSION,
+            approval_id: "acp:10".into(),
+            actor_identity: "Host user".into(),
+            target_env: f.signed.spec.target_env.clone(),
+            action_kind: kind,
+            approved_digest: Approval::compute_action_digest(
+                &good_call_hash,
+                &plan_hash,
+                &f.signed.spec.target_env,
+                &kind,
+            ),
+            expires_at: 100,
+        })
+        .unwrap();
+    assert_eq!(
+        policy.evaluate(
+            &f.signed,
+            &resolved_call,
+            &[resolved_approval],
+            TaskState::Running,
+            2
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn cancel_and_stop_cascade_kill_short_command_process_trees() {
+    // 1) Turn cancel kills running command tree while keeping the agent alive.
+    let f = Fixture::new();
+    let (_bundle, toolchain, _) = bundle_with_fake_tool(f.root.path());
+    let (mut session, rx) = f.start_with_toolchain("short-terminal-tree", Arc::new(toolchain));
+    loop {
+        if let AcpEvent::Permission { id, .. } = next(&rx) {
+            session.answer_permission(id, true).unwrap();
+            break;
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.process_ids().len() < 2 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pids = session.process_ids();
+    assert!(pids.len() >= 2);
+    let started = std::time::Instant::now();
+    session.cancel().unwrap();
+    loop {
+        if let AcpEvent::Update { update } = next(&rx) {
+            if update["content"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("terminalId"))
+            {
+                break;
+            }
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // Child command PID is gone; agent PID remains alive until `stop`.
+    assert!(!process_alive(pids[1]), "command child {} survived cancel", pids[1]);
+    session.stop();
+    for pid in pids {
+        assert!(!process_alive(pid), "process {pid} survived stop");
+    }
+
+    // 2) Session stop kills both agent and command tree directly.
+    let f = Fixture::new();
+    let (_bundle, toolchain, _) = bundle_with_fake_tool(f.root.path());
+    let (mut session, rx) = f.start_with_toolchain("short-terminal-tree", Arc::new(toolchain));
+    loop {
+        if let AcpEvent::Permission { id, .. } = next(&rx) {
+            session.answer_permission(id, true).unwrap();
+            break;
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.process_ids().len() < 2 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pids = session.process_ids();
+    session.stop();
+    for pid in pids {
+        assert!(!process_alive(pid), "process {pid} survived stop");
+    }
+    let snapshot = f.repository.snapshot("task").unwrap();
+    assert!(snapshot.pending_intents.is_empty());
+    assert_eq!(snapshot.state, TaskState::Cancelled);
 }

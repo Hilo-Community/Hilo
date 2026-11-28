@@ -1,6 +1,7 @@
 use super::protocol::{
     AcpEvent, ProposedEdit, MAX_FILE_BYTES, MAX_SESSION_ITEMS, MAX_TERMINAL_OUTPUT_BYTES,
 };
+use super::toolchain::{ResolvedCommand, ToolchainResolver};
 use crate::{
     broker::{ExecutionError, ExecutionReport, ToolExecutor},
     budget::BudgetUsage,
@@ -16,11 +17,14 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const RESOLVED_COMMAND_PRECONDITION_PREFIX: &str = "resolved-command:";
 
 /// A trusted Host adapter. Open documents MUST come from host-core's Rope, including unsaved text.
 pub trait WorkspaceText: Send + Sync {
@@ -41,6 +45,8 @@ pub struct AgentToolExecutor {
     limits: ResourceLimits,
     /// Dependency folders the snapshot links to, readable (never writable) by its commands.
     read_only_paths: Vec<PathBuf>,
+    toolchain: Arc<ToolchainResolver>,
+    resolved_commands: Mutex<BTreeMap<String, ResolvedCommand>>,
     /// The agent process itself, killed only when the session stops.
     pub(crate) agent: Mutex<Option<Arc<Mutex<SandboxedChild>>>>,
     /// Running terminal commands, killed when the turn is cancelled too.
@@ -57,6 +63,7 @@ impl AgentToolExecutor {
         runner: Arc<dyn SandboxRunner>,
         limits: ResourceLimits,
         read_only_paths: Vec<PathBuf>,
+        toolchain: Arc<ToolchainResolver>,
         sink: EventSink,
     ) -> Self {
         Self {
@@ -65,12 +72,28 @@ impl AgentToolExecutor {
             runner,
             limits,
             read_only_paths,
+            toolchain,
+            resolved_commands: Mutex::new(BTreeMap::new()),
             agent: Mutex::new(None),
             children: Arc::new(Mutex::new(Vec::new())),
             cancelled: Arc::new(AtomicBool::new(false)),
             proposals: Mutex::new(BTreeMap::new()),
             sink,
         }
+    }
+
+    pub(crate) fn register_resolved(&self, idempotency_key: String, resolved: ResolvedCommand) {
+        self.resolved_commands
+            .lock()
+            .expect("resolved lock")
+            .insert(idempotency_key, resolved);
+    }
+
+    pub(crate) fn clear_resolved(&self, idempotency_key: &str) {
+        self.resolved_commands
+            .lock()
+            .expect("resolved lock")
+            .remove(idempotency_key);
     }
 
     pub fn proposed_edits(&self) -> Vec<ProposedEdit> {
@@ -140,17 +163,71 @@ impl AgentToolExecutor {
         Ok((path.to_string(), text))
     }
 
-    fn command(&self, call: &ToolCall) -> Result<String, ExecutionError> {
-        let mut spec = SandboxSpec::new(&self.root, self.text_arg(call, "program")?);
-        spec.cwd = self.root.join(self.text_arg(call, "cwd")?);
-        spec.args = match call.validated_args.get("args") {
-            Some(ToolArgValue::StringList(args)) => args.iter().map(Into::into).collect(),
-            _ => return Err(ExecutionError::NotStarted("missing args".into())),
-        };
+    fn command_spec(&self, call: &ToolCall) -> Result<SandboxSpec, ExecutionError> {
+        let resolved = self
+            .resolved_commands
+            .lock()
+            .expect("resolved lock")
+            .get(&call.idempotency_key)
+            .cloned()
+            .ok_or_else(|| {
+                ExecutionError::NotStarted("missing resolved toolchain binding".into())
+            })?;
+        if self.text_arg(call, "program")? != resolved.canonical_program.to_string_lossy().as_ref()
+        {
+            return Err(ExecutionError::NotStarted(
+                "program does not match resolved toolchain entry".into(),
+            ));
+        }
+        match call.validated_args.get("args") {
+            Some(ToolArgValue::StringList(args)) if args == &resolved.args => {}
+            _ => {
+                return Err(ExecutionError::NotStarted(
+                    "args do not match resolved toolchain entry".into(),
+                ))
+            }
+        }
+        let expected_digest = resolved
+            .binding_digest()
+            .map_err(|e| ExecutionError::NotStarted(e.to_string()))?;
+        let expected_precondition = format!("{RESOLVED_COMMAND_PRECONDITION_PREFIX}{expected_digest}");
+        if !call
+            .preconditions
+            .iter()
+            .any(|p| p.description == expected_precondition)
+        {
+            return Err(ExecutionError::NotStarted(
+                "approval precondition does not bind ResolvedCommand".into(),
+            ));
+        }
+        self.toolchain
+            .verify_resolved(&resolved)
+            .map_err(|e| ExecutionError::NotStarted(e.to_string()))?;
+
+        let mut spec = SandboxSpec::new(&self.root, &resolved.canonical_program);
+        let cwd_rel = self.text_arg(call, "cwd")?;
+        spec.cwd = PathGuard::verify_within_worktree(&self.root, &self.root.join(cwd_rel))
+            .map_err(|e| ExecutionError::NotStarted(e.to_string()))?;
+        spec.args = resolved.args.iter().map(Into::into).collect();
         // Until LOT-015 applies changes in a checkpoint, terminal tools cannot write source either.
         spec.worktree_read_only = true;
         spec.read_only_paths = self.read_only_paths.clone();
+        for dir in &resolved.ro_runtime_dirs {
+            if !spec.read_only_paths.contains(dir) {
+                spec.read_only_paths.push(dir.clone());
+            }
+        }
+        if !resolved.synthetic_path_dirs.is_empty() {
+            let synthetic_path = std::env::join_paths(&resolved.synthetic_path_dirs)
+                .map_err(|e| ExecutionError::NotStarted(e.to_string()))?;
+            spec.env.insert("PATH".into(), synthetic_path);
+        }
         spec.limits = self.limits;
+        Ok(spec)
+    }
+
+    fn command(&self, call: &ToolCall) -> Result<String, ExecutionError> {
+        let spec = self.command_spec(call)?;
         let child;
         let stdout;
         let stderr;
@@ -166,8 +243,8 @@ impl AgentToolExecutor {
             child = Arc::new(Mutex::new(process));
             children.push(child.clone());
         }
-        let out = thread::spawn(move || read_tail(stdout));
-        let err = thread::spawn(move || read_tail(stderr));
+        let out = spawn_tail_reader(stdout);
+        let err = spawn_tail_reader(stderr);
         let status = loop {
             let status = child
                 .lock()
@@ -179,14 +256,9 @@ impl AgentToolExecutor {
             }
             thread::sleep(Duration::from_millis(5));
         };
-        let output = out
-            .join()
-            .map_err(|_| ExecutionError::Invalid("stdout reader panicked".into()))?
-            .map_err(|e| ExecutionError::Invalid(e.to_string()))?;
-        let errors = err
-            .join()
-            .map_err(|_| ExecutionError::Invalid("stderr reader panicked".into()))?
-            .map_err(|e| ExecutionError::Invalid(e.to_string()))?;
+        let grace_deadline = Instant::now() + DRAIN_GRACE;
+        let output = drain_tail(out, grace_deadline)?;
+        let errors = drain_tail(err, grace_deadline)?;
         self.children
             .lock()
             .expect("children lock")
@@ -195,9 +267,67 @@ impl AgentToolExecutor {
     }
 }
 
+struct TailReader {
+    state: Arc<Mutex<(Vec<u8>, bool)>>,
+    done: mpsc::Receiver<std::io::Result<()>>,
+}
+
+fn spawn_tail_reader(pipe: Option<ChildOutput>) -> TailReader {
+    let state = Arc::new(Mutex::new((Vec::new(), false)));
+    let shared = Arc::clone(&state);
+    let (tx, done) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let result = match pipe {
+            Some(mut pipe) => {
+                let mut buffer = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut buffer) {
+                        Ok(0) => break Ok(()),
+                        Ok(count) => {
+                            let mut guard = shared.lock().expect("tail lock");
+                            guard.0.extend_from_slice(&buffer[..count]);
+                            if guard.0.len() > MAX_TERMINAL_OUTPUT_BYTES {
+                                let excess = guard.0.len() - MAX_TERMINAL_OUTPUT_BYTES;
+                                guard.0.drain(..excess);
+                                guard.1 = true;
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error) => break Err(error),
+                    }
+                }
+            }
+            None => Ok(()),
+        };
+        let _ = tx.send(result);
+    });
+    TailReader { state, done }
+}
+
+fn drain_tail(reader: TailReader, deadline: Instant) -> Result<(Vec<u8>, bool), ExecutionError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match reader.done.recv_timeout(remaining) {
+        Ok(Ok(())) => {
+            let mut guard = reader.state.lock().expect("tail lock");
+            Ok((std::mem::take(&mut guard.0), guard.1))
+        }
+        Ok(Err(error)) => Err(ExecutionError::Invalid(error.to_string())),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            // A detached descendant kept the pipe open past the grace period: return what was
+            // captured without blocking `cancel` or `stop` indefinitely.
+            let mut guard = reader.state.lock().expect("tail lock");
+            Ok((std::mem::take(&mut guard.0), true))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(ExecutionError::Invalid("pipe reader panicked".into()))
+        }
+    }
+}
+
 /// Everything a pipe produces, of which only the last [`MAX_TERMINAL_OUTPUT_BYTES`] are kept:
 /// a verbose command is not killed for its output, and memory stays bounded. The flag says
 /// whether anything was dropped.
+#[cfg(test)]
 fn read_tail(pipe: Option<ChildOutput>) -> std::io::Result<(Vec<u8>, bool)> {
     let mut kept = Vec::new();
     let mut dropped = false;
@@ -373,5 +503,117 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&quiet).unwrap();
         assert_eq!(value["output"], "ok\n");
         assert_eq!(value["truncated"], false);
+    }
+
+    struct DummyText;
+    impl WorkspaceText for DummyText {
+        fn text(&self, _: &str) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    struct DummyRunner;
+    impl SandboxRunner for DummyRunner {
+        fn capabilities(&self) -> sandbox_runner::EngineCapabilities {
+            panic!("unused")
+        }
+        fn run(
+            &self,
+            _: &SandboxSpec,
+        ) -> Result<sandbox_runner::RunOutput, sandbox_runner::SandboxError> {
+            panic!("unused")
+        }
+        fn spawn(
+            &self,
+            _: &SandboxSpec,
+        ) -> Result<SandboxedChild, sandbox_runner::SandboxError> {
+            panic!("unused")
+        }
+    }
+
+    #[test]
+    fn command_spec_mounts_runtime_dirs_confines_synthetic_path_and_blocks_toctou() {
+        use super::super::toolchain::ToolchainEntry;
+        use host_core::{ToolCapability, ToolPrecondition, CONTRACT_SCHEMA_VERSION};
+
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        let runtime_dir = dir.path().join("node-runtime");
+        let bin_dir = runtime_dir.join("bin");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let script = bin_dir.join("npm");
+        std::fs::write(&script, b"#!/usr/bin/env node\n").unwrap();
+
+        let mut resolver = ToolchainResolver::empty(&wt).unwrap();
+        resolver
+            .register(ToolchainEntry {
+                short_name: "npm".into(),
+                program: script.clone(),
+                ro_runtime_dirs: vec![runtime_dir.clone()],
+                synthetic_path_dirs: vec![bin_dir.clone()],
+            })
+            .unwrap();
+
+        let resolved = resolver.resolve("npm", vec!["--version".into()]).unwrap();
+        let digest = resolved.binding_digest().unwrap();
+        let executor = AgentToolExecutor::new(
+            wt.canonicalize().unwrap(),
+            Arc::new(DummyText),
+            Arc::new(DummyRunner),
+            ResourceLimits::default(),
+            vec![],
+            Arc::new(resolver),
+            Arc::new(|_| {}),
+        );
+
+        let call = ToolCall {
+            schema_version: CONTRACT_SCHEMA_VERSION,
+            call_id: "1".into(),
+            task_id: "t".into(),
+            tool_name: "run_sandbox_command".into(),
+            validated_args: BTreeMap::from([
+                (
+                    "program".into(),
+                    ToolArgValue::Text(resolved.canonical_program.to_string_lossy().into_owned()),
+                ),
+                ("cwd".into(), ToolArgValue::Text(".".into())),
+                ("args".into(), ToolArgValue::StringList(vec!["--version".into()])),
+            ]),
+            required_capabilities: vec![ToolCapability::RunSandboxCommand],
+            preconditions: vec![ToolPrecondition {
+                description: format!("{RESOLVED_COMMAND_PRECONDITION_PREFIX}{digest}"),
+                required_snapshot_hash: None,
+                requires_human_approval: true,
+            }],
+            idempotency_key: "acp:1:1".into(),
+        };
+
+        // Missing registered ResolvedCommand -> fail-closed.
+        assert!(executor.command_spec(&call).is_err());
+
+        executor.register_resolved(call.idempotency_key.clone(), resolved.clone());
+        let spec = executor.command_spec(&call).unwrap();
+        assert_eq!(spec.program, resolved.canonical_program);
+        assert!(spec.worktree_read_only);
+        assert!(spec.read_only_paths.contains(&runtime_dir.canonicalize().unwrap()));
+        let expected_path = std::env::join_paths([bin_dir.canonicalize().unwrap()]).unwrap();
+        assert_eq!(spec.env.get(std::ffi::OsStr::new("PATH")), Some(&expected_path));
+
+        // Mismatch between call program (e.g., unresolved short name) and ResolvedCommand -> rejected.
+        let mut bad_call = call.clone();
+        bad_call
+            .validated_args
+            .insert("program".into(), ToolArgValue::Text("npm".into()));
+        assert!(executor.command_spec(&bad_call).is_err());
+
+        // Missing binding precondition -> rejected.
+        let mut unbound_call = call.clone();
+        unbound_call.preconditions.clear();
+        assert!(executor.command_spec(&unbound_call).is_err());
+
+        // TOCTOU binary swap after resolution -> rejected before spawn.
+        std::fs::write(&script, b"#!/usr/bin/env evil\n").unwrap();
+        assert!(executor.command_spec(&call).is_err());
     }
 }

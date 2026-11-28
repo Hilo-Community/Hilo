@@ -90,6 +90,9 @@ fn installed_gateway_transport_smoke() {
             _task: None,
         }),
         shared_read_only_paths: vec![],
+        toolchain: Arc::new(
+            ToolchainResolver::host_default(&root).expect("host default toolchain"),
+        ),
         clock: Arc::new(now),
         events: Arc::new(move |event| {
             let _ = tx.send(event);

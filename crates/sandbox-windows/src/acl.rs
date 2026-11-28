@@ -9,22 +9,28 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{LocalFree, LUID};
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, ACCESS_MODE, DENY_ACCESS,
-    EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT,
-    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    AuthzAccessCheck, AuthzFreeContext, AuthzFreeResourceManager, AuthzInitializeContextFromToken,
+    AuthzInitializeResourceManager, AuthzSetAppContainerInformation, GetNamedSecurityInfoW,
+    SetEntriesInAclW, SetNamedSecurityInfoW, ACCESS_MODE, AUTHZ_ACCESS_REPLY,
+    AUTHZ_ACCESS_REQUEST, AUTHZ_CLIENT_CONTEXT_HANDLE, AUTHZ_RESOURCE_MANAGER_HANDLE,
+    AUTHZ_RM_FLAG_NO_AUDIT, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
+    REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    EqualSid, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
+    GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_EXECUTE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES,
     FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::container::Sid;
-use crate::win::{check_status, link_count, wide_nul};
+use crate::win::{check_bool, check_status, link_count, owned_handle, wide_nul};
 
 /// Memory allocated by the security API, released with `LocalFree`.
 struct LocalMemory(*mut c_void);
@@ -232,5 +238,223 @@ pub(crate) fn revoke_access(dir: &Path, sid: &Sid) -> io::Result<()> {
     match update_dacl(&mut path, sid, REVOKE_ACCESS, 0, 0) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
+    }
+}
+
+struct AuthzResourceManager(AUTHZ_RESOURCE_MANAGER_HANDLE);
+
+impl Drop for AuthzResourceManager {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `AuthzInitializeResourceManager` and is freed once.
+            unsafe { AuthzFreeResourceManager(self.0) };
+        }
+    }
+}
+
+struct AuthzClientContext(AUTHZ_CLIENT_CONTEXT_HANDLE);
+
+impl Drop for AuthzClientContext {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was returned by `AuthzInitializeContextFromToken` and is freed once.
+            unsafe { AuthzFreeContext(self.0) };
+        }
+    }
+}
+
+fn current_process_token() -> io::Result<std::os::windows::io::OwnedHandle> {
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the current process.
+    let process = unsafe { GetCurrentProcess() };
+    let mut raw = ptr::null_mut();
+    // SAFETY: `process` is the current process pseudo-handle and `raw` is a valid out-pointer.
+    check_bool(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) })?;
+    owned_handle(raw)
+}
+
+/// Checks whether `dir` is owned by the current user's SID without modifying any ACL.
+pub(crate) fn is_owned_by_current_user(dir: &Path) -> io::Result<bool> {
+    let token = current_process_token()?;
+    let mut needed = 0u32;
+    // SAFETY: querying required buffer size with null output pointer.
+    unsafe {
+        GetTokenInformation(
+            std::os::windows::io::AsRawHandle::as_raw_handle(&token),
+            TokenUser,
+            ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if needed < std::mem::size_of::<TOKEN_USER>() as u32 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u8; needed as usize];
+    // SAFETY: `buf` has size `needed` as reported by `GetTokenInformation` and `token` is open.
+    check_bool(unsafe {
+        GetTokenInformation(
+            std::os::windows::io::AsRawHandle::as_raw_handle(&token),
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    })?;
+    // SAFETY: `GetTokenInformation(TokenUser)` filled `buf` with a valid `TOKEN_USER` struct.
+    let user_sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+
+    let wide = wide_nul(dir.as_os_str())?;
+    let mut owner_sid: *mut c_void = ptr::null_mut();
+    let mut descriptor: *mut c_void = ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated; only `OWNER_SECURITY_INFORMATION` is read; out-pointers
+    // are valid and `_descriptor` keeps `owner_sid` alive until return.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner_sid,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    check_status(status)?;
+    let _descriptor = LocalMemory(descriptor);
+    if owner_sid.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: both `owner_sid` and `user_sid` point to valid SIDs kept alive by `_descriptor` and `buf`.
+    Ok(unsafe { EqualSid(owner_sid, user_sid) } != 0)
+}
+
+/// Verifies in read-only mode (never calling `SetNamedSecurityInfoW`) that an AppContainer
+/// running with `sid` and zero capabilities holds read/execute access on `dir`.
+pub(crate) fn verify_appcontainer_read_execute(dir: &Path, sid: &Sid) -> io::Result<()> {
+    let wide = wide_nul(dir.as_os_str())?;
+    let mut descriptor: *mut c_void = ptr::null_mut();
+    // SAFETY: `wide` is NUL-terminated and out-pointer `descriptor` is valid; read-only query.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    check_status(status)?;
+    let _descriptor = LocalMemory(descriptor);
+
+    let mut rm_handle: AUTHZ_RESOURCE_MANAGER_HANDLE = ptr::null_mut();
+    // SAFETY: initializing an in-process non-auditing Authz resource manager into `rm_handle`.
+    check_bool(unsafe {
+        AuthzInitializeResourceManager(
+            AUTHZ_RM_FLAG_NO_AUDIT,
+            None,
+            None,
+            None,
+            ptr::null(),
+            &mut rm_handle,
+        )
+    })?;
+    let rm = AuthzResourceManager(rm_handle);
+
+    let token = current_process_token()?;
+    let mut ctx_handle: AUTHZ_CLIENT_CONTEXT_HANDLE = ptr::null_mut();
+    // SAFETY: `token` is a valid `TOKEN_QUERY` handle, `rm.0` is live, `ctx_handle` is valid.
+    check_bool(unsafe {
+        AuthzInitializeContextFromToken(
+            0,
+            std::os::windows::io::AsRawHandle::as_raw_handle(&token),
+            rm.0,
+            ptr::null(),
+            LUID::default(),
+            ptr::null(),
+            &mut ctx_handle,
+        )
+    })?;
+    let ctx = AuthzClientContext(ctx_handle);
+
+    // SAFETY: `ctx.0` is live and `sid.as_ptr()` is a valid immutable AppContainer SID with 0 capabilities.
+    check_bool(unsafe {
+        AuthzSetAppContainerInformation(ctx.0, sid.as_ptr(), 0, ptr::null())
+    })?;
+
+    let desired = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+    let request = AUTHZ_ACCESS_REQUEST {
+        DesiredAccess: desired,
+        ..Default::default()
+    };
+    let mut granted: u32 = 0;
+    let mut error_code: u32 = 0;
+    let mut reply = AUTHZ_ACCESS_REPLY {
+        ResultListLength: 1,
+        GrantedAccessMask: &mut granted,
+        SaclEvaluationResults: ptr::null_mut(),
+        Error: &mut error_code,
+    };
+    // SAFETY: `ctx.0` and `descriptor` are live; `request` and `reply` point to valid stack buffers.
+    check_bool(unsafe {
+        AuthzAccessCheck(
+            0,
+            ctx.0,
+            &request,
+            ptr::null_mut(),
+            descriptor,
+            ptr::null(),
+            0,
+            &mut reply,
+            ptr::null_mut(),
+        )
+    })?;
+    if error_code != 0 || (granted & desired) != desired {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "AppContainer SID lacks read/execute access to non-user-owned directory {}",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn system32_is_not_user_owned_and_verifies_appcontainer_access_without_acl_mutation() {
+        let sys_root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let system32 = PathBuf::from(sys_root).join("System32");
+        assert!(
+            !is_owned_by_current_user(&system32).unwrap(),
+            "System32 must not be treated as user-owned"
+        );
+        let sid = Sid::derive("hilo-acl-check-probe").unwrap();
+        verify_appcontainer_read_execute(&system32, &sid).unwrap();
+    }
+
+    #[test]
+    fn user_owned_temp_dir_without_appcontainer_grant_is_rejected_by_read_only_check() {
+        struct Clean(std::path::PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("hilo-acl-test-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        let _clean = Clean(path.clone());
+        assert!(is_owned_by_current_user(&path).unwrap());
+        let sid = Sid::derive("hilo-acl-check-denied").unwrap();
+        let err = verify_appcontainer_read_execute(&path, &sid).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 }

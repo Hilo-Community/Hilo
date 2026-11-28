@@ -91,8 +91,14 @@ is still the user's decision. Real provider agents are not claimed operational i
 1. ACP filesystem writes normally mean a file was written. Here the response follows policy
    approval and proposal recording only. Client capability metadata declares
    `writesAreProposals`; no application is implied (the Judge applies a change only once the user accepts it).
-2. `terminal/create` needs an absolute `command`: the sandbox never searches `PATH`, so an agent
-   asking for `npm` is refused until the Host resolves programs itself.
+2. `terminal/create` resolves short commands (such as `npm`, `git`, `cargo`) deterministically
+   through the Host's `ToolchainResolver` against approved immutable tool entries without ever
+   reading the Host's `PATH`. `ResolvedCommand` (canonical path, BLAKE3 binary digest, args,
+   read-only runtime mounts and confined synthetic `PATH`) is bound into `HostAuthority`
+   approvals and re-verified before `spawn`. The synthetic `PATH` is strictly confined to
+   `run_sandbox_command` and never propagated to the ACP agent daemon. Unregistered commands,
+   relative/traversal paths, escaping symlinks, mutable locations and agent-supplied `env`
+   entries are refused fail-closed.
 3. No stdio MCP server is ever registered: the agent would spawn it outside the ToolBroker.
    Instead, when the agent advertises `mcpCapabilities.http` and the session has a gateway,
    `session/new.mcpServers` holds one HTTP entry (`hilo`) served by the gateway at `/hilo-mcp`
@@ -106,16 +112,22 @@ is still the user's decision. Real provider agents are not claimed operational i
 4. Files larger than 64 KiB (one journaled summary) cannot be read or proposed; they are refused,
    never cut.
 5. Windows offline ACP sessions use an AppContainer with run-scoped read/execute ACLs for the
-   task snapshot and package shares, and write access only to private runtime directories.
+   user-owned task snapshot and package shares, and write access only to private runtime
+   directories. Non-user-owned system directories (such as `System32` or `Program Files`) are
+   never passed to `SetNamedSecurityInfoW`: `sandbox-windows` checks read/execute access for
+   the AppContainer SID via read-only `AuthzAccessCheck` and refuses fail-closed otherwise.
    Read grants are split around forbidden content, which never inherits a share grant; a
    writable share overlapping forbidden content is rejected. Every ACL change is journaled
    for recovery after a Host crash.
    Windows provider-proxy access and interactive ACP login remain unavailable: the backend
    must enforce the exact proxy endpoint and attach ConPTY to the AppContainer before these
    capabilities can be enabled. There is no user-token fallback. Native behavior needs Windows CI.
-6. The runner's Unix process-group supervision is inherited. Its documented limitation for a
-   descendant deliberately calling `setsid` remains relevant on macOS; tests verify real ordinary
-   child trees and abrupt-host supervision, not arbitrary hostile process-group escape resistance.
+6. Process-tree supervision: Linux uses `CLONE_NEWPID` (`bwrap --unshare-pid --die-with-parent`),
+   Windows uses `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and macOS combines `killpg`
+   with a pre-reap descendant walk (`ps -Ao pid=,ppid=`) plus a bounded pipe drain grace in
+   `acp::executor`. A double-forked descendant calling `setsid()` whose intermediate parent
+   already exited before `kill` remains the documented kernel boundary on macOS due to the
+   absence of PID namespaces.
 7. Proposals/conversation/terminal caches are session-local. Durable broker records survive a
    restart; restoring an ACP conversation or pending proposal after a restart is not implemented.
    Unknown external outcomes retain their recorded intent and require reconciliation; no retry.

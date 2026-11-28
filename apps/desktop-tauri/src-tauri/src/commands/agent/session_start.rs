@@ -405,6 +405,8 @@ pub(super) fn start_session(
     let resume_session_id =
         resume_session_id.filter(|id| worktree_slot.is_some() && !id.is_empty() && id.len() < 256);
     let task = provision_at(&state, &root, id, worktree_slot)?;
+    let toolchain =
+        Arc::new(ToolchainResolver::host_default(&task.worktree).map_err(|e| e.to_string())?);
     // A program inside the workspace runs from the task snapshot, not from the live workspace.
     let program = launch.program;
     let program = program
@@ -440,6 +442,7 @@ pub(super) fn start_session(
         runner,
         text: Arc::new(text),
         shared_read_only_paths: task.shared_packages,
+        toolchain,
         clock: Arc::new(now),
         events: Arc::new(event_sink(
             app.clone(),

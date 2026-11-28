@@ -31,31 +31,62 @@ impl Session {
                 true,
             ),
             "terminal/create" => {
-                if params
-                    .get("env")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty())
-                {
+                let has_env = match params.get("env") {
+                    Some(Value::Array(items)) => !items.is_empty(),
+                    Some(Value::Object(map)) => !map.is_empty(),
+                    Some(Value::Null) | None => false,
+                    Some(_) => true,
+                };
+                if has_env {
                     return Err("Agent environment variables are not accepted".into());
                 }
                 let args: Vec<String> =
                     serde_json::from_value(params.get("args").cloned().unwrap_or(json!([])))
                         .map_err(|_| "Invalid args")?;
-                (
-                    "run_sandbox_command",
-                    ToolCapability::RunSandboxCommand,
-                    BTreeMap::from([
-                        ("program".into(), arg("command")?),
+                let command = text("command")?;
+                let resolved = self
+                    .host
+                    .toolchain
+                    .resolve(&command, args)
+                    .map_err(|e| e.to_string())?;
+                let binding_digest = resolved
+                    .binding_digest()
+                    .map_err(|e| format!("Failed to encode resolved command: {e}"))?;
+                let idempotency_key = format!("acp:{}:{key}", self.host.lease.generation());
+                let call = ToolCall {
+                    schema_version: CONTRACT_SCHEMA_VERSION,
+                    call_id: key.into(),
+                    task_id: self.host.lease.task_id().into(),
+                    tool_name: "run_sandbox_command".into(),
+                    validated_args: BTreeMap::from([
+                        (
+                            "program".into(),
+                            ToolArgValue::Text(
+                                resolved.canonical_program.to_string_lossy().into_owned(),
+                            ),
+                        ),
                         (
                             "cwd".into(),
                             ToolArgValue::Text(
                                 self.relative(params["cwd"].as_str().unwrap_or(".")),
                             ),
                         ),
-                        ("args".into(), ToolArgValue::StringList(args)),
+                        ("args".into(), ToolArgValue::StringList(resolved.args.clone())),
                     ]),
-                    true,
-                )
+                    required_capabilities: vec![ToolCapability::RunSandboxCommand],
+                    preconditions: vec![ToolPrecondition {
+                        description: format!(
+                            "{}{}",
+                            crate::acp::executor::RESOLVED_COMMAND_PRECONDITION_PREFIX,
+                            binding_digest
+                        ),
+                        required_snapshot_hash: None,
+                        requires_human_approval: true,
+                    }],
+                    idempotency_key: idempotency_key.clone(),
+                };
+                self.executor.register_resolved(idempotency_key, resolved);
+                return Ok(call);
             }
             "_hilo/query_local_mcp" => (
                 "query_local_mcp",
@@ -241,6 +272,7 @@ impl Session {
         };
         if let Some(call) = item.call {
             if !allow {
+                self.executor.clear_resolved(&call.idempotency_key);
                 (self.host.events)(AcpEvent::Tool {
                     id: id.into(),
                     kind: call.tool_name,

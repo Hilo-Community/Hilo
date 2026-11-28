@@ -14,6 +14,7 @@ use super::{
     mcp_relay::{self, McpRelay},
     options::{self, AgentOption},
     protocol::*,
+    toolchain::ToolchainResolver,
 };
 use crate::{
     broker::{BrokerError, ExecutionError, ExecutionReport, ToolBroker, ToolExecutor},
@@ -82,6 +83,8 @@ pub struct AcpHost {
     /// and the commands it asks for may read them, never write: without this the links resolve
     /// outside the sandbox and a build or a test cannot find its packages.
     pub shared_read_only_paths: Vec<PathBuf>,
+    /// Hermetic Host toolchain registry for resolving `terminal/create` short commands without `PATH`.
+    pub toolchain: Arc<ToolchainResolver>,
     pub clock: Arc<dyn Fn() -> Millis + Send + Sync>,
     pub events: EventSink,
     /// The Host's local MCP server as a standard HTTP MCP server, offered in `session/new` when
@@ -163,6 +166,7 @@ impl AcpSessionSupervisor {
             host.runner.clone(),
             launch.limits,
             host.shared_read_only_paths.clone(),
+            host.toolchain.clone(),
             host.events.clone(),
         ));
         let program = launch
@@ -765,6 +769,9 @@ impl Session {
         self.permissions.lock().expect("permissions lock").clear();
         let pending = std::mem::take(&mut self.pending);
         for (id, item) in pending {
+            if let Some(call) = item.call.as_ref() {
+                self.executor.clear_resolved(&call.idempotency_key);
+            }
             let result = if item.call.is_none() {
                 Ok(json!({"outcome":{"outcome":"cancelled"}}))
             } else {

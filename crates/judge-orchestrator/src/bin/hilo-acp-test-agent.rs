@@ -9,6 +9,43 @@ fn emit(value: Value) {
 }
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "--helper-runtime" {
+        println!("from-fake-runtime");
+        return;
+    }
+    if mode == "--helper-sleep" {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
+    if mode == "--helper-tool" {
+        let sub = std::env::args().nth(2).unwrap_or_default();
+        match sub.as_str() {
+            "call-runtime" => {
+                let runtime_bin = if cfg!(windows) {
+                    "fake-runtime.exe"
+                } else {
+                    "fake-runtime"
+                };
+                let out = std::process::Command::new(runtime_bin)
+                    .arg("--helper-runtime")
+                    .output()
+                    .expect("fake-runtime must be reachable via synthetic PATH");
+                assert!(out.status.success());
+                let text = String::from_utf8_lossy(&out.stdout);
+                println!("runtime-ok={}", text.trim());
+            }
+            "spawn-tree" => {
+                let exe = std::env::current_exe().unwrap();
+                let mut child = std::process::Command::new(exe)
+                    .arg("--helper-sleep")
+                    .spawn()
+                    .expect("spawn grandchild");
+                let _ = child.wait();
+            }
+            _ => {}
+        }
+        return;
+    }
     if std::env::args().any(|arg| arg == "--fixture-login") {
         use std::io::IsTerminal;
         assert!(io::stdin().is_terminal());
@@ -214,6 +251,52 @@ fn main() {
             10,
             "terminal/create",
             json!({"command":"/bin/sh","args":["-c","sleep 60"],"cwd":"."}),
+        ),
+        "short-command" => {
+            let has_path = std::env::var_os("PATH").is_some();
+            emit(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("agent-has-path={has_path}")}}}}),
+            );
+            request(
+                10,
+                "terminal/create",
+                json!({"command":"fake-tool","args":["--helper-tool","call-runtime"],"cwd":"."}),
+            );
+        }
+        "shebang-command" => {
+            let has_path = std::env::var_os("PATH").is_some();
+            emit(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("agent-has-path={has_path}")}}}}),
+            );
+            request(
+                10,
+                "terminal/create",
+                json!({"command":"shebang-tool","args":["ok"],"cwd":"."}),
+            );
+        }
+        "unregistered-command" => request(
+            10,
+            "terminal/create",
+            json!({"command":"host-only-unregistered","args":[],"cwd":"."}),
+        ),
+        "bad-terminal-requests" => {
+            for (i, params) in [
+                json!({"command":"../escape","args":[],"cwd":"."}),
+                json!({"command":"sub/tool","args":[],"cwd":"."}),
+                json!({"command":format!("{cwd}/src/file.rs"),"args":[],"cwd":"."}),
+                json!({"command":"fake-tool","args":[],"cwd":".","env":["PATH=/evil"]}),
+                json!({"command":"fake-tool","args":[],"cwd":".","env":{"PATH":"/evil"}}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                request(10 + i, "terminal/create", params);
+            }
+        }
+        "short-terminal-tree" => request(
+            10,
+            "terminal/create",
+            json!({"command":"fake-tool","args":["--helper-tool","spawn-tree"],"cwd":"."}),
         ),
         "direct-read" => {
             let read = std::fs::read_to_string("src/file.rs").is_ok();
