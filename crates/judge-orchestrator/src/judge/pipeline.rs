@@ -10,7 +10,7 @@
 //! The commands are the Host's, from the plan: no model output chooses a program or an
 //! argument. What they execute (tests importing the agent's code) runs inside the sandbox.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -31,14 +31,21 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::compiler::{hash, result_digest, CompiledChangeSet};
-use super::diagnostics::{parse_biome, parse_tsc, parse_vitest, vitest_counts, MAX_ITEMS_PER_RUN};
+use super::diagnostics::{
+    parse_biome, parse_compiler_output, parse_tsc, parse_vitest, vitest_counts, MAX_ITEMS_PER_RUN,
+};
+use super::languages::{
+    CheckStrength, LanguageCommand, LanguagePlan, MAX_RUNS_PER_CHECK, NODE_EXTENSIONS,
+};
 use crate::policy::{AuthorityError, HostAuthority, SignedEvidence};
 
-/// A Node.js tool: the absolute program and the arguments before the tool's own.
+/// A tool: the absolute program, the arguments before the tool's own, and the variables it
+/// needs on top of the sandbox's fixed environment (`SDKROOT` for an Xcode compiler).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCommand {
     pub program: PathBuf,
     pub leading_args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// Which checks run and with what. Built by the Host from the trusted workspace.
@@ -52,9 +59,26 @@ pub struct VerificationPlan {
     pub typescript: Option<ToolCommand>,
     /// Run the whole test suite after everything else passed.
     pub full_suite: bool,
+    /// Compilers and syntax checkers of other languages (`languages.rs`).
+    pub languages: LanguagePlan,
     /// Toolchain directories the commands may read, never write.
     pub read_only_paths: Vec<PathBuf>,
     pub limits: ResourceLimits,
+}
+
+impl Default for VerificationPlan {
+    /// Nothing to run: every change stays `🟡`.
+    fn default() -> Self {
+        Self {
+            vitest: None,
+            biome: None,
+            typescript: None,
+            full_suite: false,
+            languages: LanguagePlan::default(),
+            read_only_paths: Vec::new(),
+            limits: ResourceLimits::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -65,6 +89,10 @@ pub enum StepKind {
     /// Changed UI components mounted in the sandbox (`LOT-016`).
     Preview,
     FullSuite,
+    /// A compiler that type-checks the changed files of another language (`languages.rs`).
+    Compile,
+    /// A parser of another language: it finds broken code and proves nothing more.
+    Syntax,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +317,7 @@ impl JudgePipeline {
             })?;
         }
         let mut read_only = self.plan.read_only_paths.clone();
+        read_only.extend(self.plan.languages.read_only_paths.iter().cloned());
         for store in &worktree.shared_package_stores {
             if let Ok(real) = store.source.canonicalize() {
                 read_only.push(real);
@@ -349,6 +378,11 @@ impl JudgePipeline {
                 args.extend(["check", "--reporter=json", "--colors=off"].map(OsString::from));
                 args.extend(lintable.iter().map(|path| OsString::from(path.as_str())));
                 let step = context.biome_step(biome, args)?;
+                if step.passed {
+                    steps
+                        .covered
+                        .extend(lintable.iter().map(|path| (*path).clone()));
+                }
                 report(&mut steps, step);
             }
         }
@@ -357,7 +391,54 @@ impl JudgePipeline {
                 let mut args = typescript.leading_args.clone();
                 args.extend(["--noEmit", "-p", ".", "--pretty", "false"].map(OsString::from));
                 let step = context.typescript_step(typescript, args)?;
+                if step.passed {
+                    steps.covered.extend(
+                        request
+                            .files
+                            .keys()
+                            .filter(|path| is_typescript(path))
+                            .cloned(),
+                    );
+                }
                 report(&mut steps, step);
+            }
+        }
+        for command in &self.plan.languages.commands {
+            let files: Vec<&str> = request
+                .files
+                .keys()
+                .map(String::as_str)
+                .filter(|path| command.check.covers(path))
+                .collect();
+            if files.is_empty() {
+                continue;
+            }
+            let runs: Vec<Vec<&str>> = if command.check.per_file() {
+                files.iter().map(|file| vec![*file]).collect()
+            } else {
+                vec![files.clone()]
+            };
+            for (index, run) in runs.iter().enumerate() {
+                if index == MAX_RUNS_PER_CHECK {
+                    break;
+                }
+                // A checker that failed without saying where (it could not start, or crashed)
+                // proves nothing either way: its files stay unchecked, never a false `🔴`.
+                match context.language_step(command, run, &files)? {
+                    Some(step) => {
+                        if step.passed && command.check.strength == CheckStrength::Build {
+                            steps
+                                .covered
+                                .extend(run.iter().map(|file| (*file).to_string()));
+                        }
+                        report(&mut steps, step);
+                    }
+                    None => steps.notes.push(note(format!(
+                        "The {} check could not run ({}): these files were not checked.",
+                        command.check.language,
+                        command.tool.program.display()
+                    ))),
+                }
             }
         }
         let components: Vec<String> = request
@@ -387,6 +468,44 @@ impl JudgePipeline {
         Ok(steps)
     }
 
+    /// One note per changed file of a language Hilo knows that no check type-checked.
+    fn unchecked_files(&self, request: &Verification<'_>, all: &Steps) -> Vec<DiagnosticEntry> {
+        let languages = &self.plan.languages;
+        request
+            .files
+            .keys()
+            .filter(|path| !all.covered.contains(*path))
+            .filter_map(|path| {
+                let reason =
+                    if let Some(unchecked) = languages.unchecked.iter().find(|u| u.covers(path)) {
+                        unchecked.reason.clone()
+                    } else if let Some(command) =
+                        languages.commands.iter().find(|c| c.check.covers(path))
+                    {
+                        match command.check.strength {
+                            CheckStrength::Syntax => format!(
+                                "Only the {} syntax was checked: review what this code does.",
+                                command.check.language
+                            ),
+                            CheckStrength::Build => format!(
+                                "The {} check did not pass on this file.",
+                                command.check.language
+                            ),
+                        }
+                    } else if is_node_code(path) {
+                        "No TypeScript checker or linter of this workspace checked this file."
+                            .to_string()
+                    } else {
+                        return None;
+                    };
+                let mut item = note(reason);
+                item.file_path.clone_from(path);
+                Some(item)
+            })
+            .chain(languages.config_error.clone().map(note))
+            .collect()
+    }
+
     fn evidence(&self, request: &Verification<'_>, before: &Checkpoint, all: &Steps) -> Evidence {
         let steps = all.reports.as_slice();
         let file_hashes: Vec<(String, String)> = request
@@ -399,9 +518,16 @@ impl JudgePipeline {
             many => result_digest(many.iter().map(|(p, h)| (p.as_str(), h.as_str()))),
         };
         let mut diagnostics = QualityDiagnosticsSummary::default();
-        for item in steps.iter().flat_map(|step| &step.items) {
+        let unchecked = self.unchecked_files(request, all);
+        for item in steps
+            .iter()
+            .flat_map(|step| &step.items)
+            .chain(&all.notes)
+            .chain(&unchecked)
+        {
             let error = item.severity == DiagnosticSeverity::Error;
             match item.source {
+                _ if item.severity == DiagnosticSeverity::Information => {}
                 DiagnosticSource::Compiler | DiagnosticSource::Vtsls => {
                     if error {
                         diagnostics.vtsls_error_count += 1;
@@ -433,7 +559,10 @@ impl JudgePipeline {
         } else {
             HiloValidationState::FailedRed
         };
-        let verdict = if all.preview_missing && verdict == HiloValidationState::ValidatedGreen {
+        // Code nothing type-checked is never `🟢`, whatever passed on the rest of the change.
+        let verdict = if (all.preview_missing || !unchecked.is_empty())
+            && verdict == HiloValidationState::ValidatedGreen
+        {
             HiloValidationState::ReviewYellow
         } else {
             verdict
@@ -486,6 +615,10 @@ struct Steps {
     preview_report: Option<PreviewRuntimeReport>,
     preview_snapshot: Option<PreviewSnapshot>,
     preview_missing: bool,
+    /// Changed files a check that type-checks them passed on.
+    covered: BTreeSet<String>,
+    /// Why some files could not be checked, for the evidence.
+    notes: Vec<DiagnosticEntry>,
 }
 
 #[derive(Clone, Copy)]
@@ -514,6 +647,7 @@ impl StepContext<'_> {
             ("NO_COLOR".into(), "1".into()),
             ("FORCE_COLOR".into(), "0".into()),
         ]);
+        spec.env.extend(tool.env.iter().cloned());
         let started = Instant::now();
         let output = self.runner.run(&spec)?;
         let exit_code = match output.termination {
@@ -624,6 +758,45 @@ impl StepContext<'_> {
             passed,
             items,
         })
+    }
+
+    /// One run of a language check over `run` (all of `files` when it checks the workspace).
+    /// `None` when it failed without a diagnostic on a checked file.
+    fn language_step(
+        &self,
+        command: &LanguageCommand,
+        run: &[&str],
+        files: &[&str],
+    ) -> Result<Option<StepReport>, JudgeError> {
+        let check = &command.check;
+        let (output, record) = self.run(&command.tool, check.arguments(run))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let named = if check.whole_workspace() { files } else { run };
+        let mut items =
+            parse_compiler_output(&text, named, check.columns, &check.language, &|path| {
+                self.text_of(path)
+            });
+        let errors = items
+            .iter()
+            .any(|item| item.severity == DiagnosticSeverity::Error);
+        let passed = record.exit_code == 0 && !errors;
+        if !passed && !errors {
+            return Ok(None);
+        }
+        self.clean(&mut items);
+        Ok(Some(StepReport {
+            kind: match check.strength {
+                CheckStrength::Build => StepKind::Compile,
+                CheckStrength::Syntax => StepKind::Syntax,
+            },
+            record,
+            passed,
+            items,
+        }))
     }
 
     /// Messages must not depend on where the worktree was: the same failure in two attempts
@@ -805,6 +978,37 @@ fn is_lintable(path: &str) -> bool {
     ]
     .iter()
     .any(|extension| lower.ends_with(extension))
+}
+
+fn is_typescript(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+fn is_node_code(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    NODE_EXTENSIONS
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+/// The code of a note saying why something was not checked (the review shows these notes;
+/// `UNCHECKED_CODE` in `apps/web-ui/src/judge/review-panel.ts`).
+pub const UNCHECKED_NOTE_CODE: &str = "unchecked";
+
+/// An informational note of the evidence: what was not checked, and why.
+fn note(message: String) -> DiagnosticEntry {
+    DiagnosticEntry {
+        file_path: String::new(),
+        span_utf16: Default::default(),
+        line_col: Default::default(),
+        source: DiagnosticSource::Compiler,
+        severity: DiagnosticSeverity::Information,
+        code: UNCHECKED_NOTE_CODE.into(),
+        message,
+    }
 }
 
 /// What failed, independent of timing and location: failing steps and their diagnostics.

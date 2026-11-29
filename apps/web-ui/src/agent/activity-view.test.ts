@@ -75,6 +75,19 @@ describe("work groups", () => {
     expect(activityEntries(timeline([edit]), new Map([[edit.id, edit]]))[0]?.type).toBe("tool");
   });
 
+  it("shows review cards without the internal edit proposal attempts", () => {
+    const failed = { ...tool("exec-1", "execute", "failed"), title: "mcp.hilo.propose_edit" };
+    const relayed = tool("mcp-1", "propose_edit");
+    const edit = {
+      ...tool("edit", "edit"),
+      edit: { id: "edit", path: "a", baseContentHash: "h", oldText: "a", newText: "b" },
+    };
+    const shell = tool("shell", "execute", "failed");
+    const all = [failed, relayed, edit, shell];
+    const entries = activityEntries(timeline(all), new Map(all.map((entry) => [entry.id, entry])));
+    expect(entries.map((entry) => entry.id)).toEqual(["edit", "shell"]);
+  });
+
   it("hides the MCP relay's echo of a call the agent shows itself, unless it was refused", () => {
     const own = tool("exec-1", "execute");
     const echo = tool("mcp-1", "query_local_mcp");

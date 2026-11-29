@@ -17,10 +17,28 @@ export interface NativeChatHost {
   cancel(requestId: string): Promise<void>;
 }
 
+/** Something attached to the next message (a note left on a line of a reviewed change). */
+export interface ComposerAttachment {
+  readonly id: string;
+  /** Where it comes from, e.g. `01.cpp:6`. */
+  readonly label: string;
+  /** What the user wrote, shown on the card. */
+  readonly text: string;
+  /** Clicking the card shows where the note was left. */
+  readonly onOpen?: () => void;
+}
+
+const REMOVE_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+
 /** Keeps the CodeMirror draft mounted while the conversation and transport state change. */
 export class ChatComposer {
   readonly element: HTMLFormElement;
   private readonly input: PromptInput;
+  private readonly attachmentList: HTMLElement;
+  private readonly attached = new Map<string, HTMLElement>();
+  /** Called when the user removes a card with its ×. */
+  onAttachmentRemoved: ((id: string) => void) | null = null;
   private readonly submit: HTMLButtonElement;
   private readonly cancel: HTMLButtonElement;
 
@@ -34,6 +52,10 @@ export class ChatComposer {
     const form = doc.createElement("form");
     form.className = "hilo-agent-composer";
     this.element = form;
+    this.attachmentList = doc.createElement("div");
+    this.attachmentList.className = "hilo-agent-attachments";
+    this.attachmentList.hidden = true;
+    form.append(this.attachmentList);
     this.input = createPromptInput(form, {
       placeholder: UI_STRINGS.agent.ask,
       ariaLabel: UI_STRINGS.agent.prompt,
@@ -58,7 +80,7 @@ export class ChatComposer {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const text = this.input.getText().trim();
-      if (text && !this.submit.disabled) onSend(text);
+      if ((text || this.attached.size > 0) && !this.submit.disabled) onSend(text);
     });
     const bar = doc.createElement("div");
     bar.className = "hilo-agent-bar";
@@ -79,6 +101,62 @@ export class ChatComposer {
     this.submit.hidden = state.busy;
     this.cancel.hidden = !state.busy;
     this.input.setPlaceholder(state.started ? UI_STRINGS.agent.followUp : UI_STRINGS.agent.ask);
+  }
+
+  /** Shows a card above the text; it goes with the next message. */
+  addAttachment(attachment: ComposerAttachment): void {
+    const doc = this.element.ownerDocument;
+    this.attached.get(attachment.id)?.remove();
+    const card = doc.createElement("div");
+    card.className = "hilo-agent-attachment";
+    card.dataset.attachmentId = attachment.id;
+    card.title = attachment.label;
+    const text = doc.createElement("span");
+    text.className = "hilo-agent-attachment-text";
+    text.textContent = attachment.text;
+    const label = doc.createElement("span");
+    label.className = "hilo-agent-attachment-label";
+    label.textContent = attachment.label;
+    const remove = doc.createElement("button");
+    remove.type = "button";
+    remove.className = "hilo-agent-attachment-remove";
+    remove.innerHTML = REMOVE_ICON;
+    remove.setAttribute("aria-label", UI_STRINGS.agent.removeAttachment(attachment.label));
+    remove.addEventListener("click", () => {
+      this.removeAttachment(attachment.id);
+      this.onAttachmentRemoved?.(attachment.id);
+    });
+    card.append(text, label, remove);
+    const open = attachment.onOpen;
+    if (open) {
+      card.classList.add("is-openable");
+      card.tabIndex = 0;
+      card.setAttribute("role", "button");
+      card.setAttribute("aria-label", UI_STRINGS.agent.openAttachment(attachment.label));
+      card.addEventListener("click", (event) => {
+        if (!remove.contains(event.target as Node)) open();
+      });
+      card.addEventListener("keydown", (event) => {
+        if (event.target === card && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          open();
+        }
+      });
+    }
+    this.attached.set(attachment.id, card);
+    this.attachmentList.append(card);
+    this.attachmentList.hidden = false;
+  }
+
+  removeAttachment(id: string): void {
+    this.attached.get(id)?.remove();
+    this.attached.delete(id);
+    this.attachmentList.hidden = this.attached.size === 0;
+  }
+
+  /** Empties the text field (the draft went out with the attachments). */
+  clearText(): void {
+    this.input.setText("");
   }
 
   restoreDraft(text: string): void {

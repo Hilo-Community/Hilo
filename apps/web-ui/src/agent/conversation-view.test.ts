@@ -312,9 +312,48 @@ describe("turn summary and permissions", () => {
     expect(summary.querySelectorAll(".hilo-agent-change-file")).toHaveLength(2);
     const open = actions();
     const again = new ConversationView().elements(document, stateOf(tools), button, open);
-    (again.at(-1)?.querySelector(".hilo-agent-change-file") as HTMLButtonElement).click();
+    const last = again.at(-1);
+    const file = last?.querySelector<HTMLButtonElement>(".hilo-agent-change-file");
+    expect(file?.getAttribute("aria-expanded")).toBe("false");
+    file?.click();
+    expect(file?.getAttribute("aria-expanded")).toBe("true");
+    expect(last?.querySelector(".hilo-agent-diff")?.textContent).toContain("c");
+    expect(
+      [...(last?.querySelectorAll('[data-kind="+"] .hilo-agent-line-number') ?? [])].map(
+        (entry) => entry.textContent,
+      ),
+    ).toEqual(["", "2", "", "3"]);
+    expect(open.openLocation).not.toHaveBeenCalled();
+    last?.querySelector<HTMLButtonElement>(".hilo-agent-change-open")?.click();
     expect(open.openLocation).toHaveBeenCalledWith("src/a.ts", 1);
+    file?.click();
+    expect(last?.querySelector(".hilo-agent-diff")).toBeNull();
   });
+  it("reveals unchanged lines with both revision numbers in the summary diff", () => {
+    const oldText = Array.from({ length: 15 }, (_, index) => `line ${index + 1}`).join("\n");
+    const newText = oldText.replace("line 15", "last line");
+    const preview = diffView(
+      document,
+      diffLines(oldText, newText),
+      "a.ts",
+      { oldText, newText },
+      true,
+    );
+    const gap = preview.querySelector<HTMLButtonElement>("button.hilo-agent-diff-gap");
+    expect(gap?.getAttribute("aria-expanded")).toBe("false");
+    gap?.click();
+    expect(gap?.getAttribute("aria-expanded")).toBe("true");
+    const revealed = preview.querySelectorAll(".hilo-agent-diff-line")[1];
+    expect(
+      [...(revealed?.querySelectorAll(".hilo-agent-line-number") ?? [])].map(
+        (cell) => cell.textContent,
+      ),
+    ).toEqual(["1", "1"]);
+    expect(revealed?.textContent).toContain("line 1");
+    gap?.click();
+    expect(gap?.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("does not summarize a single file", () => {
     const shown = new ConversationView().elements(
       document,

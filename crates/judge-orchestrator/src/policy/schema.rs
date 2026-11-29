@@ -14,6 +14,12 @@ pub(super) fn valid(spec: &TaskSpec, call: &ToolCall) -> bool {
     use ToolCapability::*;
     let (primary, keys): (_, &[&str]) = match call.tool_name.as_str() {
         "read_workspace" => (ReadWorkspace, &["path"]),
+        "propose_edit"
+            if spec.policy.workspace_trusted
+                && spec.target_env == TargetEnvironment::LocalWorktree =>
+        {
+            (WriteWorktree, &["path", "old_text", "new_text"])
+        }
         "write_worktree" => (WriteWorktree, &["path", "content"]),
         "run_sandbox_command" => (RunSandboxCommand, &["program", "cwd", "args"]),
         "query_local_mcp" => (QueryLocalMcp, &["request"]),

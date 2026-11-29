@@ -132,6 +132,9 @@ export function activityEntries(
       if (!tool) continue;
       // Keep the internal review in session state, outside the visible conversation.
       if (tool.title.trim().toLowerCase() === "guardian review") continue;
+      // Edit proposals have their own review cards. The MCP attempts are internal.
+      if (!tool.edit && (tool.kind === "propose_edit" || tool.title === "mcp.hilo.propose_edit"))
+        continue;
       // Hilo's MCP relay echoes each call the agent already reports under its own name
       // ("mcp.hilo.search_codebase"): only a refused one adds something, the reason.
       if (tool.kind === "query_local_mcp" && tool.status !== "denied" && tool.status !== "failed")

@@ -23,10 +23,15 @@ use tauri::{ipc::Channel, Manager};
 
 /// The workspace text the agent reads: the live Rope of an open document (unsaved edits
 /// included), otherwise the file on disk. Reading never opens a document in the editor.
+pub(super) type PendingText = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub(super) struct HostText {
     pub(super) root: PathBuf,
     pub(super) bridge: Arc<Mutex<DesktopBinaryEditorBridge>>,
     pub(super) mcp: Mutex<Option<context_engine::LocalMcpServer>>,
+    /// The chat's pending version of a file (a change the user has not accepted yet), which the
+    /// agent reads in place of the workspace file so it keeps building on its own work.
+    pub(super) pending: Option<PendingText>,
     // Dropped last: the MCP server above closes its database before the task files are removed.
     pub(super) _task: Option<TaskFiles>,
 }
@@ -115,6 +120,12 @@ impl WorkspaceText for HostText {
     fn text(&self, relative: &str) -> Result<String, String> {
         let path = PathGuard::verify_within_worktree(&self.root, &self.root.join(relative))
             .map_err(|e| e.to_string())?;
+        if let Some(text) = self.pending.as_ref().and_then(|pending| pending(relative)) {
+            if text.len() > MAX_FILE_BYTES {
+                return Err("file size limit".into());
+            }
+            return Ok(text);
+        }
         if let Some(text) = self.open_document_text(&path)? {
             return Ok(text);
         }
@@ -211,7 +222,11 @@ fn prompt_context(mcp: bool) -> String {
         text.push_str(
             "\n- The `hilo` MCP server indexes the project: `search_codebase`, \
              `get_symbol_definition`, `get_impact_graph`, `get_diagnostics` and \
-             `build_context_bundle`.",
+             `build_context_bundle`.\n\
+             - To edit an existing file, use the `hilo` MCP tool `propose_edit` with all three fields \
+             in one call: `path`, `old_text`, and `new_text`. \
+             The sandbox copy is read-only. Hilo shows the proposal for review and applies it \
+             only if the user accepts.",
         );
     }
     text
@@ -423,6 +438,10 @@ pub(super) fn start_session(
         .map_err(|e| e.to_string())?;
     let id = state.next_agent_id.fetch_add(1, Ordering::SeqCst);
     let root = gate.workspace_root().to_path_buf();
+    let chat = conversation_id
+        .clone()
+        .filter(|chat| !chat.is_empty() && chat.len() <= 64);
+
     // Keep the path stable for ACP session recovery. Each launch still gets a fresh snapshot
     // and a fresh policy task and lease. No path supplied by the webview is used.
     let worktree_slot = conversation_id
@@ -457,6 +476,7 @@ pub(super) fn start_session(
         super::stop_all(take_sessions_of_slot(&state, slot)?);
     }
     let mut task = provision_at(&state, &root, id, worktree_slot.clone())?;
+    crate::commands::judge::register_agent_chat(&state, id, chat, Some(task.worktree.clone()));
     launch.read_only_paths.extend(shareable_toolchain_paths(
         &runtime.read_only_paths,
         &task.worktree,
@@ -482,7 +502,11 @@ pub(super) fn start_session(
     spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::Proxy { .. });
     let (repository, lease, signed, authority) = start_task(&state, spec)?;
     let runner = sandbox_runner(&state)?;
-    let text = workspace_text(&state, root, task.files)?;
+    let mut text = workspace_text(&state, root, task.files)?;
+    let judge_app = app.clone();
+    text.pending = Some(Box::new(move |path| {
+        crate::commands::judge::pending_text(&judge_app.state::<DesktopAppState>(), id, path)
+    }));
     // The agent can reach only the gateway's loopback port, so the local MCP server is served
     // there, behind its own token; every request still goes through the session's broker.
     let mcp_relay = runtime.gateway.as_ref().map(|gateway| {
@@ -608,6 +632,7 @@ fn workspace_text(
         root,
         bridge: state.bridge.clone(),
         mcp: Mutex::new(None),
+        pending: None,
         _task: Some(files),
     })
 }

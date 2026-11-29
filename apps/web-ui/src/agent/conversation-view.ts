@@ -84,7 +84,12 @@ export class ConversationView {
       ? (callback) => requestAnimationFrame(callback)
       : null,
     private readonly now: () => number = () => performance.now(),
+    private readonly onRevealFinished?: () => void,
   ) {}
+  get hasPendingReveal(): boolean {
+    return this.reveals.size > 0;
+  }
+
   /** Draws a message: a streaming answer that grew is typed out over the next frames. */
   private drawMessage(
     article: HTMLElement,
@@ -145,7 +150,8 @@ export class ConversationView {
         renderChatMessage(article, message.role, part, cache.update(part), true);
       }
     }
-    if (this.reveals.size) this.scheduleReveal();
+    if (this.hasPendingReveal) this.scheduleReveal();
+    else this.onRevealFinished?.();
   }
   elements(
     doc: Document,

@@ -1,5 +1,21 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
 import { ChatComposer } from "../ui/chat-composer.js";
+
+/** A note attached to the next message from outside the chat (a line of a reviewed change). */
+export interface ChatNote {
+  readonly id: string;
+  readonly label: string;
+  /** What the user wrote, shown on the card. */
+  readonly text: string;
+  /** What the agent receives for it, ahead of the message. */
+  readonly prompt: string;
+  /** The note went out with a message. */
+  readonly onSent?: () => void;
+  /** The user removed the card from the message. */
+  readonly onRemoved?: () => void;
+  /** The user clicked the card: show where the note was left. */
+  readonly onOpen?: () => void;
+}
 import { ChatScroll } from "../ui/chat-scroll.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
@@ -38,13 +54,17 @@ export class AgentPanel {
   private readonly unsubscribe: () => void;
   private readonly keeper: TranscriptKeeper | null;
   private readonly composer: ChatComposer;
+  /** Notes that go out with the next message, in the order they were added. */
+  private readonly notes = new Map<string, ChatNote>();
   private readonly start: HTMLButtonElement;
   private readonly output: HTMLElement;
   /** The thin overlay scrollbar of the conversation, on the panel's right edge. */
   private readonly scrollbar: ThinScrollbar;
   /** Follows the answer as it is written, and brings a sent message to the top. */
   private readonly scroll: ChatScroll;
-  private readonly conversation = new ConversationView();
+  private readonly conversation = new ConversationView(undefined, undefined, () => {
+    this.scroll.setStreaming(this.store.getState().busy);
+  });
   private readonly error: HTMLElement;
   private readonly status: HTMLElement;
   private readonly busyMark: HTMLElement;
@@ -112,7 +132,7 @@ export class AgentPanel {
     this.status.append(this.error, this.start);
     this.composer = new ChatComposer(
       doc,
-      (text) => this.submit(text),
+      (text) => this.submitWithNotes(text),
       () => this.run(() => this.handle?.cancel()),
       mentionPaths,
       (text) => this.keeper?.changeDraft(text),
@@ -152,6 +172,11 @@ export class AgentPanel {
     // Getting ready to type is the user's signal: connect in the background meanwhile, so a
     // restored chat answers its first message as fast as a live one.
     this.composer.element.addEventListener("focusin", () => this.activate());
+    this.composer.onAttachmentRemoved = (id) => {
+      const note = this.notes.get(id);
+      this.notes.delete(id);
+      note?.onRemoved?.();
+    };
     this.unsubscribe = store.subscribe(() => {
       this.keeper?.changed();
       this.sendPending();
@@ -164,6 +189,40 @@ export class AgentPanel {
       });
     }
     if (autoStart) void this.begin();
+  }
+  /**
+   * Attaches a note to the next message, as a card above the text. Returns how to take it back
+   * (null once the chat is closed).
+   */
+  attachNote(note: ChatNote): (() => void) | null {
+    if (this.disposed) return null;
+    this.notes.set(note.id, note);
+    this.composer.addAttachment({
+      id: note.id,
+      label: note.label,
+      text: note.text,
+      ...(note.onOpen ? { onOpen: note.onOpen } : {}),
+    });
+    this.activate();
+    return () => {
+      if (!this.notes.delete(note.id)) return;
+      this.composer.removeAttachment(note.id);
+    };
+  }
+
+  /** The user's message, with the attached notes ahead of it. */
+  private submitWithNotes(text: string): void {
+    if (this.notes.size === 0) {
+      this.submit(text);
+      return;
+    }
+    if (this.pendingPrompt || this.store.getState().busy) return;
+    const notes = [...this.notes.values()];
+    this.notes.clear();
+    for (const note of notes) this.composer.removeAttachment(note.id);
+    this.composer.clearText();
+    this.submit([...notes.map((note) => note.prompt), text].filter(Boolean).join("\n\n"));
+    for (const note of notes) note.onSent?.();
   }
   /** Sends `text` as the next prompt, connecting (or reconnecting) first when needed. */
   private submit(text: string): void {
@@ -301,6 +360,7 @@ export class AgentPanel {
   }
   private render(): void {
     const s = this.store.getState();
+    if (s.busy) this.scroll.setStreaming(true);
     this.renderControls(s);
     this.conversation.render(this.output, s, (label, click) => this.button(label, click), {
       openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
@@ -311,6 +371,7 @@ export class AgentPanel {
         }),
       retry: () => this.retry(),
     });
+    this.scroll.setStreaming(s.busy || this.conversation.hasPendingReveal);
     this.renderSignIn(s);
     this.login.fit();
     this.openSignInPages();

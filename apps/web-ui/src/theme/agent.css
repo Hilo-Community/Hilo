@@ -195,6 +195,15 @@
   padding-top: 9px;
   border-radius: 18px;
 }
+/* Cards above the text make it a box too: the pill rounding is only for one line. */
+.hilo-agent-composer:has(> .hilo-agent-attachments:not([hidden])) {
+  padding-top: 10px;
+  padding-left: 10px;
+  border-radius: 18px;
+}
+.hilo-agent-composer:has(> .hilo-agent-attachments:not([hidden])) .cm-editor {
+  padding-left: 4px;
+}
 .hilo-agent-composer.is-multiline .cm-editor {
   flex-basis: 100%;
   padding-right: 7px;
@@ -881,31 +890,90 @@
   border-top: 0;
 }
 
-/* The summary of a turn that edited several files: one row per file. */
-.hilo-agent-panel .hilo-agent-change-file {
+/* A compact list of files with independent, inline previews. */
+.hilo-agent-change-row + .hilo-agent-change-row {
+  border-top: 1px solid var(--card-border);
+}
+.hilo-agent-change-header {
   display: flex;
-  width: 100%;
+  min-width: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 3px 10px;
+  background: var(--color-card);
+}
+.hilo-agent-panel .hilo-agent-change-file,
+.hilo-agent-panel .hilo-agent-change-open,
+.hilo-agent-panel button.hilo-agent-diff-gap {
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
-.hilo-agent-change-file:hover {
-  background: transparent;
-  color: var(--color-text-primary);
-  text-decoration: underline;
+.hilo-agent-panel .hilo-agent-change-file {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
 }
+.hilo-agent-panel .hilo-agent-change-file:hover,
+.hilo-agent-panel .hilo-agent-change-open:hover,
+.hilo-agent-panel button.hilo-agent-diff-gap:hover {
+  color: var(--color-text-primary);
+  background: var(--color-overlay-subtle);
+}
+.hilo-agent-change-file .hilo-agent-card-extra {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.hilo-agent-change-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  transform: rotate(-90deg);
+}
+.hilo-agent-change-file[aria-expanded="true"] .hilo-agent-change-chevron {
+  transform: none;
+}
+.hilo-agent-change-name,
 .hilo-agent-change-path {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hilo-agent-change-name {
+  flex-shrink: 0;
+  max-width: 55%;
+  color: var(--color-text-primary);
+}
+.hilo-agent-change-path {
+  color: var(--color-text-muted);
+  font-size: 0.9em;
+}
+.hilo-agent-panel .hilo-agent-change-open {
+  flex: none;
+  align-self: stretch;
+  padding-inline: 8px;
+}
+.hilo-agent-output .hilo-agent-change-row .hilo-agent-diff {
+  margin: 0;
+  max-height: min(420px, 45vh);
+  overflow: auto;
+  border-radius: 0;
+  background: var(--color-main);
+}
+.hilo-agent-change-row .hilo-agent-line-number {
+  width: 32px;
+  flex-basis: 32px;
+}
+.hilo-agent-panel button.hilo-agent-diff-gap {
+  width: 100%;
+  padding: 3px 8px;
 }
 
 /* Terminal and edit previews share the same surface and header geometry. */
@@ -1734,4 +1802,97 @@
   .hilo-agent-output > [data-time]:hover::before {
     opacity: 1;
   }
+}
+
+/* Notes attached to the next message (a line of a reviewed change): cards above the text. */
+.hilo-agent-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  padding: 0 8px 4px 0;
+}
+.hilo-agent-attachments[hidden] {
+  display: none;
+}
+.hilo-agent-attachment {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 160px;
+  min-height: 72px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-divider);
+  border-radius: 9px;
+  background: var(--color-card, rgba(255, 255, 255, 0.03));
+}
+.hilo-agent-attachment-text {
+  display: -webkit-box;
+  flex: 1;
+  padding-left: 8px;
+  overflow: hidden;
+  border-left: 2px solid var(--color-divider);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.hilo-agent-attachment-label {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-button);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On the card's top-right corner, half outside it. */
+.hilo-agent-panel button.hilo-agent-attachment-remove,
+.hilo-agent-attachment-remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--color-divider);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+  background: var(--color-card);
+  cursor: pointer;
+}
+.hilo-agent-attachment-remove svg {
+  flex: none;
+  width: 10px;
+  min-width: 10px;
+  height: 10px;
+}
+.hilo-agent-attachment-remove:hover {
+  color: var(--color-text-primary);
+}
+.hilo-agent-attachment:hover .hilo-agent-attachment-remove,
+.hilo-agent-panel .hilo-agent-attachment:hover button.hilo-agent-attachment-remove,
+.hilo-agent-attachment-remove:focus-visible {
+  display: inline-flex;
+}
+/* A card that leads to where its note was left (the line of a reviewed change). */
+.hilo-agent-attachment.is-openable {
+  cursor: pointer;
+}
+.hilo-agent-attachment.is-openable:hover,
+.hilo-agent-attachment.is-openable:focus-visible {
+  border-color: var(--color-input-border);
+  background: var(--color-button);
+  outline: none;
 }

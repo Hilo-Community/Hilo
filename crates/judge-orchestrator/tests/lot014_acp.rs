@@ -27,7 +27,12 @@ impl WorkspaceText for Text {
     fn query_local_mcp(&self, request: &str) -> Result<String, String> {
         let request: serde_json::Value =
             serde_json::from_str(request).map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":{"method":request["method"]}}).to_string())
+        let result = if request["method"] == "tools/list" {
+            serde_json::json!({"tools":[{"name":"search_codebase"}]})
+        } else {
+            serde_json::json!({"method":request["method"]})
+        };
+        Ok(serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string())
     }
 }
 struct Fixture {
@@ -1108,6 +1113,62 @@ fn the_mcp_relay_is_offered_only_to_agents_that_speak_http_mcp_and_goes_through_
         .resolved_intents
         .keys()
         .any(|key| key.starts_with("mcp:")));
+    let list: serde_json::Value = serde_json::from_str(
+        &handler(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list["result"]["tools"][0]["name"], "search_codebase");
+    assert_eq!(list["result"]["tools"][1]["name"], "propose_edit");
+
+    let incomplete: serde_json::Value = serde_json::from_str(
+        &handler(r#"{"jsonrpc":"2.0","id":90,"method":"tools/call","params":{"name":"propose_edit","arguments":{"path":"src/file.rs","old_text":"disk text"}}}"#)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(incomplete["result"]["isError"], true);
+    assert_eq!(
+        incomplete["result"]["content"][0]["text"],
+        "Include `new_text` as a string."
+    );
+
+    let propose = |id, path: &str, old: &str| {
+        let request = serde_json::json!({
+            "jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"propose_edit","arguments":{
+                "path":path,"old_text":old,"new_text":"replacement"
+            }}
+        });
+        let reply: serde_json::Value =
+            serde_json::from_str(&handler(&request.to_string()).unwrap().unwrap()).unwrap();
+        reply["result"].clone()
+    };
+    let live = "unsaved 🦀\r\n";
+    assert_eq!(propose(9, "src/secrets/key", live)["isError"], true);
+    assert_eq!(propose(10, "src/missing.rs", live)["isError"], true);
+    let stale = propose(11, "src/file.rs", "disk text");
+    assert_eq!(stale["isError"], true);
+    assert!(stale["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("file changed"));
+    assert!(session.proposed_edits().is_empty());
+
+    assert_eq!(propose(12, "src/file.rs", live)["isError"], false);
+    let edits = session.proposed_edits();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].path, "src/file.rs");
+    assert_eq!(
+        edits[0].base_content_hash,
+        blake3::hash(live.as_bytes()).to_hex().to_string()
+    );
+    assert_eq!(edits[0].new_text, "replacement");
+    assert_eq!(
+        std::fs::read_to_string(f.root.path().join("src/file.rs")).unwrap(),
+        "disk text"
+    );
     session.stop();
 }
 

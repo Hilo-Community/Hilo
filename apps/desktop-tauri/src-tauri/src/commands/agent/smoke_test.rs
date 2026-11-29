@@ -88,6 +88,7 @@ fn installed_gateway_transport_smoke() {
             root,
             bridge: state.bridge.clone(),
             mcp: Mutex::new(None),
+            pending: None,
             _task: None,
         }),
         shared_read_only_paths: vec![],

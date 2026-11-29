@@ -1,4 +1,4 @@
-import { AgentPanel } from "../../agent/panel.js";
+import { AgentPanel, type ChatNote } from "../../agent/panel.js";
 import type { AgentHost, AgentState } from "../../agent/store.js";
 import { type LayoutNode, panel, panelIds, reconcileLayout } from "../../layout/layout-tree.js";
 import { SPINNER_ICON } from "../../settings/agent-marks.js";
@@ -357,6 +357,12 @@ export class ChatGrid {
 
   async flushTranscripts(): Promise<void> {
     await Promise.all(Array.from(this.agentPanes.values(), (pane) => pane.flushTranscript()));
+  }
+
+  /** Attaches a note to the next message of the active agent chat; null when there is none. */
+  attachToActiveAgent(note: ChatNote): (() => void) | null {
+    const chatId = this.stores.zone3.getState().activeChatId;
+    return this.agentPanes.get(chatId)?.attachNote(note) ?? null;
   }
 
   destroy(): void {

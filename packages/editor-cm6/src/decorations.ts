@@ -67,7 +67,10 @@ function clampLine(doc: Text, lineNumber1Based: number): number {
   return lineNumber1Based;
 }
 
-const STATIC_LINE_DECORATION_BY_STATE: Record<HiloValidationState, Decoration> = {
+const STATIC_LINE_DECORATION_BY_STATE: Record<
+  Exclude<HiloValidationState, "UnchangedBlue">,
+  Decoration
+> = {
   ValidatedGreen: Decoration.line({
     attributes: {
       class: "cm-hilo-line cm-hilo-state-ValidatedGreen",
@@ -108,16 +111,6 @@ const STATIC_LINE_DECORATION_BY_STATE: Record<HiloValidationState, Decoration> =
       "aria-label": `${HILO_STATE_META.StaleOrange.labelFr} | ${HILO_STATE_META.StaleOrange.labelEn}`,
     },
   }),
-  UnchangedBlue: Decoration.line({
-    attributes: {
-      class: "cm-hilo-line cm-hilo-state-UnchangedBlue",
-      "data-hilo-state": "UnchangedBlue",
-      "data-hilo-icon": HILO_STATE_VISUAL_TOKENS.UnchangedBlue.icon,
-      "data-hilo-bg": HILO_STATE_VISUAL_TOKENS.UnchangedBlue.dark.background,
-      "data-hilo-border": HILO_STATE_VISUAL_TOKENS.UnchangedBlue.dark.border,
-      "aria-label": `${HILO_STATE_META.UnchangedBlue.labelFr} | ${HILO_STATE_META.UnchangedBlue.labelEn}`,
-    },
-  }),
 };
 
 /// Line-decoration ranges for a single `EditorRangeDecoration`, as a sorted array ready for
@@ -128,6 +121,7 @@ function lineDecorationRangesFor(
   dec: EditorRangeDecoration,
   afterLine = 0,
 ): Range<Decoration>[] {
+  if (dec.state === "UnchangedBlue") return [];
   const startLine = Math.max(afterLine + 1, clampLine(doc, dec.fromLine));
   const endLine = clampLine(doc, Math.max(dec.fromLine, dec.toLine));
   if (startLine > endLine) {
@@ -255,7 +249,7 @@ export const hiloStateField = StateField.define<HiloDecorationFieldValue>({
         snapshotHash: range.snapshotHash,
       };
 
-      if (touched) {
+      if (touched && range.state !== "UnchangedBlue") {
         const spanFrom = tr.state.doc.line(clampLine(tr.state.doc, updated.fromLine)).from;
         const spanTo = tr.state.doc.line(clampLine(tr.state.doc, updated.toLine)).to;
         lineDecorations = lineDecorations.update({
@@ -287,7 +281,7 @@ export const hiloStateGutter = gutter({
     }
     const lineNumber = view.state.doc.lineAt(line.from).number;
     for (const dec of fieldVal.ranges) {
-      if (lineNumber >= dec.fromLine && lineNumber <= dec.toLine) {
+      if (dec.state !== "UnchangedBlue" && lineNumber >= dec.fromLine && lineNumber <= dec.toLine) {
         return new HiloGutterMarker(dec);
       }
     }
@@ -301,7 +295,10 @@ export const hiloStateGutter = gutter({
   },
 });
 
-const gutterWashMarkerByState: Record<HiloValidationState, GutterMarker> = {
+const gutterWashMarkerByState: Record<
+  Exclude<HiloValidationState, "UnchangedBlue">,
+  GutterMarker
+> = {
   ValidatedGreen: new (class extends GutterMarker {
     override elementClass = "hilo-hunk-gutter-ValidatedGreen";
   })(),
@@ -314,13 +311,10 @@ const gutterWashMarkerByState: Record<HiloValidationState, GutterMarker> = {
   StaleOrange: new (class extends GutterMarker {
     override elementClass = "hilo-hunk-gutter-StaleOrange";
   })(),
-  UnchangedBlue: new (class extends GutterMarker {
-    override elementClass = "hilo-hunk-gutter-UnchangedBlue";
-  })(),
 };
 
 /**
- * Wash line-number and fold-gutter cells with the exact same 5-state Hilo background
+ * Wash line-number and fold-gutter cells with the same background as the visible Hilo state
  * (like `Rectury-Package`'s `hilo-hunk-gutter-*` and `hilo-fold-wash-*`) so there is
  * zero gap between the 3px state bar, line numbers, fold chevron, and code line.
  */
@@ -338,6 +332,7 @@ export function hiloGutterStateWash(): Extension {
     const builder = new RangeSetBuilder<GutterMarker>();
     let lastLine = 0;
     for (const dec of sorted) {
+      if (dec.state === "UnchangedBlue") continue;
       const startLine = Math.max(lastLine + 1, clampLine(state.doc, dec.fromLine));
       const endLine = clampLine(state.doc, Math.max(dec.fromLine, dec.toLine));
       const marker = gutterWashMarkerByState[dec.state];
@@ -383,9 +378,6 @@ export const hiloThemeExtension = EditorView.baseTheme({
   ".cm-hilo-gutter-StaleOrange": {
     backgroundColor: HILO_STATE_VISUAL_TOKENS.StaleOrange.dark.border,
   },
-  ".cm-hilo-gutter-UnchangedBlue": {
-    backgroundColor: HILO_STATE_VISUAL_TOKENS.UnchangedBlue.dark.border,
-  },
   // Full-width line wash + gutter wash (line numbers & fold gutter) for all 5 Hilo states
   // Uses !important so `.cm-has-selection .cm-activeLine` never strips the Hilo state background
   ".cm-hilo-state-ValidatedGreen, &.cm-has-selection .cm-activeLine.cm-hilo-state-ValidatedGreen, .cm-activeLine.cm-hilo-state-ValidatedGreen, .cm-gutterElement.hilo-hunk-gutter-ValidatedGreen, &.cm-has-selection .cm-gutterElement.hilo-hunk-gutter-ValidatedGreen.cm-activeLineGutter, .cm-gutterElement.hilo-hunk-gutter-ValidatedGreen.cm-activeLineGutter":
@@ -419,14 +411,6 @@ export const hiloThemeExtension = EditorView.baseTheme({
   ".cm-lineNumbers .cm-gutterElement.hilo-hunk-gutter-StaleOrange, .cm-lineNumbers .cm-gutterElement.hilo-hunk-gutter-StaleOrange.cm-activeLineGutter":
     {
       color: HILO_STATE_VISUAL_TOKENS.StaleOrange.dark.text,
-    },
-  ".cm-hilo-state-UnchangedBlue, &.cm-has-selection .cm-activeLine.cm-hilo-state-UnchangedBlue, .cm-activeLine.cm-hilo-state-UnchangedBlue, .cm-gutterElement.hilo-hunk-gutter-UnchangedBlue, &.cm-has-selection .cm-gutterElement.hilo-hunk-gutter-UnchangedBlue.cm-activeLineGutter, .cm-gutterElement.hilo-hunk-gutter-UnchangedBlue.cm-activeLineGutter":
-    {
-      backgroundColor: "rgba(59, 130, 246, 0.10) !important",
-    },
-  ".cm-lineNumbers .cm-gutterElement.hilo-hunk-gutter-UnchangedBlue, .cm-lineNumbers .cm-gutterElement.hilo-hunk-gutter-UnchangedBlue.cm-activeLineGutter":
-    {
-      color: HILO_STATE_VISUAL_TOKENS.UnchangedBlue.dark.text,
     },
 });
 

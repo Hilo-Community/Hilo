@@ -14,6 +14,7 @@ const INDENT_PX = 18;
 
 export interface ExplorerTreeOptions {
   readonly activePath: string;
+  readonly reviewChanges?: ReadonlyMap<string, "added" | "removed">;
   readonly collapsed: ReadonlySet<string>;
   readonly onOpenFile: (node: CockpitFileTreeNode) => void;
   readonly onToggleDirectory: (node: CockpitFileTreeNode) => void;
@@ -80,6 +81,11 @@ export class ExplorerTreeRenderer {
     container.setAttribute("aria-label", `Project files (${slice.totalCount})`);
     container.dataset.totalCount = String(slice.totalCount);
 
+    const focused = doc.activeElement;
+    const focusedPath =
+      options.reviewChanges && focused instanceof HTMLElement && container.contains(focused)
+        ? focused.dataset.path
+        : undefined;
     const runway = doc.createElement("div");
     runway.className = "explorer-runway";
     runway.style.height = `${slice.totalHeightPx}px`;
@@ -94,6 +100,14 @@ export class ExplorerTreeRenderer {
     });
 
     container.replaceChildren(runway);
+    if (focusedPath) {
+      Array.from(runway.children)
+        .find(
+          (row): row is HTMLElement =>
+            row instanceof HTMLElement && row.dataset.path === focusedPath,
+        )
+        ?.focus({ preventScroll: true });
+    }
   }
 
   private createRow(
@@ -114,7 +128,7 @@ export class ExplorerTreeRenderer {
       String(!node.isDirectory && node.path === options.activePath),
     );
     if (node.isDirectory) row.setAttribute("aria-expanded", String(expanded));
-    row.tabIndex = -1;
+    row.tabIndex = options.reviewChanges && !sticky ? 0 : -1;
     row.dataset.index = String(index);
     row.dataset.path = node.path;
     row.dataset.validationState = node.validationState;
@@ -157,7 +171,17 @@ export class ExplorerTreeRenderer {
     row.append(icon, name);
 
     // Hilo state stays visible, but only when it says something (not "unchanged").
-    if (node.validationState !== "UnchangedBlue") {
+    const change = options.reviewChanges?.get(node.path);
+    if (change) {
+      const badge = doc.createElement("span");
+      badge.className = "explorer-state explorer-review-change";
+      badge.dataset.change = change;
+      const label = change === "added" ? "Proposed additions" : "Proposed deletions";
+      badge.setAttribute("aria-hidden", "true");
+      badge.title = label;
+      row.setAttribute("aria-label", `${node.path} — ${label}`);
+      row.append(badge);
+    } else if (node.validationState !== "UnchangedBlue") {
       const token = HILO_DESIGN_TOKENS[node.validationState];
       const badge = doc.createElement("span");
       badge.className = "explorer-state cm-hilo-tree-state-badge";
@@ -171,6 +195,13 @@ export class ExplorerTreeRenderer {
     }
 
     row.addEventListener("click", onClick);
+    if (options.reviewChanges && !sticky) {
+      row.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        onClick();
+      });
+    }
 
     return row;
   }

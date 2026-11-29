@@ -15,9 +15,11 @@
  *
  * The room: while a message is held, R = max(0, A + V − (H − R)), exactly what lets the view
  * reach A and not a pixel more. The furthest the reader can scroll is then H − V = A: there is
- * no empty space under the content to scroll into (and be brought back from). As the answer
+ * no extra room from the sent message to scroll into. As the answer
  * grows, R shrinks by as much, so H stays the same and nothing moves. Once the content alone
- * reaches a view past the message, R = 0 and the message is let go; then E ≥ A.
+ * reaches a view past the message, the message is let go; then E ≥ A.
+ * While a response streams, R also includes spare room below T. A transient shrink
+ * consumes that room instead of letting the browser pull the current scroll position back.
  *
  * The reader always wins: while they scroll (wheel, trackpad, touch, dragging the scrollbar)
  * and for a moment after, the view is never moved. Scrolling up stops the following at once.
@@ -35,6 +37,8 @@ const INPUT_GRACE_MS = 250;
 const CHASE_MAX = 120;
 /** Each frame the view covers this share of what is left to the end. */
 const CHASE_RATE = 0.25;
+/** Allow transient Markdown reflows and tool card folds without the browser clamping scrollTop. */
+const STREAM_RESERVE = 240;
 /** How long our own smooth scroll lasts; nothing else moves the view meanwhile. */
 const OWN_SCROLL_MS = 450;
 
@@ -56,6 +60,8 @@ export class ChatScroll {
   private pinNext = false;
   private knownUserMessages = 0;
   private room = 0;
+  private streaming = false;
+  private disposed = false;
   /** Until when input of the reader counts as ongoing. */
   private inputUntil = 0;
   /** The reader is holding the scrollbar. */
@@ -92,6 +98,7 @@ export class ChatScroll {
     for (const type of ["touchstart", "touchmove"] as const)
       scroller.addEventListener(type, this.onInput, { passive: true });
     scroller.addEventListener("keydown", this.onKey);
+    scroller.addEventListener("click", this.onDisclosure, true);
     this.host.addEventListener("pointerdown", this.onPointerDown, true);
     scroller.ownerDocument.addEventListener("pointerup", this.onPointerUp, true);
     // Sizes are watched block by block, not only the scroller: a card folding or opening
@@ -126,8 +133,18 @@ export class ChatScroll {
     this.follow = true;
   }
 
+  /** Reserve room before streaming content changes size, without moving the viewport. */
+  setStreaming(active: boolean): void {
+    if (active === this.streaming) return;
+    this.streaming = active;
+    const reserve = this.streamReserve();
+    if (reserve > 0) this.setRoom(this.room + reserve);
+    this.schedule();
+  }
+
   /** Re-measure and place the view (also done by itself whenever the conversation changes). */
   update(): void {
+    if (this.disposed) return;
     this.scheduled = false;
     const users = this.scroller.querySelectorAll<HTMLElement>(this.options.userMessages);
     if (users.length > this.knownUserMessages && this.pinNext) {
@@ -140,17 +157,18 @@ export class ChatScroll {
     }
     this.knownUserMessages = users.length;
     if (this.anchor && !this.anchor.isConnected) this.anchor = null;
-    // The content alone reaches a view past the message: the room is no longer needed.
-    if (this.anchor && this.fitRoom() === 0) this.anchor = null;
+
     if (this.settling && !this.readerActive()) {
       // They stopped: the view follows again only if they left it within reach of the end.
       this.settling = false;
       this.follow = this.target() - this.scroller.scrollTop <= SLACK;
     }
+    this.fitRoom();
     if (this.follow && !this.readerActive() && this.now() >= this.ownUntil) {
       const target = this.target();
       // Left below the end, in the empty room: glide back rather than snap.
       const gap = target - this.scroller.scrollTop;
+      if (gap < 0 && this.streaming) return;
       if (-gap > SLACK) this.glide(target);
       // A new line of the answer: slide up to it over a few frames instead of jumping a line
       // at a time (the new line appears in the margin above the composer meanwhile).
@@ -160,11 +178,13 @@ export class ChatScroll {
   }
 
   destroy(): void {
+    this.disposed = true;
     this.scroller.removeEventListener("scroll", this.onScroll);
     this.scroller.removeEventListener("wheel", this.onWheel);
     for (const type of ["touchstart", "touchmove"] as const)
       this.scroller.removeEventListener(type, this.onInput);
     this.scroller.removeEventListener("keydown", this.onKey);
+    this.scroller.removeEventListener("click", this.onDisclosure, true);
     this.host.removeEventListener("pointerdown", this.onPointerDown, true);
     this.scroller.ownerDocument.removeEventListener("pointerup", this.onPointerUp, true);
     this.observer?.disconnect();
@@ -183,7 +203,7 @@ export class ChatScroll {
   }
 
   private schedule(): void {
-    if (this.scheduled) return;
+    if (this.scheduled || this.disposed) return;
     this.scheduled = true;
     this.frame(() => this.update());
   }
@@ -206,8 +226,7 @@ export class ChatScroll {
   private readonly onInput = (): void => {
     this.settling = true;
     this.inputUntil = this.now() + INPUT_GRACE_MS;
-    // Our own glide gives way to the reader at once.
-    this.ownUntil = 0;
+    this.cancelGlide();
     // When their input ends, the view settles (follows again if they left it at the end).
     this.later(() => this.schedule(), INPUT_GRACE_MS + 16);
   };
@@ -217,6 +236,23 @@ export class ChatScroll {
     if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
       this.onInput();
   };
+
+  private readonly onDisclosure = (event: MouseEvent): void => {
+    const target = event.target as Element | null;
+    if (!target?.closest?.("button[aria-expanded], details > summary")) return;
+    // Capture before the disclosure changes height. Its resize is a reader action, even if
+    // the reader happened to be at the end when they clicked. Wheel/drag or a send can resume.
+    this.follow = false;
+    this.settling = false;
+    this.cancelGlide();
+  };
+
+  private cancelGlide(): void {
+    if (this.now() < this.ownUntil) {
+      this.scroller.scrollTo({ top: this.scroller.scrollTop, behavior: "instant" });
+      this.ownUntil = 0;
+    }
+  }
 
   private readonly onPointerDown = (event: Event): void => {
     const target = event.target as Element | null;
@@ -239,11 +275,12 @@ export class ChatScroll {
     const step = () => {
       this.chasing = false;
       // The reader, or our own glide, has the view: stop here.
-      if (!this.follow || this.readerActive() || this.now() < this.ownUntil) return;
+      if (this.disposed || !this.follow || this.readerActive() || this.now() < this.ownUntil)
+        return;
       const target = Math.max(0, Math.round(this.target()));
       const gap = target - this.scroller.scrollTop;
       if (gap <= 1) {
-        this.place(target);
+        if (gap >= 0 || !this.streaming) this.place(target);
         return;
       }
       this.scroller.scrollTop += Math.max(1, Math.ceil(gap * CHASE_RATE));
@@ -280,11 +317,16 @@ export class ChatScroll {
     return Math.max(0, top - TOP_GAP);
   }
 
-  /** Sets R to what holds the message at the top (A + V − content), and returns it. */
-  private fitRoom(): number {
+  private streamReserve(): number {
+    return this.streaming && this.follow && !this.readerActive() ? STREAM_RESERVE : 0;
+  }
+
+  /** Fits the sent message at the top and leaves enough room for streaming reflows. */
+  private fitRoom(): void {
     const { scrollHeight: height, clientHeight: view } = this.scroller;
-    this.setRoom(this.anchorTop() + view - (height - this.room));
-    return this.room;
+    const room = this.anchor ? this.anchorTop() + view - (height - this.room) : 0;
+    if (room <= 0) this.anchor = null;
+    this.setRoom(Math.max(0, room) + this.streamReserve());
   }
 
   private setRoom(room: number): void {
