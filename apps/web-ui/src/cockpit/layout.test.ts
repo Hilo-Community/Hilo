@@ -142,8 +142,8 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
 
     const { shell, zone1, zone2, zone3, zone4 } = controller.getZoneElements();
 
-    // Keyboard shortcuts Cmd/Ctrl+1..5 switch Zone 1 Activity Bar sections
-    const expectedSections = ["sessions", "search", "debug", "git", "mcp"] as const;
+    // Search opens over the current activity; the other shortcuts switch sections.
+    const expectedSections = ["sessions", "sessions", "debug", "git", "mcp"] as const;
     for (let i = 0; i < expectedSections.length; i += 1) {
       shell.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -152,6 +152,11 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
           bubbles: true,
         }),
       );
+      if (i === 1) {
+        const search = rootContainer.querySelector<HTMLDialogElement>(".hilo-search-dialog");
+        expect(search?.open).toBe(true);
+        search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
       expect(stores.zone1.getState().activeSection).toBe(expectedSections[i]);
       const sessionsPanel = zone2.querySelector<HTMLElement>(".sidebar-navigation");
       expect(sessionsPanel?.hidden).toBe(expectedSections[i] !== "sessions");
@@ -211,7 +216,11 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     press("3");
     expect(stores.zone1.getState().activeSection).toBe("debug");
     press("2");
-    expect(stores.zone1.getState().activeSection).toBe("search");
+    const search = rootContainer.querySelector<HTMLDialogElement>(".hilo-search-dialog");
+    expect(search?.open).toBe(true);
+    expect(stores.zone1.getState().activeSection).toBe("debug");
+    search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(search?.open).toBe(false);
     press("1", { ctrlKey: true });
     expect(stores.zone1.getState().activeSection).toBe("sessions");
     // Plain digits are not shortcuts.

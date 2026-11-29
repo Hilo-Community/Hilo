@@ -11,6 +11,7 @@ import { type DebugHost, DebugPanel } from "./cockpit/inspector/debug-panel.js";
 import { Inspector } from "./cockpit/inspector/inspector.js";
 import { ChatGrid } from "./cockpit/panels/chat-grid.js";
 import { ActivityBar } from "./cockpit/shell/activity-bar.js";
+import { SearchDialog } from "./cockpit/shell/search-dialog.js";
 import { ShellLayout } from "./cockpit/shell/shell-layout.js";
 import { bindShellShortcuts } from "./cockpit/shell/shell-shortcuts.js";
 import { SidebarPanels } from "./cockpit/shell/sidebar-panels.js";
@@ -127,6 +128,7 @@ export class CockpitDomController {
   private readonly openSettingsWindow: (() => Promise<void>) | undefined;
   private settingsOpen = false;
   private settingsActive = false;
+  private readonly searchDialog: SearchDialog;
   private readonly sidebar: SidebarPanels;
   private readonly chatGrid: ChatGrid;
   private readonly inspector: Inspector;
@@ -182,6 +184,7 @@ export class CockpitDomController {
       doc,
       stores,
       this.settings ? () => this.openSettings() : undefined,
+      () => this.searchDialog.open(),
     );
     this.inspector = new Inspector(doc, {
       stores,
@@ -202,21 +205,32 @@ export class CockpitDomController {
     this.sidebar = new SidebarPanels(doc, {
       stores,
       onboarding: this.onboardingController,
-      openFile: (path, onError) => {
-        // A file opened from the sidebar (search results) is shown in Zone 4, which starts closed.
-        stores.toggleInspector(true);
-        void this.inspector.openFile(path, onError);
-      },
       ...(options.openWorkspace ? { openWorkspace: options.openWorkspace } : {}),
       ...(options.switchWorkspace ? { switchWorkspace: options.switchWorkspace } : {}),
       ...(options.closeWorkspaceSessions
         ? { closeWorkspaceSessions: options.closeWorkspaceSessions }
         : {}),
-      ...(options.searchWorkspace ? { searchWorkspace: options.searchWorkspace } : {}),
       // With a terminal host, "New session" opens a terminal, where the user can run an agent.
       newSessionKind: options.terminalHost ? "terminal" : "agent",
       ...(options.agentRegistryHost ? { agentRegistryHost: options.agentRegistryHost } : {}),
       openSettings: () => this.openSettings(),
+    });
+    this.searchDialog = new SearchDialog(doc, {
+      stores,
+      openNewSession: () => {
+        this.showWorkspace();
+        this.sidebar.openNewSession();
+      },
+      selectSession: (projectPath, chatId) => {
+        this.showWorkspace();
+        this.sidebar.selectSession(projectPath, chatId);
+      },
+      ...(options.openWorkspace ? { openProject: () => void this.sidebar.openProject() } : {}),
+      openFile: (path) => {
+        stores.toggleInspector(true);
+        void this.inspector.openFile(path, (message) => this.inspector.reportError(message));
+      },
+      ...(options.searchWorkspace ? { searchWorkspace: options.searchWorkspace } : {}),
     });
     // A folder starts restricted and shows no notice about it: the host's native trust prompt is
     // asked for when the user first tries to use the folder, i.e. starts a terminal or an agent.
@@ -307,7 +321,7 @@ export class CockpitDomController {
     this.activityBar.element.addEventListener("click", (event) => {
       if (!(event.target as HTMLElement).closest(".hilo-settings-btn")) this.showWorkspace();
     });
-    rootContainer.append(this.shell);
+    rootContainer.append(this.shell, this.searchDialog.overlay);
     this.terminalAvailable = options.terminalHost !== undefined;
     this.debugPanel = options.debugHost
       ? new DebugPanel(doc, options.debugHost, {
@@ -361,6 +375,7 @@ export class CockpitDomController {
         debug: this.debugPanel,
         terminalAvailable: this.terminalAvailable,
         openTerminal: () => this.openTerminal(),
+        openSearch: () => this.searchDialog.open(),
         ...(this.settings ? { openSettings: () => this.openSettings() } : {}),
         toggleTree: () => this.inspector.toggleTree(),
         save: () => this.saveActiveDocument(),
@@ -578,6 +593,7 @@ export class CockpitDomController {
     this.chatGrid.destroy();
     this.inspector.destroy();
     this.sidebar.destroy();
+    this.searchDialog.destroy();
     if (this.ownsOnboardingController) this.onboardingController.destroy();
   }
 

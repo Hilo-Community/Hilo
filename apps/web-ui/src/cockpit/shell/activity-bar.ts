@@ -44,7 +44,12 @@ export class ActivityBar {
   private readonly persona: HTMLSelectElement;
 
   /** `onOpenSettings` adds the Settings button; without it the host offers no settings. */
-  constructor(doc: Document, stores: CockpitStoreBundle, onOpenSettings?: () => void) {
+  constructor(
+    doc: Document,
+    stores: CockpitStoreBundle,
+    onOpenSettings?: () => void,
+    onOpenSearch?: () => void,
+  ) {
     this.element = doc.createElement("nav");
     this.element.className =
       "hilo-zone-1-activity-bar bg-nav-rail flex flex-col items-center pt-1.5 pb-2.5 px-1 gap-1.5";
@@ -68,7 +73,12 @@ export class ActivityBar {
         "aria-label",
         uiText.activityButton(UI_STRINGS.activity[item.section], item.shortcut),
       );
-      button.addEventListener("click", () => stores.setActivitySection(item.section));
+      if (item.section === "search" && onOpenSearch) {
+        button.setAttribute("aria-haspopup", "dialog");
+        button.addEventListener("click", onOpenSearch);
+      } else {
+        button.addEventListener("click", () => stores.setActivitySection(item.section));
+      }
       this.buttons.set(item.section, button);
       this.element.append(button);
     }
@@ -106,7 +116,8 @@ export class ActivityBar {
       const button = this.buttons.get(item.section);
       if (!button) continue;
       const active = z1.activeSection === item.section;
-      button.setAttribute("aria-pressed", String(active));
+      if (!button.hasAttribute("aria-haspopup"))
+        button.setAttribute("aria-pressed", String(active));
       const icon = active ? "active" : "inactive";
       if (button.dataset.icon !== icon) {
         button.innerHTML = item.icon[icon];

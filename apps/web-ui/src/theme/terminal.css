@@ -99,14 +99,26 @@
     gap: 8px;
   }
   /* Registry marks also fit the compact menu, tabs and session headings. */
-  :is(.hilo-new-panel-label, .hilo-header-tab-icon, .hilo-chat-cell-title-icon, .sidebar-row-icon)
+  :is(
+      .hilo-new-panel-label,
+      .hilo-header-tab-icon,
+      .hilo-chat-cell-title-icon,
+      .sidebar-row-icon,
+      .hilo-search-suggestion-icon
+    )
     .hilo-registry-mark {
     width: 14px;
     height: 14px;
     font-size: 10px;
     color: inherit;
   }
-  :is(.hilo-new-panel-label, .hilo-header-tab-icon, .hilo-chat-cell-title-icon, .sidebar-row-icon)
+  :is(
+      .hilo-new-panel-label,
+      .hilo-header-tab-icon,
+      .hilo-chat-cell-title-icon,
+      .sidebar-row-icon,
+      .hilo-search-suggestion-icon
+    )
     .hilo-registry-mark
     svg {
     width: 14px;
