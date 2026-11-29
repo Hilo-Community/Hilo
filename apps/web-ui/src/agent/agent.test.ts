@@ -127,6 +127,48 @@ describe("LOT-014 agent panel", () => {
       panel.destroy();
     },
   );
+  it("queues a message typed while the agent works, and sends it when the turn ends", async () => {
+    const fake = host();
+    let finish = () => {};
+    vi.mocked(fake.handle.prompt).mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined);
+        }),
+    );
+    const store = new AgentStore(() => undefined);
+    const panel = new AgentPanel(
+      document,
+      fake.host,
+      async () => {},
+      { agentId: "codex", name: "Codex" },
+      true,
+      store,
+    );
+    document.body.replaceChildren(panel.element);
+    await settle();
+    fake.emit({ type: "ready", sessionId: "s" });
+    store.flush();
+    const send = (text: string) => {
+      promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"))?.setText(text);
+      panel.element.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+    };
+    send("first");
+    await settle();
+    send("second");
+    expect(panel.element.textContent).toContain("Queued");
+    expect(fake.handle.prompt).toHaveBeenCalledTimes(1);
+    expect(fake.handle.cancel).not.toHaveBeenCalled();
+    button(panel.element, "Send now").click();
+    await settle();
+    expect(fake.handle.cancel).toHaveBeenCalledOnce();
+    finish();
+    store.setState((state) => ({ ...state, busy: false }));
+    await settle();
+    expect(fake.handle.prompt).toHaveBeenLastCalledWith("second");
+    expect(panel.element.textContent).not.toContain("Queued");
+    panel.destroy();
+  });
   it("logs out through the Host, and reauthenticates by connecting again after it", async () => {
     const fake = host();
     const order: string[] = [];

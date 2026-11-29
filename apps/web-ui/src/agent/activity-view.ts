@@ -106,10 +106,14 @@ export type ActivityEntry =
  * (reads, searches, commands) and every thought. Text closes the group; the next tool opens a new
  * one. A change to a file (an edit, a deletion, a move, a proposal) stays outside, as its own card,
  * and splits the group around it.
+ *
+ * The Appearance setting changes that: "all" (compact) puts file changes in the group too, so a
+ * stretch of work is one summary line; "none" (normal and detailed) lists every step on its own.
  */
 export function activityEntries(
   timeline: TimelineRef[],
   tools: Map<string, ToolCard>,
+  grouping: "work" | "all" | "none" = "work",
 ): ActivityEntry[] {
   const entries: ActivityEntry[] = [];
   const add = (item: WorkItem, id: string) => {
@@ -126,7 +130,9 @@ export function activityEntries(
       });
   };
   for (const ref of timeline) {
-    if (ref.type === "thought") add({ type: "thought", id: ref.id }, ref.id);
+    if (ref.type === "thought")
+      if (grouping === "none") entries.push(ref);
+      else add({ type: "thought", id: ref.id }, ref.id);
     else if (ref.type === "tool") {
       const tool = tools.get(ref.id);
       if (!tool) continue;
@@ -140,7 +146,8 @@ export function activityEntries(
       if (tool.kind === "query_local_mcp" && tool.status !== "denied" && tool.status !== "failed")
         continue;
       // Changes to files stay in view, as their own cards: they are what the user reviews.
-      if (tool.edit || CHANGE_KINDS.has(tool.kind)) entries.push(ref);
+      const change = tool.edit || CHANGE_KINDS.has(tool.kind);
+      if (grouping === "none" || (change && grouping !== "all")) entries.push(ref);
       else add({ type: "tool", tool }, ref.id);
     } else entries.push(ref);
   }
@@ -240,7 +247,11 @@ export class WorkGroupView {
     for (const child of children) child.setAttribute("role", "listitem");
     reconcileElements(this.card.body, children);
     this.card.element.dataset.active = String(active);
-    this.card.update("other", status, label, "", children.length > 0, active || waiting || running);
+    // Compact stays one line even while it works; only a question to the reader opens it.
+    const compact =
+      this.card.element.ownerDocument.documentElement.dataset.toolDensity === "compact";
+    const autoOpen = compact ? waiting : active || waiting || running;
+    this.card.update("other", status, label, "", children.length > 0, autoOpen);
     if (!active && durationMs !== undefined)
       this.card.header.title = uiText.workedFor(wholeDuration(durationMs));
     return this.card.element;

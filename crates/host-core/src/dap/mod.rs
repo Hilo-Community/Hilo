@@ -9,7 +9,7 @@ use thiserror::Error;
 pub use connection::{DapConnection, DapHandler, DapIncoming};
 pub use session::{
     DebugCommand, DebugEvent, DebugEventSink, DebugLaunch, DebugSession, DebugSessionRole,
-    DEBUG_EVENT_FRAME,
+    ExceptionBreakpoints, DEBUG_EVENT_FRAME,
 };
 
 use crate::lsp::LspError;
@@ -36,6 +36,8 @@ pub enum DebugError {
     Timeout { command: String },
     #[error("debug adapter refused `{command}`: {message}")]
     Adapter { command: String, message: String },
+    #[error("`{0}` is not a script that can be run")]
+    InvalidScript(String),
     #[error("no program is being debugged yet")]
     NoDebuggee,
 }

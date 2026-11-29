@@ -10,6 +10,21 @@
     border: 0;
     border-radius: 0;
   }
+  .hilo-settings-drag {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 4;
+    height: 24px;
+  }
+  .hilo-standalone-settings.is-overlay-titlebar .hilo-settings-navigation {
+    padding-top: 36px;
+  }
+  /* The content has no traffic lights above it, so it starts higher than the sidebar. */
+  .hilo-standalone-settings.is-overlay-titlebar .hilo-settings-main {
+    padding-top: 12px;
+  }
   .hilo-settings-page {
     position: absolute;
     inset: 0 0 0 48px;
@@ -73,18 +88,6 @@
   .hilo-settings-search svg {
     flex-shrink: 0;
   }
-  .hilo-settings-search input {
-    width: 100%;
-    min-width: 0;
-    border: 0;
-    outline: none;
-    background: transparent;
-    color: var(--color-text-primary);
-    font-size: 12px;
-  }
-  .hilo-settings-search input::placeholder {
-    color: var(--color-text-secondary);
-  }
   /* Native scrollbars hidden: the app's thin overlay scrollbar is drawn on the viewport. */
   .hilo-settings-viewport {
     position: relative;
@@ -126,66 +129,18 @@
     border-radius: var(--settings-row-radius);
   }
   .hilo-settings-nav-row:hover,
-  .hilo-settings-subnav button:hover,
-  .hilo-settings-nav-row[data-selected="true"],
-  .hilo-settings-subnav button[aria-current="page"] {
+  .hilo-settings-nav-row[data-selected="true"] {
     background: var(--color-button);
   }
   .hilo-settings-nav-label,
-  .hilo-settings-nav-row:hover .hilo-settings-nav-label,
-  .hilo-settings-subnav button:hover,
-  .hilo-settings-subnav button[aria-current="page"] {
+  .hilo-settings-nav-row:hover .hilo-settings-nav-label {
     color: var(--color-text-primary);
-  }
-  .hilo-settings-nav-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--settings-icon-size);
-    height: var(--settings-icon-size);
-    flex: 0 0 var(--settings-icon-size);
-    padding: 2px;
-    border-radius: var(--settings-row-radius);
-  }
-  .hilo-settings-categories button.hilo-settings-nav-toggle:hover:not(:disabled),
-  .hilo-settings-categories button.hilo-settings-nav-toggle:focus-visible {
-    background: var(--color-button);
-    color: var(--color-text-primary);
-  }
-  .hilo-settings-nav-toggle[aria-expanded="true"] svg {
-    transform: rotate(90deg);
   }
   .hilo-settings-nav-label {
     flex: 1;
     min-width: 0;
     height: 100%;
     padding: 0 0 0 6px;
-  }
-  .hilo-settings-subnav {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: var(--settings-row-gap);
-    margin: 0 0 var(--settings-row-gap);
-  }
-  /* One continuous guide line under the chevron, as in the chat sidebar (.sidebar-sessions) */
-  .hilo-settings-subnav::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: calc(var(--settings-leading-inset) + var(--settings-icon-size) / 2);
-    width: 1px;
-    background: rgba(255, 255, 255, 0.18);
-    pointer-events: none;
-    z-index: 1;
-  }
-  .hilo-settings-subnav button {
-    position: relative;
-    width: 100%;
-    height: var(--settings-row-height);
-    padding: 0 3px 0 calc(var(--settings-leading-inset) + var(--settings-icon-size) + 6px);
-    border-radius: var(--settings-row-radius);
   }
   .hilo-settings-main {
     position: absolute;
@@ -267,7 +222,7 @@
   .hilo-registry h2 {
     margin: 0;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 28px;
   }
   .hilo-registry-intro {
@@ -300,21 +255,6 @@
   }
   .hilo-registry-search svg {
     flex: none;
-  }
-  .hilo-registry-search input {
-    width: 100%;
-    min-width: 0;
-    border: 0;
-    outline: none;
-    background: transparent;
-    color: var(--color-text-primary);
-    font-size: 12px;
-  }
-  .hilo-registry-search input::placeholder {
-    color: var(--color-text-secondary);
-  }
-  .hilo-registry-search input:focus-visible {
-    outline: none;
   }
   .hilo-registry-filters {
     display: inline-flex;
@@ -602,104 +542,605 @@
     text-align: center;
   }
 
-  .hilo-inline-completion {
-    display: grid;
-    gap: 10px;
-    max-width: 640px;
-    padding-top: 12px;
-    font-size: 12px;
-    line-height: 1.5;
-  }
   .hilo-inline-completion > div {
     display: grid;
     gap: 10px;
   }
-  .hilo-inline-completion h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 28px;
-  }
-  .hilo-inline-completion p {
+  .hilo-inline-completion > p {
     margin: 0;
     color: var(--color-text-muted);
   }
-  .hilo-inline-completion p.is-warning {
-    color: var(--color-text-primary);
-  }
-  .hilo-inline-completion-toggle {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    color: var(--color-text-primary);
-  }
-  .hilo-inline-completion select,
-  .hilo-inline-completion button {
-    justify-self: start;
-    border: 0;
+  .hilo-inline-completion code {
+    display: block;
+    width: fit-content;
+    margin-top: 6px;
     border-radius: 4px;
     background: var(--color-button);
-    color: var(--color-text-primary);
-    padding: 6px 10px;
-    font-size: 12px;
-  }
-  .hilo-inline-completion button {
-    background: transparent;
-    cursor: pointer;
+    padding: 4px 8px;
+    user-select: all;
   }
   .hilo-settings-empty button:hover:not(:disabled),
   .hilo-settings-empty button:focus-visible,
   .hilo-registry-alert button:hover:not(:disabled),
-  .hilo-registry-alert button:focus-visible,
-  .hilo-inline-completion button:hover:not(:disabled),
-  .hilo-inline-completion button:focus-visible {
+  .hilo-registry-alert button:focus-visible {
     background: var(--color-button);
   }
-  .hilo-inline-completion code {
-    justify-self: start;
-    border-radius: 4px;
-    background: var(--color-card);
-    padding: 4px 8px;
-    user-select: all;
-  }
 
-  .hilo-appearance {
+  .hilo-general {
     display: grid;
     gap: 10px;
-    max-width: 640px;
     padding-top: 12px;
     font-size: 12px;
     line-height: 1.5;
   }
-  .hilo-appearance h2 {
+  .hilo-general h2 {
     margin: 0;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 28px;
   }
-  .hilo-appearance p {
+  .hilo-general h3 {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .hilo-general-card {
+    border-radius: 10px;
+    background: var(--color-card);
+  }
+  .hilo-general-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 0 14px;
+    padding: 10px 0;
+  }
+  .hilo-general-row + .hilo-general-row {
+    border-top: 1px solid color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
+  .hilo-switch {
+    position: relative;
+    flex-shrink: 0;
+    width: 32px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--color-text-primary) 22%, transparent);
+    cursor: pointer;
+  }
+  .hilo-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 120ms ease;
+  }
+  .hilo-switch[aria-checked="true"] {
+    background: #3574d4;
+  }
+  .hilo-switch[aria-checked="true"]::after {
+    transform: translateX(12px);
+  }
+  .hilo-general-label {
+    color: var(--color-text-primary);
+    font-weight: 500;
+  }
+  .hilo-general-row p {
     margin: 0;
     color: var(--color-text-muted);
   }
-  .hilo-appearance-options {
-    display: flex;
-    gap: 8px;
+  .hilo-general-picker {
+    position: relative;
+    flex-shrink: 0;
   }
-  .hilo-appearance-options button {
+  .hilo-general-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px 3px 10px;
     border: 1px solid var(--color-button-border);
-    border-radius: 4px;
+    border-radius: 8px;
     background: var(--color-button);
     color: var(--color-text-primary);
-    padding: 6px 14px;
     font-size: 12px;
     cursor: pointer;
   }
-  .hilo-appearance-options button:hover {
+  .hilo-general-trigger:hover {
     background: var(--color-selected);
   }
-  .hilo-appearance-options button.is-selected {
-    border-color: var(--agent-focus);
+  .hilo-general-arrows {
+    display: flex;
+    color: var(--color-text-muted);
+  }
+  /* A floating glass menu: translucent, blurred, with a check beside the current choice. */
+  .hilo-glass-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 20;
+    display: grid;
+    width: max-content;
+    min-width: 170px;
+    padding: 6px;
+    border: 0.5px solid color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--color-card) 72%, transparent);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22), inset 0 1px 0
+      color-mix(in srgb, white 35%, transparent);
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+  }
+  .hilo-glass-menu[hidden] {
+    display: none;
+  }
+  .hilo-glass-menu [role="menuitemradio"] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 12px 5px 6px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
     color: var(--color-text-primary);
-    font-weight: 600;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .hilo-glass-menu [role="menuitemradio"]:hover,
+  .hilo-glass-menu [role="menuitemradio"]:focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  }
+  .hilo-glass-menu.is-check-end [role="menuitemradio"] {
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 5px 8px 5px 12px;
+    white-space: nowrap;
+  }
+  .hilo-glass-menu-check {
+    display: flex;
+    width: 14px;
+    justify-content: center;
+  }
+  .hilo-slider {
+    position: relative;
+    flex-shrink: 0;
+    width: 200px;
+  }
+  /* A flat thin track and a round thumb, instead of the system control. */
+  .hilo-slider input {
+    appearance: none;
+    -webkit-appearance: none;
+    display: block;
+    width: 100%;
+    height: 16px;
+    margin: 0 0 4px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .hilo-slider input::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+  }
+  .hilo-slider.has-middle-mark input::-webkit-slider-runnable-track {
+    background: radial-gradient(
+        circle,
+        color-mix(in srgb, var(--color-text-primary) 35%, transparent) 2px,
+        transparent 2.5px
+      ), color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+  }
+  .hilo-slider input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -4px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-text-primary);
+  }
+  .hilo-density-preview {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 20;
+    display: none;
+    gap: 6px;
+    width: 280px;
+    max-height: 300px;
+    overflow: hidden;
+    padding: 10px;
+    border: 1px solid color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+    border-radius: 14px;
+    background: var(--color-card);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  .hilo-slider:hover .hilo-density-preview,
+  .hilo-slider:focus-within .hilo-density-preview {
+    display: grid;
+  }
+  .hilo-density-line {
+    color: var(--color-text-secondary);
+  }
+  .hilo-density-line span + span {
+    color: var(--color-text-muted);
+  }
+  .hilo-density-card {
+    border: 1px solid color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+    border-radius: 8px;
+  }
+  .hilo-density-card .hilo-density-line {
+    padding: 6px 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
+  .hilo-density-bars {
+    display: grid;
+    gap: 4px;
+    padding: 8px;
+  }
+  .hilo-density-bars i {
+    height: 7px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--color-text-primary) 16%, transparent);
+  }
+  .hilo-density-bars i:nth-child(even) {
+    width: 75%;
+  }
+  .hilo-density-bars i[data-tone="-"] {
+    background: color-mix(in srgb, #d9726f 34%, transparent);
+  }
+  .hilo-density-bars i[data-tone="+"] {
+    background: color-mix(in srgb, #6fbf86 32%, transparent);
+  }
+  .hilo-slider-legend {
+    display: flex;
+    justify-content: space-between;
+    color: var(--color-text-muted);
+    font-size: 11px;
+  }
+  .hilo-slider-value {
+    color: var(--color-text-secondary);
+  }
+  .hilo-stepper {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    border: 1px solid var(--color-button-border);
+    border-radius: 8px;
+    background: var(--color-button);
+  }
+  .hilo-stepper button {
+    width: 28px;
+    height: 24px;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-primary);
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .hilo-stepper button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .hilo-stepper output {
+    min-width: 44px;
+    text-align: center;
+  }
+  .hilo-font-preview {
+    padding: 0 14px 10px;
+    font-family: var(--hilo-code-font, var(--font-terminal));
+    font-size: var(--hilo-code-size, 13px);
+  }
+  .hilo-font-preview div {
+    display: flex;
+    gap: 14px;
+    padding: 2px 10px;
+    border-left: 3px solid;
+  }
+  .hilo-font-preview code {
+    font-family: inherit;
+  }
+  .hilo-font-preview div[data-kind="-"] {
+    border-color: #d9726f;
+    background: color-mix(in srgb, #d9726f 16%, transparent);
+  }
+  .hilo-font-preview div[data-kind="+"] {
+    border-color: #6fbf86;
+    background: color-mix(in srgb, #6fbf86 14%, transparent);
+  }
+  .hilo-font-preview + .hilo-general-row {
+    border-top: 1px solid color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
+  .hilo-glass-menu [role="menuitemradio"] small {
+    display: block;
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+  .hilo-glass-menu [role="menuitemradio"]:disabled {
+    opacity: 0.45;
+    cursor: default;
+    background: transparent;
+  }
+
+  /* The registry drawn like the other pages: one box, a search row, then divided rows. */
+  .hilo-registry h4 {
+    margin: 14px 0 8px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .hilo-registry-box {
+    border-radius: 10px;
+    background: var(--color-card);
+    padding: 0 14px;
+  }
+  .hilo-registry-box .hilo-registry-toolbar {
+    align-items: center;
+    margin: 0;
+    padding: 10px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
+  .hilo-registry-box .hilo-registry-search {
+    border: 1px solid var(--color-button-border);
+    background: var(--color-button);
+  }
+  .hilo-registry-refresh {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .hilo-registry-refresh:hover {
+    background: var(--color-selected);
+    color: var(--color-text-primary);
+  }
+  .hilo-registry-box .hilo-registry-list {
+    gap: 0;
+  }
+  .hilo-registry-box .hilo-registry-card {
+    padding: 10px 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .hilo-registry-box .hilo-registry-card + .hilo-registry-card {
+    border-top: 1px solid color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
+  .hilo-registry-more {
+    margin-top: 8px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .hilo-registry-more:hover {
+    color: var(--color-text-primary);
+  }
+  .hilo-registry-more[hidden] {
+    display: none;
+  }
+  /* Visible in both themes: the outline and fill follow the text colour, not a fixed white. */
+  .hilo-registry-box .hilo-registry-actions button:not(.hilo-registry-ghost) {
+    border: 1px solid color-mix(in srgb, var(--color-text-primary) 24%, transparent);
+    background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  }
+  .hilo-registry-box .hilo-registry-actions button:not(.hilo-registry-ghost):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-text-primary) 13%, transparent);
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-ghost {
+    border-width: 1px;
+  }
+  /* Without a description each agent is one line: name on the left, buttons on the right. */
+  .hilo-registry-box .hilo-registry-title {
+    margin: 0;
+  }
+  .hilo-registry-box .hilo-registry-card > .hilo-registry-actions {
+    grid-row: 1;
+    align-self: center;
+  }
+  .hilo-registry-box {
+    margin-top: 12px;
+  }
+  .hilo-text-input {
+    flex-shrink: 0;
+    width: 220px;
+    border: 1px solid var(--color-button-border);
+    border-radius: 8px;
+    background: var(--color-button);
+    color: var(--color-text-primary);
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  /* A plain button has no chevron, so its text sits in the middle. */
+  .hilo-general-trigger.is-plain {
+    justify-content: center;
+    padding-inline: 10px;
+  }
+  .hilo-shortcut-search {
+    width: 100%;
+  }
+  .hilo-shortcut-list {
+    display: grid;
+    gap: 10px;
+  }
+  .hilo-shortcut-list kbd {
+    flex-shrink: 0;
+    border: 1px solid var(--color-button-border);
+    border-radius: 6px;
+    background: var(--color-button);
+    color: var(--color-text-primary);
+    padding: 1px 8px;
+    font-family: inherit;
+    font-size: 12px;
+  }
+  /* Every text field in Settings: a CodeMirror field (controls.ts textField) in the app's
+     bordered pill, as in the sidebar search (theme/sidebar.css .sidebar-search). */
+  .hilo-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--color-input-border);
+    border-radius: 999px;
+    background: var(--color-composer);
+    color: var(--color-text-primary);
+    font-size: 13px;
+    line-height: 1.5;
+    cursor: text;
+  }
+  .hilo-field:focus-within {
+    border-color: color-mix(in srgb, var(--color-text-primary) 22%, transparent);
+  }
+  .hilo-field > svg {
+    flex: none;
+    color: var(--color-text-secondary);
+  }
+  .hilo-field .cm-editor {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+    height: auto;
+    background: transparent !important;
+    font-family: inherit;
+    font-size: inherit;
+  }
+  .hilo-field .cm-scroller,
+  .hilo-field .cm-content {
+    font-family: inherit;
+  }
+  .hilo-field .cm-scroller {
+    align-items: center;
+  }
+  .hilo-field .cm-content {
+    padding: 0;
+  }
+  .hilo-field--inline {
+    flex-shrink: 0;
+    width: 240px;
+    height: 28px;
+  }
+  .hilo-settings-search.hilo-field {
+    height: var(--settings-row-height);
+    margin: 0 0 8px;
+    padding: 0 10px;
+    border-radius: 999px;
+  }
+  .hilo-registry-search.hilo-field {
+    flex: 1 1 200px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--color-input-border);
+    border-radius: 999px;
+    background: var(--color-composer);
+  }
+  /* Less rounded than a pill, with an outline that reads in both themes. */
+  .hilo-field,
+  .hilo-settings-search.hilo-field,
+  .hilo-registry-search.hilo-field {
+    border: 1px solid color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+    border-radius: 4px;
+  }
+  .hilo-field:focus-within,
+  .hilo-registry-search.hilo-field:focus-within {
+    border-color: color-mix(in srgb, var(--color-text-primary) 34%, transparent);
+  }
+  /* No outline, ever; the same height as the sidebar's rows. */
+  .hilo-field,
+  .hilo-field:focus-within,
+  .hilo-settings-search.hilo-field,
+  .hilo-registry-search.hilo-field,
+  .hilo-registry-search.hilo-field:focus-within,
+  .hilo-field--inline {
+    /* A number, not --settings-row-height: that one is only set on the sidebar. */
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--color-button);
+  }
+  /* Dark theme: a solid, slightly raised menu; translucent, the rows under it showed through. */
+  :root:not([data-theme="light"]) .hilo-glass-menu {
+    border-color: color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+    background: var(--color-button);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  /* Minimal row actions: plain text, a soft fill only on hover; Remove keeps its red text. */
+  .hilo-registry-box .hilo-registry-actions button,
+  .hilo-registry-box .hilo-registry-actions button:not(.hilo-registry-ghost),
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-ghost {
+    min-width: 0;
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+  }
+  .hilo-registry-box .hilo-registry-actions button:hover:not(:disabled),
+  .hilo-registry-box .hilo-registry-actions button:focus-visible {
+    background: var(--color-button);
+    color: var(--color-text-primary);
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-ghost {
+    color: #f87171;
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-ghost:hover:not(:disabled) {
+    background: rgba(248, 113, 113, 0.1);
+    color: #f87171;
+  }
+  .hilo-registry-menu {
+    position: relative;
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    padding: 0;
+  }
+  .hilo-registry-menu-list {
+    min-width: 140px;
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-list button {
+    justify-content: flex-start;
+    width: 100%;
+    height: 28px;
+    padding: 0 10px;
+    color: var(--color-text-primary);
+    font-size: 13px;
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-list .hilo-registry-ghost {
+    color: #f87171;
+  }
+  /* The card clips by default; its ⋯ menu has to reach past the row. */
+  .hilo-registry-box .hilo-registry-card {
+    overflow: visible;
+  }
+  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-trigger svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
   }
 }

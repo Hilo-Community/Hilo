@@ -33,6 +33,13 @@
 
   body {
     @apply bg-topbar text-text-primary h-screen overflow-hidden flex flex-col antialiased;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif;
+    font-family: var(
+      --hilo-ui-font,
+      -apple-system,
+      BlinkMacSystemFont,
+      "SF Pro Text",
+      Inter,
+      sans-serif
+    );
   }
 }

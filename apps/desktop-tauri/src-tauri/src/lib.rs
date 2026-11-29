@@ -25,6 +25,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // Windows start hidden (tauri.conf.json, commands/window.rs) and appear once their page
+        // and its stylesheet have loaded, so opening never flashes the webview's white default.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let _ = webview.window().show();
+            }
+        })
         // Hold the main window open until the UI has saved its state.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -129,6 +136,7 @@ pub fn run() {
             commands::debug::debug_start_command,
             commands::debug::debug_request_command,
             commands::debug::debug_set_breakpoints_command,
+            commands::debug::debug_set_exception_breakpoints_command,
             commands::debug::debug_stop_command,
             commands::language::language_feature_command,
             commands::completion::inline_completion_command,

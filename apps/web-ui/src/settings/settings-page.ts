@@ -1,20 +1,26 @@
+import type { PromptInput } from "@hilo/editor-cm6";
 import { browserStorage } from "../state/ui-preferences.js";
 import type { UiPreferences } from "../state/ui-preferences.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { AgentRegistryPanel } from "./agent-registry-panel.js";
 import type { AgentRegistryHost } from "./agent-registry.js";
+import { AgentsPanel } from "./agents-panel.js";
 import { AppearancePanel } from "./appearance-panel.js";
+import { CodePanel } from "./code-panel.js";
+import { textField } from "./controls.js";
+import { GeneralPanel } from "./general-panel.js";
 import { type InlineCompletionHost, InlineCompletionPanel } from "./inline-completion-panel.js";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-content.js";
+import { ShortcutsPanel } from "./shortcuts-panel.js";
+import { SourceControlPanel } from "./source-control-panel.js";
+import { TerminalPanel } from "./terminal-panel.js";
 
-const CHEVRON =
-  '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 4 8 8-8 8"/></svg>';
 const SECTION_KEY = "hilo.settings.section.v1";
 
 /** The Settings screen. Hiding it never removes or reparents the singleton code editor. */
 export class SettingsPage {
   readonly element: HTMLElement;
-  private readonly search: HTMLInputElement;
+  private readonly search: PromptInput;
   private readonly nav: HTMLElement;
   /** The scroller of the content (its native scrollbar is hidden; a thin one is drawn). */
   private readonly scroller: HTMLElement;
@@ -22,11 +28,15 @@ export class SettingsPage {
   private readonly main: HTMLElement;
   private readonly scrollbars: ThinScrollbar[] = [];
   private active: SettingsSectionId = SETTINGS_SECTIONS[0].id;
-  private activeGroup: string | null = null;
-  private readonly expanded = new Set<SettingsSectionId>();
   private panel: AgentRegistryPanel | null = null;
   private completionPanel: InlineCompletionPanel | null = null;
   private appearancePanel: AppearancePanel | null = null;
+  private generalPanel: GeneralPanel | null = null;
+  private agentsPanel: AgentsPanel | null = null;
+  private codePanel: CodePanel | null = null;
+  private terminalPanel: TerminalPanel | null = null;
+  private shortcutsPanel: ShortcutsPanel | null = null;
+  private sourcePanel: SourceControlPanel | null = null;
 
   constructor(
     private readonly doc: Document,
@@ -42,23 +52,21 @@ export class SettingsPage {
     } catch {
       /* Use the first category when storage is unavailable. */
     }
-    this.expanded.add(this.active);
     this.element = doc.createElement("section");
     this.element.className = "hilo-settings-page";
     this.element.setAttribute("aria-label", "Settings");
     this.element.hidden = true;
     const aside = doc.createElement("aside");
     aside.className = "hilo-settings-navigation";
-    const label = doc.createElement("label");
-    label.className = "hilo-settings-search";
-    label.innerHTML =
-      '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="8.5"/><path d="m17 17 5 5"/></svg>';
-    this.search = doc.createElement("input");
-    this.search.type = "search";
-    this.search.placeholder = "Search settings…";
-    this.search.setAttribute("aria-label", "Search settings");
-    this.search.addEventListener("input", () => this.render());
-    label.append(this.search);
+    const field = textField(doc, {
+      placeholder: "Search settings…",
+      ariaLabel: "Search settings",
+      search: true,
+      className: "hilo-settings-search",
+      onChange: () => this.render(),
+    });
+    const label = field.element;
+    this.search = field.input;
     this.nav = doc.createElement("nav");
     this.nav.className = "hilo-settings-categories";
     this.nav.setAttribute("aria-label", "Settings sections");
@@ -85,10 +93,10 @@ export class SettingsPage {
         event.stopPropagation();
         this.search.focus();
       }
-      if (event.key === "Escape" && this.search.value) {
+      if (event.key === "Escape" && this.search.getText()) {
         event.preventDefault();
         event.stopPropagation();
-        this.search.value = "";
+        this.search.setText("");
         this.render();
       }
     });
@@ -102,14 +110,20 @@ export class SettingsPage {
     }
     this.search.focus();
   }
+  /** What opening Settings shows: General, with nothing focused (no outline on arrival). */
+  showGeneral(): void {
+    this.element.hidden = false;
+    this.select("general", false);
+  }
   showExternalAgents(): void {
     this.show();
-    this.select(SETTINGS_SECTIONS[0].id, SETTINGS_SECTIONS[0].groups[0]);
+    this.select("external-agents");
   }
   hide(): void {
     this.element.hidden = true;
   }
   destroy(): void {
+    this.search.destroy();
     for (const scrollbar of this.scrollbars) scrollbar.destroy();
     this.panel?.destroy();
     this.panel = null;
@@ -117,6 +131,18 @@ export class SettingsPage {
     this.completionPanel = null;
     this.appearancePanel?.destroy();
     this.appearancePanel = null;
+    this.generalPanel?.destroy();
+    this.generalPanel = null;
+    this.agentsPanel?.destroy();
+    this.agentsPanel = null;
+    this.codePanel?.destroy();
+    this.codePanel = null;
+    this.terminalPanel?.destroy();
+    this.terminalPanel = null;
+    this.shortcutsPanel?.destroy();
+    this.shortcutsPanel = null;
+    this.sourcePanel?.destroy();
+    this.sourcePanel = null;
     this.element.remove();
   }
 
@@ -129,11 +155,9 @@ export class SettingsPage {
     return button;
   }
 
-  private select(section: SettingsSectionId, group: string | null = null): void {
+  private select(section: SettingsSectionId, focus = true): void {
     this.active = section;
-    this.activeGroup = group;
-    this.search.value = "";
-    if (group) this.expanded.add(section);
+    this.search.setText("");
     try {
       browserStorage(this.doc)?.setItem(SECTION_KEY, section);
     } catch {
@@ -141,18 +165,11 @@ export class SettingsPage {
     }
     this.render();
     this.scroller.scrollTop = 0;
-    const selected = group
-      ? this.nav.querySelector<HTMLButtonElement>('.hilo-settings-subnav [aria-current="page"]')
-      : this.nav.querySelector<HTMLButtonElement>('.hilo-settings-nav-label[aria-current="page"]');
-    selected?.focus();
-    if (group)
-      [...this.main.querySelectorAll<HTMLElement>(".hilo-settings-group")]
-        .find((el) => el.dataset.group === group)
-        ?.scrollIntoView?.({ block: "start" });
+    if (focus) this.nav.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
   }
 
   private render(): void {
-    const needle = this.search.value.trim().toLocaleLowerCase();
+    const needle = this.search.getText().trim().toLocaleLowerCase();
     this.renderNavigation(Boolean(needle));
     this.main.replaceChildren();
     this.scroller.setAttribute(
@@ -177,11 +194,30 @@ export class SettingsPage {
         const group = this.doc.createElement("section");
         group.className = "hilo-settings-group";
         group.dataset.group = groupName;
-        if (section.id === "ai-completion") {
+        if (section.id === "general") {
+          this.generalPanel ??= new GeneralPanel(this.doc);
+          group.append(this.generalPanel.element);
+        } else if (section.id === "source-control") {
+          this.sourcePanel ??= new SourceControlPanel(this.doc);
+          group.append(this.sourcePanel.element);
+        } else if (section.id === "code") {
+          this.codePanel ??= new CodePanel(this.doc);
+          group.append(this.codePanel.element);
+        } else if (section.id === "terminal") {
+          this.terminalPanel ??= new TerminalPanel(this.doc);
+          group.append(this.terminalPanel.element);
+        } else if (section.id === "shortcuts") {
+          this.shortcutsPanel ??= new ShortcutsPanel(this.doc);
+          group.append(this.shortcutsPanel.element);
+        } else if (section.id === "agents") {
+          this.agentsPanel ??= new AgentsPanel(this.doc);
+          group.append(this.agentsPanel.element);
+          // AI Completion lives on the same page; only a host with local models offers it.
           const host = this.options.inlineCompletion;
-          if (!host) continue;
-          this.completionPanel ??= new InlineCompletionPanel(this.doc, host);
-          group.append(this.completionPanel.element);
+          if (host) {
+            this.completionPanel ??= new InlineCompletionPanel(this.doc, host);
+            group.append(this.completionPanel.element);
+          }
         } else if (section.id === "appearance") {
           const preferences = this.options.preferences;
           if (!preferences) continue;
@@ -214,7 +250,7 @@ export class SettingsPage {
         title,
         hint,
         this.button("Clear search", () => {
-          this.search.value = "";
+          this.search.setText("");
           this.render();
           this.search.focus();
         }),
@@ -232,47 +268,19 @@ export class SettingsPage {
     const scrollTop = this.nav.scrollTop;
     this.nav.replaceChildren();
     for (const section of SETTINGS_SECTIONS) {
-      const item = this.doc.createElement("div");
-      item.className = "hilo-settings-nav-item";
       const row = this.doc.createElement("div");
       row.className = "hilo-settings-nav-row";
-      const open = !searching && this.expanded.has(section.id);
-      const toggle = this.button(
-        "",
-        () => {
-          if (this.expanded.has(section.id)) this.expanded.delete(section.id);
-          else this.expanded.add(section.id);
-          this.renderNavigation(searching);
-          this.nav.querySelector<HTMLButtonElement>(`[data-toggle="${section.id}"]`)?.focus();
-        },
-        "hilo-settings-nav-toggle",
-      );
-      toggle.innerHTML = CHEVRON;
-      toggle.dataset.toggle = section.id;
-      toggle.setAttribute("aria-label", `${open ? "Collapse" : "Expand"} ${section.label}`);
-      toggle.setAttribute("aria-expanded", String(open));
       const label = this.button(
         section.label,
         () => this.select(section.id),
         "hilo-settings-nav-label",
       );
-      if (!searching && this.active === section.id && !this.activeGroup)
+      if (!searching && this.active === section.id) {
         row.dataset.selected = "true";
-      if (row.dataset.selected) label.setAttribute("aria-current", "page");
-      row.append(toggle, label);
-      item.append(row);
-      if (open) {
-        const children = this.doc.createElement("div");
-        children.className = "hilo-settings-subnav";
-        for (const group of section.groups) {
-          const child = this.button(group, () => this.select(section.id, group));
-          if (this.active === section.id && this.activeGroup === group)
-            child.setAttribute("aria-current", "page");
-          children.append(child);
-        }
-        item.append(children);
+        label.setAttribute("aria-current", "page");
       }
-      this.nav.append(item);
+      row.append(label);
+      this.nav.append(row);
     }
     this.nav.scrollTop = scrollTop;
     this.updateScrollbars();

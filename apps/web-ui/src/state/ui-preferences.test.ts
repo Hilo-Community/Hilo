@@ -12,6 +12,18 @@ it("migrates the three legacy keys into a validated single snapshot", () => {
     inspectorWidthPx: 580,
     treeHidden: true,
     theme: "dark",
+    toolDensity: "normal",
+    chatWidthPx: 820,
+    codeWrap: false,
+    diffBackgrounds: true,
+    zoomPercent: 100,
+    codeFontSizePx: 13,
+    uiFont: "System font",
+    codeFont: "Default",
+    fontSmoothing: true,
+    followHighContrast: true,
+    reduceMotion: "system",
+    confetti: false,
   });
   expect(localStorage.length).toBe(1);
   prefs.setPanelWidth("sidebar", 400, false);
@@ -23,6 +35,18 @@ it("migrates the three legacy keys into a validated single snapshot", () => {
     inspectorWidthPx: 580,
     treeHidden: false,
     theme: "dark",
+    toolDensity: "normal",
+    chatWidthPx: 820,
+    codeWrap: false,
+    diffBackgrounds: true,
+    zoomPercent: 100,
+    codeFontSizePx: 13,
+    uiFont: "System font",
+    codeFont: "Default",
+    fontSmoothing: true,
+    followHighContrast: true,
+    reduceMotion: "system",
+    confetti: false,
   });
   prefs.setPanelWidth("sidebar", null);
   expect(new UiPreferences(localStorage).getState().sidebarWidthPx).toBeNull();
@@ -35,6 +59,18 @@ it("uses safe defaults for corrupt snapshots and bounds finite persisted widths"
       inspectorWidthPx: null,
       treeHidden: false,
       theme: "dark",
+      toolDensity: "normal",
+      chatWidthPx: 820,
+      codeWrap: false,
+      diffBackgrounds: true,
+      zoomPercent: 100,
+      codeFontSizePx: 13,
+      uiFont: "System font",
+      codeFont: "Default",
+      fontSmoothing: true,
+      followHighContrast: true,
+      reduceMotion: "system",
+      confetti: false,
     });
   }
   localStorage.setItem(
@@ -46,6 +82,18 @@ it("uses safe defaults for corrupt snapshots and bounds finite persisted widths"
     inspectorWidthPx: null,
     treeHidden: false,
     theme: "dark",
+    toolDensity: "normal",
+    chatWidthPx: 820,
+    codeWrap: false,
+    diffBackgrounds: true,
+    zoomPercent: 100,
+    codeFontSizePx: 13,
+    uiFont: "System font",
+    codeFont: "Default",
+    fontSmoothing: true,
+    followHighContrast: true,
+    reduceMotion: "system",
+    confetti: false,
   });
 });
 it("works with denied getters and retains legacy keys if persistence fails", () => {

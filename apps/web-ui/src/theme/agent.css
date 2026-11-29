@@ -9,7 +9,7 @@
   --agent-row-height: 30px;
   --agent-row-gap: 2px;
   --agent-reading-color: var(--color-text-primary);
-  --agent-content-width: 820px;
+  --agent-content-width: var(--hilo-chat-width, 820px);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1895,4 +1895,88 @@
   border-color: var(--color-input-border);
   background: var(--color-button);
   outline: none;
+}
+
+/* Appearance settings (state/ui-preferences.ts sets these on the document element). */
+:root[data-code-wrap="true"] .hilo-agent-output .hilo-markdown .hilo-code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-diff-backgrounds="false"] .hilo-agent-diff-line[data-kind] {
+  background: transparent;
+}
+:root[data-code-font] :is(.cm-scroller, .cm-content, .cm-gutters),
+:root[data-code-font] :is(.hilo-agent-diff, .hilo-markdown .hilo-code pre) {
+  font-family: var(--hilo-code-font) !important;
+}
+:root[data-code-size] :is(.cm-scroller, .cm-content, .cm-gutters),
+:root[data-code-size] :is(.hilo-agent-diff, .hilo-markdown .hilo-code pre) {
+  font-size: var(--hilo-code-size) !important;
+  line-height: 1.55 !important;
+}
+:root[data-font-smoothing="false"] body {
+  -webkit-font-smoothing: auto;
+}
+/* High contrast (Appearance): stronger text and borders in both themes. */
+:root[data-high-contrast="true"] {
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #ededed;
+  --color-text-muted: #dcdcdc;
+  --color-text-placeholder: #cfcfcf;
+  --color-sidebar-divider: #8a8a89;
+  --color-divider: #8a8a89;
+  --color-button-border: #8a8a89;
+  --color-input-border: #8a8a89;
+}
+:root[data-high-contrast="true"][data-theme="light"] {
+  --color-text-primary: #000000;
+  --color-text-secondary: #141414;
+  --color-text-muted: #262626;
+  --color-text-placeholder: #333333;
+  --color-sidebar-divider: #55554f;
+  --color-divider: #55554f;
+  --color-button-border: #55554f;
+  --color-input-border: #55554f;
+}
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+.hilo-confetti {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  pointer-events: none;
+}
+.hilo-confetti i {
+  position: absolute;
+  top: -12px;
+  width: 7px;
+  height: 11px;
+  animation: hilo-confetti-fall ease-in forwards;
+}
+@keyframes hilo-confetti-fall {
+  to {
+    transform: translateY(105vh) rotate(720deg);
+  }
+}
+/* Normal density is a plain line per step; a card gets its box back once opened. */
+:root[data-tool-density="normal"] .hilo-agent-output .hilo-agent-tool[data-open="false"] {
+  border-color: transparent;
+  background: transparent;
+}
+.hilo-agent-attachment-action {
+  align-self: flex-start;
+  border: 1px solid var(--color-button-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
 }

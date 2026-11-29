@@ -115,4 +115,28 @@ describe("LOT-014 — inline completion as ghost text", () => {
     expect(client.shown(view)).toBeNull();
     expect(client.accept(view)).toBe(false);
   });
+
+  it("takes one word at a time when partial accepts are on, and skips ignored files", async () => {
+    const { editor, view, type, pending, client } = setup();
+    editor.setInlineCompletionOptions({
+      partialAccept: () => true,
+      allowInComments: () => true,
+      isIgnored: () => false,
+    });
+    view.dispatch({ selection: { anchor: 30 } });
+    type("a");
+    await settle();
+    pending[0]?.answer(" + b;");
+    await settle();
+    expect(client.acceptWord(view)).toBe(true);
+    expect(client.shown(view)).toBe(" b;");
+    editor.setInlineCompletionOptions({
+      partialAccept: () => false,
+      allowInComments: () => true,
+      isIgnored: () => true,
+    });
+    type("x");
+    await settle();
+    expect(pending).toHaveLength(1);
+  });
 });

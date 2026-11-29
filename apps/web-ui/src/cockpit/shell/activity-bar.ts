@@ -1,6 +1,5 @@
 import type {
   ActivityBarSection,
-  CockpitPersonaMode,
   CockpitStoreBundle,
   Zone1ActivityState,
 } from "../../stores/index.js";
@@ -29,19 +28,10 @@ const ACTIVITY_ITEMS: readonly {
   { section: "mcp", icon: ACTIVITY_BAR_SVG_ICONS.mcp, shortcut: "Cmd/Ctrl+5" },
 ];
 
-const PERSONAS: readonly CockpitPersonaMode[] = [
-  "Create",
-  "Learn",
-  "Develop",
-  "Infrastructure",
-  "Data",
-];
-
-/** Zone 1: activity buttons and persona selector. Built once, then updated in place. */
+/** Zone 1: activity buttons. The work mode lives in Settings. Built once, then updated in place. */
 export class ActivityBar {
   readonly element: HTMLElement;
   private readonly buttons = new Map<ActivityBarSection, HTMLButtonElement>();
-  private readonly persona: HTMLSelectElement;
 
   /** `onOpenSettings` adds the Settings button; without it the host offers no settings. */
   constructor(
@@ -83,24 +73,11 @@ export class ActivityBar {
       this.element.append(button);
     }
 
-    this.persona = doc.createElement("select");
-    this.persona.className = "hilo-persona-selector";
-    this.persona.setAttribute("aria-label", UI_STRINGS.persona.label);
-    for (const mode of PERSONAS) {
-      const option = doc.createElement("option");
-      option.value = mode;
-      option.textContent = UI_STRINGS.persona[mode];
-      this.persona.append(option);
-    }
-    this.persona.addEventListener("change", () => {
-      stores.setPersona(this.persona.value as CockpitPersonaMode);
-    });
-    this.element.append(this.persona);
-
     if (onOpenSettings) {
       const settings = doc.createElement("button");
       settings.type = "button";
-      settings.className = "hilo-activity-btn hilo-settings-btn flex items-center justify-center";
+      settings.className =
+        "hilo-activity-btn hilo-settings-btn mt-auto flex items-center justify-center";
       settings.setAttribute(
         "aria-label",
         uiText.activityButton(UI_STRINGS.settings.open, "Cmd/Ctrl+,"),
@@ -124,6 +101,5 @@ export class ActivityBar {
         button.dataset.icon = icon;
       }
     }
-    if (this.persona.value !== z1.activePersona) this.persona.value = z1.activePersona;
   }
 }

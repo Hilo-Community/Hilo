@@ -83,7 +83,7 @@ export class SearchDialog {
       placeholder: UI_STRINGS.search.placeholder,
       ariaLabel: UI_STRINGS.search.input,
       maxLength: 2000,
-      maxHeight: 24,
+      maxHeight: 32,
       onSubmit: () => this.runSearch(),
       onEscape: () => this.close(),
       onChange: (text) => {

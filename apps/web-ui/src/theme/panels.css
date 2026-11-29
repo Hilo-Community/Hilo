@@ -273,6 +273,13 @@
   .hilo-group-empty p {
     margin: 0;
   }
+  .hilo-group-tip {
+    font-size: 12px;
+    opacity: 0.7;
+  }
+  .hilo-group-tip[hidden] {
+    display: none;
+  }
   .hilo-group-empty-add {
     padding: 2px 9px;
     border: 1px solid var(--color-button-border);

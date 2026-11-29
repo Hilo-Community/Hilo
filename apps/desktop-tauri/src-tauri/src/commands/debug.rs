@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use host_core::{DebugCommand, DebugEventSink, DebugLaunch, DebugSession};
+use host_core::{DebugCommand, DebugEventSink, DebugLaunch, DebugSession, ExceptionBreakpoints};
+use serde::Deserialize;
 use serde_json::Value;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Manager;
@@ -54,10 +55,64 @@ pub(crate) fn locate_node() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// What the UI asks to debug (paths are relative to the workspace).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DebugTarget {
+    /// A JavaScript or TypeScript file, run with `node`.
+    #[serde(rename_all = "camelCase")]
+    File {
+        path: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    /// A script of a `package.json`, run with `npm run`.
+    #[serde(rename_all = "camelCase")]
+    NpmScript { package: String, script: String },
+}
+
+const TYPESCRIPT: [&str; 3] = ["ts", "mts", "cts"];
+const NEEDS_TSX: [&str; 2] = ["tsx", "jsx"];
+
+/// `node` options a file needs: `tsx` when the project has it (any TypeScript or JSX), else
+/// Node's own type stripping for plain TypeScript. JSX without `tsx` cannot run.
+fn runtime_args(root: &Path, program: &Path) -> Result<Vec<String>, String> {
+    let extension = program
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let typescript = TYPESCRIPT.contains(&extension.as_str());
+    let jsx = NEEDS_TSX.contains(&extension.as_str());
+    if !typescript && !jsx {
+        return Ok(Vec::new());
+    }
+    if root.join("node_modules/tsx/package.json").is_file() {
+        return Ok(vec!["--import".into(), "tsx".into()]);
+    }
+    if typescript {
+        return Ok(vec!["--experimental-strip-types".into()]);
+    }
+    Err(format!(
+        ".{extension} files need `tsx` in the project to be debugged (npm install -D tsx)"
+    ))
+}
+
+/// The script must exist in that `package.json`.
+fn has_script(package: &Path, script: &str) -> Result<bool, String> {
+    let text = std::fs::read_to_string(package).map_err(|error| error.to_string())?;
+    let json: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    Ok(json
+        .get("scripts")
+        .and_then(|scripts| scripts.get(script))
+        .is_some_and(Value::is_string))
+}
+
 pub(crate) fn start_debugging(
     state: &DesktopAppState,
-    program: &str,
+    target: &DebugTarget,
     breakpoints: &[(String, Vec<u32>)],
+    exceptions: ExceptionBreakpoints,
     sink: DebugEventSink,
 ) -> Result<(), String> {
     stop_debugging(state);
@@ -68,7 +123,33 @@ pub(crate) fn start_debugging(
         .clone()
         .ok_or_else(|| "No workspace is open".to_string())?;
     let root = gate.workspace_root().to_path_buf();
-    let program = resolve_authorized_workspace_file(&root, program)?;
+    let launch = match target {
+        DebugTarget::File { path, args } => {
+            let program = resolve_authorized_workspace_file(&root, path)?;
+            DebugLaunch {
+                runtime_args: runtime_args(&root, &program)?,
+                program,
+                args: args.clone(),
+                npm_script: None,
+                exceptions,
+            }
+        }
+        DebugTarget::NpmScript { package, script } => {
+            let program = resolve_authorized_workspace_file(&root, package)?;
+            if program.file_name().and_then(|name| name.to_str()) != Some("package.json") {
+                return Err("npm scripts come from a package.json".into());
+            }
+            if !has_script(&program, script)? {
+                return Err(format!("package.json has no `{script}` script"));
+            }
+            DebugLaunch {
+                program,
+                npm_script: Some(script.clone()),
+                exceptions,
+                ..DebugLaunch::default()
+            }
+        }
+    };
     let breakpoints: BTreeMap<PathBuf, Vec<u32>> = breakpoints
         .iter()
         .filter_map(|(path, lines)| {
@@ -81,18 +162,8 @@ pub(crate) fn start_debugging(
         "The JavaScript debug adapter is not installed (run `pnpm fetch:js-debug`)".to_string()
     })?;
     let node = locate_node().ok_or_else(|| "Node.js was not found".to_string())?;
-    let session = DebugSession::launch(
-        &gate,
-        &node,
-        &server,
-        &DebugLaunch {
-            program,
-            args: Vec::new(),
-        },
-        breakpoints,
-        sink,
-    )
-    .map_err(|error| error.to_string())?;
+    let session = DebugSession::launch(&gate, &node, &server, &launch, breakpoints, sink)
+        .map_err(|error| error.to_string())?;
     *state
         .debug_session
         .lock()
@@ -124,8 +195,9 @@ pub(crate) fn stop_debugging(state: &DesktopAppState) {
 #[tauri::command]
 pub async fn debug_start_command(
     app: tauri::AppHandle,
-    program: String,
+    target: DebugTarget,
     breakpoints: Vec<(String, Vec<u32>)>,
+    exceptions: Option<ExceptionBreakpoints>,
     events: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -136,8 +208,9 @@ pub async fn debug_start_command(
         });
         start_debugging(
             &app.state::<DesktopAppState>(),
-            &program,
+            &target,
             &breakpoints,
+            exceptions.unwrap_or_default(),
             sink,
         )
     })
@@ -186,6 +259,23 @@ pub async fn debug_set_breakpoints_command(
 }
 
 #[tauri::command]
+pub async fn debug_set_exception_breakpoints_command(
+    app: tauri::AppHandle,
+    exceptions: ExceptionBreakpoints,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(session) = session(&app.state::<DesktopAppState>()) else {
+            return Ok(Value::Null); // sent with the next launch
+        };
+        session
+            .set_exception_breakpoints(exceptions)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("Debug task failed: {error}"))?
+}
+
+#[tauri::command]
 pub async fn debug_stop_command(app: tauri::AppHandle) {
     let _ = tauri::async_runtime::spawn_blocking(move || {
         stop_debugging(&app.state::<DesktopAppState>());
@@ -199,6 +289,33 @@ mod tests {
     use crate::commands::trust::apply_trust_decision;
     use crate::commands::workspace::load_workspace;
     use crate::state::test_state;
+
+    #[test]
+    fn typescript_uses_tsx_when_installed_and_type_stripping_otherwise() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |name: &str| root.path().join(name);
+        assert!(runtime_args(root.path(), &file("a.js")).unwrap().is_empty());
+        assert_eq!(
+            runtime_args(root.path(), &file("a.ts")).unwrap(),
+            ["--experimental-strip-types"]
+        );
+        assert!(runtime_args(root.path(), &file("a.tsx")).is_err());
+        std::fs::create_dir_all(root.path().join("node_modules/tsx")).unwrap();
+        std::fs::write(root.path().join("node_modules/tsx/package.json"), "{}").unwrap();
+        assert_eq!(
+            runtime_args(root.path(), &file("a.tsx")).unwrap(),
+            ["--import", "tsx"]
+        );
+    }
+
+    #[test]
+    fn only_scripts_of_the_package_json_can_be_debugged() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("package.json");
+        std::fs::write(&package, r#"{"scripts":{"dev":"node index.js"}}"#).unwrap();
+        assert!(has_script(&package, "dev").unwrap());
+        assert!(!has_script(&package, "build").unwrap());
+    }
 
     /// Through the desktop shell, with the real adapter (`pnpm fetch:js-debug`) and Node.
     #[test]
@@ -223,15 +340,24 @@ mod tests {
             let _ = sender.lock().unwrap().send(frame);
         });
         let breakpoints = vec![("app.js".to_string(), vec![3])];
+        let file = |path: &str| DebugTarget::File {
+            path: path.into(),
+            args: Vec::new(),
+        };
+        let none = ExceptionBreakpoints::default();
 
         // Untrusted: refused, nothing started. A path outside the workspace is refused too.
-        assert!(start_debugging(&state, "app.js", &breakpoints, sink.clone()).is_err());
+        assert!(
+            start_debugging(&state, &file("app.js"), &breakpoints, none, sink.clone()).is_err()
+        );
         let gate = state.trust_gate.lock().unwrap().clone().unwrap();
         apply_trust_decision(&gate, true).unwrap();
-        assert!(start_debugging(&state, "../app.js", &breakpoints, sink.clone()).is_err());
+        assert!(
+            start_debugging(&state, &file("../app.js"), &breakpoints, none, sink.clone()).is_err()
+        );
         assert_eq!(gate.spawned_process_count(), 0);
 
-        start_debugging(&state, "app.js", &breakpoints, sink).unwrap();
+        start_debugging(&state, &file("app.js"), &breakpoints, none, sink).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let stopped = loop {
             let left = deadline
