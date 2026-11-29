@@ -510,12 +510,35 @@ fn locate_program(name: &str) -> Option<FoundProgram> {
             return None;
         }
     }
-    let program = candidate.canonicalize().ok()?;
+    let (program, read_only) = resolve_program(&candidate)?;
     Some(FoundProgram {
-        read_only: toolchain_share(&program).into_iter().collect(),
         program,
+        read_only,
         env: Vec::new(),
     })
+}
+
+/// The absolute path a program is run by, and the installations it needs to read.
+///
+/// Only the directory is resolved: the name stays the one it is called by, because some
+/// drivers choose their mode from it (`swiftc` → `swift-driver`, `clang++` → `clang`). The
+/// installation of the file the link points to is shared too, as the program runs from there.
+fn resolve_program(candidate: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let target = candidate.canonicalize().ok()?;
+    let program = match (candidate.parent(), candidate.file_name()) {
+        (Some(dir), Some(name)) => dir.canonicalize().ok()?.join(name),
+        _ => target.clone(),
+    };
+    let mut read_only: Vec<PathBuf> = Vec::new();
+    for share in [toolchain_share(&program), toolchain_share(&target)]
+        .into_iter()
+        .flatten()
+    {
+        if !read_only.contains(&share) {
+            read_only.push(share);
+        }
+    }
+    Some((program, read_only))
 }
 
 /// `/usr/bin` programs that only forward to the selected Xcode or Command Line Tools.
@@ -537,9 +560,8 @@ fn xcode_tool(name: &str) -> Option<FoundProgram> {
         let path = PathBuf::from(text.trim());
         path.is_absolute().then_some(path)
     };
-    let program = run(&["--find", name])?.canonicalize().ok()?;
+    let (program, mut read_only) = resolve_program(&run(&["--find", name])?)?;
     let mut env = Vec::new();
-    let mut read_only: Vec<PathBuf> = toolchain_share(&program).into_iter().collect();
     if let Some(sdk) = run(&["--show-sdk-path"]) {
         read_only.extend(toolchain_share(&sdk));
         if read_only.iter().all(|dir| !sdk.starts_with(dir)) {
@@ -670,5 +692,26 @@ mod tests {
                 Some(home.join("bin"))
             );
         }
+    }
+
+    /// `swiftc` is a link to `swift-driver`, which reads its mode from the name it is run by.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_driver_keeps_the_name_it_is_called_by() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let toolchain = root.join("swift/usr/bin");
+        let shims = root.join("shims");
+        std::fs::create_dir_all(&toolchain).unwrap();
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::write(toolchain.join("swift-driver"), "").unwrap();
+        std::os::unix::fs::symlink(toolchain.join("swift-driver"), toolchain.join("swiftc"))
+            .unwrap();
+        std::os::unix::fs::symlink(toolchain.join("swiftc"), shims.join("swiftc")).unwrap();
+
+        let (program, read_only) = resolve_program(&shims.join("swiftc")).unwrap();
+        assert_eq!(program, shims.join("swiftc"));
+        assert!(read_only.contains(&root.join("swift/usr")), "{read_only:?}");
+        assert!(read_only.contains(&shims), "{read_only:?}");
     }
 }
