@@ -4,7 +4,7 @@ export const SETTINGS_SECTIONS = [
     id: "external-agents",
     label: "External Agents",
     groups: ["ACP Registry"],
-    keywords: "acp registry agents install update remove",
+    keywords: "acp registry agents install update remove account api key token offline provider",
   },
   {
     id: "ai-completion",

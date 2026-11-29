@@ -296,7 +296,11 @@ impl JudgeState {
 }
 
 /// Binds `agent_id` to its durable proposal recovery metadata (`LOT 14-D`).
-pub(crate) fn register_agent_cycle(state: &DesktopAppState, agent_id: u32, meta: ProposalCycleMeta) {
+pub(crate) fn register_agent_cycle(
+    state: &DesktopAppState,
+    agent_id: u32,
+    meta: ProposalCycleMeta,
+) {
     if let Ok(mut inner) = state.judge.lock() {
         inner.cycles.entry(agent_id).or_default().meta = Some(meta);
     }
@@ -520,9 +524,9 @@ pub(crate) fn register_restored_review(
     };
     let summary = review.summary();
     state.judge.lock()?.reviews.insert(review_id, review);
-    state
-        .judge
-        .emit(JudgeEvent::ReviewReady { review: summary.clone() });
+    state.judge.emit(JudgeEvent::ReviewReady {
+        review: summary.clone(),
+    });
     Ok(summary)
 }
 

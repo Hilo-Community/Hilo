@@ -29,8 +29,9 @@ impl HostCredential {
                 "provider credential header value is empty",
             ));
         }
-        let checked = HeaderValue::from_str(&combined)
-            .map_err(|_| CredentialError::InvalidSecret("invalid provider credential characters"))?;
+        let checked = HeaderValue::from_str(&combined).map_err(|_| {
+            CredentialError::InvalidSecret("invalid provider credential characters")
+        })?;
         drop(checked);
         Ok(Self {
             header_name,
@@ -53,7 +54,9 @@ impl fmt::Display for CredentialError {
             Self::UnknownProvider(id) => write!(f, "unknown provider {id}"),
             Self::NotFound(id) => write!(f, "no Host credential stored for provider {id}"),
             Self::InvalidSecret(reason) => write!(f, "invalid provider credential: {reason}"),
-            Self::StoreUnavailable(reason) => write!(f, "Host credential store unavailable: {reason}"),
+            Self::StoreUnavailable(reason) => {
+                write!(f, "Host credential store unavailable: {reason}")
+            }
         }
     }
 }

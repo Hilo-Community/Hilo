@@ -50,6 +50,12 @@ pub struct AgentProfile {
     /// Provider ID -> variable consumed by an agent without ACP gateway auth.
     pub base_url_variables: BTreeMap<String, Vec<String>>,
     pub token_variables: BTreeMap<String, Vec<String>>,
+    /// Provider ID -> reviewed path suffix appended to the session gateway base URL.
+    #[serde(default)]
+    pub provider_base_url_suffixes: BTreeMap<String, String>,
+    /// Provider ID -> reviewed non-secret environment variables set in Host-mediated mode.
+    #[serde(default)]
+    pub provider_environment: BTreeMap<String, BTreeMap<String, String>>,
     /// Preference order only: a method must also be advertised at runtime.
     pub account_methods: Vec<String>,
     /// macOS preference domains the agent must read to start (through `cfprefsd`, read-only,
@@ -173,8 +179,30 @@ mod tests {
                 .base_url_variables
                 .keys()
                 .chain(agent.token_variables.keys())
+                .chain(agent.provider_base_url_suffixes.keys())
+                .chain(agent.provider_environment.keys())
             {
                 assert!(agent.providers.contains(provider));
+            }
+            for suffix in agent.provider_base_url_suffixes.values() {
+                assert!(
+                    suffix.starts_with('/')
+                        && !suffix.ends_with('/')
+                        && !suffix.contains("//")
+                        && !suffix.contains("..")
+                        && !suffix.contains(['\\', '?', '#', '@', '\0'])
+                );
+            }
+            for vars in agent.provider_environment.values() {
+                for (key, value) in vars {
+                    assert!(
+                        !key.is_empty()
+                            && key
+                                .bytes()
+                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    );
+                    assert!(!value.contains('\0'));
+                }
             }
         }
     }

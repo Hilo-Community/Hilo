@@ -13,6 +13,8 @@ pub mod protocol;
 #[cfg(windows)]
 pub mod client;
 #[cfg(windows)]
+pub mod launcher;
+#[cfg(windows)]
 pub mod loopback;
 #[cfg(windows)]
 pub mod scm;

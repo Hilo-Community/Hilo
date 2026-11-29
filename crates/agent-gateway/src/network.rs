@@ -48,11 +48,19 @@ pub fn public_address(address: IpAddr) -> bool {
         }
         IpAddr::V6(ip) => {
             let segments = ip.segments();
-            // Native global unicast only. Refuse mapped IPv4, NAT64, 6to4, special-use
-            // 2001::/16 (including Teredo and documentation), and 3fff::/20 documentation.
+            // Native global unicast (`2000::/3`) only. Refuse mapped IPv4, NAT64, 6to4 (`2002::/16`),
+            // IANA special-purpose protocol assignments (`2001:0000::/23`, including Teredo
+            // `2001:0000::/32`, benchmarking `2001:0002::/48`, and ORCHID `2001:0010::/28` /
+            // `2001:0020::/28`), documentation (`2001:0db8::/32` and `3fff::/20`), and AS112
+            // (`2620:004f:8000::/48`), while allowing RIR global unicast in `2001:0200::/23+`
+            // (such as Google `2001:4860::/32`).
+            let is_iana_2001_special =
+                segments[0] == 0x2001 && (segments[1] < 0x0200 || segments[1] == 0x0db8);
+            let is_as112 = segments[0] == 0x2620 && segments[1] == 0x004f && segments[2] == 0x8000;
             (segments[0] & 0xe000) == 0x2000
-                && segments[0] != 0x2001
+                && !is_iana_2001_special
                 && segments[0] != 0x2002
+                && !is_as112
                 && !(segments[0] == 0x3fff && segments[1] & 0xf000 == 0)
         }
     }
@@ -100,16 +108,31 @@ mod tests {
             "255.255.255.255",
             "::1",
             "::ffff:127.0.0.1",
+            "64:ff9b::127.0.0.1",
             "fe80::1",
             "fc00::1",
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
             "2001:db8::1",
             "2002:7f00:1::",
+            "2620:4f:8000::1",
+            "3fff::1",
         ] {
             assert!(!public_address(ip.parse().unwrap()), "{ip}");
             assert!(!valid_host(ip), "{ip}");
         }
-        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
-            assert!(public_address(ip.parse().unwrap()));
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "172.217.113.4",
+            "2001:4860:4860::8888",
+            "2001:4860:4843:400::",
+            "2606:4700:4700::1111",
+        ] {
+            assert!(public_address(ip.parse().unwrap()), "{ip}");
         }
         for host in [
             "localhost",

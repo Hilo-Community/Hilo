@@ -15,8 +15,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hilo_netguard::client::{ping, rpc, NetguardSession};
+use hilo_netguard::launcher::{
+    ensure_running_for_current_process, plain_drive_path, validate_local_executable_path,
+    validate_pipe_argument,
+};
 use hilo_netguard::loopback::{RealFirewallBackend, SimulatedFirewallBackend};
 use hilo_netguard::protocol::{Request, Status};
+use hilo_netguard::scm::ensure_windows_service_installed_and_running;
 use hilo_netguard::server::{
     pipe_sddl_for_server_sid, NetguardConfig, NetguardServer, PIPE_CLIENT_ACCESS_MASK_HEX,
 };
@@ -436,5 +441,78 @@ fn real_wfp_backend_purges_orphan_sids_on_startup_when_elevated() {
                 "RealFirewallBackend::open MUST succeed when HILO_REQUIRE_LIVE_NETGUARD=1: {err:?}"
             );
         }
+    }
+}
+
+#[test]
+fn launcher_enforces_path_pipe_and_authenticode_scm_guards_without_uac_when_ready() {
+    // 1. When the Named Pipe already responds and authorizes this process, `ensure_running_for_current_process`
+    //    returns `Ok(())` immediately without prompting UAC.
+    let (mut server, _, pipe) = start_pinned_test_server();
+    ensure_running_for_current_process(OsStr::new(&pipe))
+        .expect("already-reachable pipe must short-circuit without UAC");
+    server.stop();
+
+    // 2. Verbatim `\\?\X:\` drive paths are normalized while UNC/pipe paths stay untouched.
+    assert_eq!(
+        plain_drive_path(std::path::Path::new(r"\\?\C:\Program Files\Hilo\Hilo.exe")),
+        std::path::Path::new(r"C:\Program Files\Hilo\Hilo.exe")
+    );
+    assert_eq!(
+        plain_drive_path(std::path::Path::new(r"\\?\UNC\server\share\Hilo.exe")),
+        std::path::Path::new(r"\\?\UNC\server\share\Hilo.exe")
+    );
+
+    // 3. `validate_pipe_argument` rejects wrong prefixes and command-line separator characters.
+    assert!(validate_pipe_argument(OsStr::new(r"\\.\pipe\hilo-netguard-v1")).is_ok());
+    for invalid in [
+        r"\\.\pipe\other-service",
+        "\\\\.\\pipe\\hilo-netguard-v1\" --evil",
+        r"\\.\pipe\hilo-netguard v1",
+    ] {
+        assert!(
+            validate_pipe_argument(OsStr::new(invalid)).is_err(),
+            "must reject invalid pipe argument: {invalid}"
+        );
+    }
+
+    // 4. `validate_local_executable_path` rejects `%TEMP%`, UNC paths, and mismatched binary names.
+    let temp_fake = std::env::temp_dir().join("hilo-netguard.exe");
+    std::fs::write(&temp_fake, b"not-a-real-binary").unwrap();
+    let temp_err = validate_local_executable_path(&temp_fake, "hilo-netguard.exe").unwrap_err();
+    let _ = std::fs::remove_file(&temp_fake);
+    assert!(temp_err.contains("temporary directory"), "{temp_err}");
+    assert!(validate_local_executable_path(
+        std::path::Path::new(r"\\server\share\hilo-netguard.exe"),
+        "hilo-netguard.exe"
+    )
+    .is_err());
+    let current = std::env::current_exe().unwrap();
+    assert!(validate_local_executable_path(&current, "hilo-netguard.exe").is_err());
+
+    // 5. `ensure_windows_service_installed_and_running` refuses an unsigned executable fail-closed
+    //    before touching Windows SCM, even if located outside `%TEMP%`.
+    let bin_exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_hilo-netguard"));
+    let scm_err = ensure_windows_service_installed_and_running(&bin_exe)
+        .expect_err("unsigned hilo-netguard.exe must NEVER be registered with Windows SCM");
+    assert!(
+        scm_err.contains("WinVerifyTrust"),
+        "expected WinVerifyTrust refusal, got: {scm_err}"
+    );
+
+    // 6. CLI flags reject combining `--ensure-service` with `--console` and reject foreground-only
+    //    flags without `--console`.
+    let bad_combo = Command::new(&bin_exe)
+        .args(["--ensure-service", "--console"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_combo.status.code(), Some(2));
+    #[cfg(debug_assertions)]
+    {
+        let missing_console = Command::new(&bin_exe)
+            .args(["--dev-pinned-executable", current.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(missing_console.status.code(), Some(2));
     }
 }

@@ -1,3 +1,4 @@
+export * from "./agent-account-panel.js";
 export * from "./agent-registry.js";
 export * from "./agent-registry-panel.js";
 export * from "./inline-completion-panel.js";

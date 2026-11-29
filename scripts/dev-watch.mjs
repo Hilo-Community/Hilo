@@ -7,12 +7,51 @@
 //   - `tailwindcss --watch`: regenerates `dist/tailwind.css`,
 //   - `vite`: the dev server Tauri points at.
 // If any of them exits, the others are stopped too (Tauri then sees the dev server end).
-import { spawn } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const shell = process.platform === "win32";
+
+if (process.platform === "win32") {
+  // Build the sibling `target/debug/hilo-netguard.exe` binary before Vite opens port 1420 (so
+  // Cargo finishes before `tauri dev` starts compiling `Hilo.exe`, with zero lock contention).
+  const debugDir = join(root, "target", "debug");
+  if (existsSync(debugDir)) {
+    for (const name of readdirSync(debugDir)) {
+      if (name.startsWith("hilo-netguard.stale-")) {
+        try {
+          rmSync(join(debugDir, name), { force: true });
+        } catch {
+          /* Still mapped by an older process; leave until next run. */
+        }
+      }
+    }
+  }
+  let netguardBuild = spawnSync("cargo", ["build", "--bin", "hilo-netguard"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+  const netguardExe = join(debugDir, "hilo-netguard.exe");
+  if (netguardBuild.status !== 0 && existsSync(netguardExe)) {
+    // Windows NTFS allows renaming a running `.exe` in place even when overwriting fails with
+    // `ERROR_ACCESS_DENIED`, letting Cargo link the fresh binary cleanly.
+    try {
+      renameSync(netguardExe, join(debugDir, `hilo-netguard.stale-${Date.now()}.exe`));
+      netguardBuild = spawnSync("cargo", ["build", "--bin", "hilo-netguard"], {
+        cwd: root,
+        stdio: "inherit",
+      });
+    } catch {
+      /* Fall through to status check below. */
+    }
+  }
+  if (netguardBuild.status !== 0) {
+    process.exit(netguardBuild.status ?? 1);
+  }
+}
 
 const jobs = [
   { name: "tsc", args: ["exec", "tsc", "-b", "--watch", "--preserveWatchOutput"], cwd: root },

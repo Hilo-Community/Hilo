@@ -218,10 +218,12 @@ pub(crate) fn recovery_snapshot(
     let proposals = store
         .list()
         .into_iter()
-        .filter(|set| match (conversation_id, set.conversation_id.as_deref()) {
-            (Some(expected), Some(saved)) => expected == saved,
-            _ => true,
-        })
+        .filter(
+            |set| match (conversation_id, set.conversation_id.as_deref()) {
+                (Some(expected), Some(saved)) => expected == saved,
+                _ => true,
+            },
+        )
         .collect();
 
     let repo = state.task_repository()?;
@@ -274,15 +276,16 @@ pub(crate) fn verify_restored_proposal(
             actual,
             reason,
         }) => {
-            let mismatch = store
-                .get(set_id)
-                .and_then(|s| s.mismatch)
-                .unwrap_or(StaleBaseMismatchInfo {
-                    path,
-                    expected_blake3: expected,
-                    actual_blake3: actual,
-                    reason,
-                });
+            let mismatch =
+                store
+                    .get(set_id)
+                    .and_then(|s| s.mismatch)
+                    .unwrap_or(StaleBaseMismatchInfo {
+                        path,
+                        expected_blake3: expected,
+                        actual_blake3: actual,
+                        reason,
+                    });
             return Ok(VerifyProposalResultDto::StaleBaseMismatch {
                 set_id: set_id.to_string(),
                 mismatch,
@@ -543,7 +546,10 @@ mod tests {
 
         let snap = recovery_snapshot(&restarted, None, Some("chat-1")).unwrap();
         assert_eq!(snap.proposals.len(), 1);
-        assert_eq!(snap.proposals[0].state, RestoredProposalState::DormantPending);
+        assert_eq!(
+            snap.proposals[0].state,
+            RestoredProposalState::DormantPending
+        );
         assert!(reviews(&restarted).unwrap().is_empty());
 
         let result = verify_restored_proposal(&restarted, "set-crash-1", None).unwrap();
@@ -570,8 +576,8 @@ mod tests {
     }
 
     #[test]
-    fn lazy_boot_recovery_snapshot_works_before_load_workspace_and_stays_fail_closed_when_untrusted()
-    {
+    fn lazy_boot_recovery_snapshot_works_before_load_workspace_and_stays_fail_closed_when_untrusted(
+    ) {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(workspace.path().join("src")).unwrap();
@@ -605,7 +611,10 @@ mod tests {
         let ws_str = workspace.path().to_str().unwrap();
         let snap = recovery_snapshot(&cold_boot, Some(ws_str), Some("chat-lazy")).unwrap();
         assert_eq!(snap.proposals.len(), 1);
-        assert_eq!(snap.proposals[0].state, RestoredProposalState::DormantPending);
+        assert_eq!(
+            snap.proposals[0].state,
+            RestoredProposalState::DormantPending
+        );
 
         // Verification is still blocked fail-closed because the workspace has not been trusted.
         assert!(verify_restored_proposal(&cold_boot, "set-lazy-1", Some(ws_str)).is_err());

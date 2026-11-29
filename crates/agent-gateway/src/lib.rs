@@ -384,6 +384,201 @@ impl GatewayEndpoint {
     }
 }
 
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn verification_route(
+    profile: &ProviderProfile,
+    destination: &ValidatedDestination,
+) -> (&'static str, &'static [(&'static str, &'static str)]) {
+    match profile.id.as_str() {
+        "google" => ("/v1beta/models?pageSize=1", &[]),
+        "anthropic" => ("/v1/models", &[("anthropic-version", "2023-06-01")]),
+        "github" => ("/models", &[]),
+        _ if destination.base_path.ends_with("/v1") => ("/models", &[]),
+        _ => ("/v1/models", &[]),
+    }
+}
+
+/// Verifies a provider API key from the Host by performing a bounded, redirect-disabled HTTPS
+/// probe against the reviewed `ProviderProfile` upstream before storing the key.
+/// Never logs or echoes any part of `key`.
+pub async fn verify_provider_key(provider_id: &str, key: &Zeroizing<String>) -> Result<(), String> {
+    verify_provider_key_with_dialer(provider_id, key, UpstreamDialer::PublicHttps).await
+}
+
+async fn verify_provider_key_with_dialer(
+    provider_id: &str,
+    key: &Zeroizing<String>,
+    dialer: UpstreamDialer,
+) -> Result<(), String> {
+    let profile = agent_registry::profiles::provider_profile(provider_id)
+        .ok_or_else(|| String::from("Unknown provider"))?;
+    let is_vertex_express_key = profile.id == "google" && key.starts_with("AQ.");
+    let credential = credentials::HostCredential::from_secret(profile, key.clone())
+        .map_err(|_| String::from("Invalid provider API key"))?;
+    let destination = ValidatedDestination::from_contract(&profile.upstream, profile)?;
+    let (probe_suffix, extra_headers) = verification_route(profile, &destination);
+    let local_uri: hyper::Uri = format!(
+        "{PROVIDER_PATH_PREFIX}/{}{probe_suffix}",
+        destination.provider_id
+    )
+    .parse()
+    .map_err(|_| String::from("Invalid provider verification route"))?;
+    let verified_url = destination
+        .resolve_request_uri(&local_uri)
+        .map_err(String::from)?;
+
+    let (client, wire_url) = match dialer {
+        UpstreamDialer::PublicHttps => {
+            let addresses = network::resolve_port(&destination.host, destination.port)
+                .await
+                .map_err(|err| {
+                    if err.to_string().contains("non-public address") {
+                        format!(
+                            "Connection test blocked: DNS resolved {} ({}) to a private or reserved IP address.",
+                            profile.name, destination.host
+                        )
+                    } else {
+                        format!(
+                            "Connection test failed: could not resolve {} ({}). Check your internet connection or DNS.",
+                            profile.name, destination.host
+                        )
+                    }
+                })?;
+            let client = build_client_builder()
+                .timeout(VERIFY_TIMEOUT)
+                .https_only(true)
+                .resolve_to_addrs(&destination.host, &addresses)
+                .build()
+                .map_err(|_| String::from("Could not initialize HTTPS client"))?;
+            (client, verified_url)
+        }
+        UpstreamDialer::LoopbackMock(mock_addr) => {
+            if !mock_addr.ip().is_loopback() || mock_addr.port() == 0 {
+                return Err(String::from("Invalid mock dialer"));
+            }
+            let client = build_client_builder()
+                .timeout(VERIFY_TIMEOUT)
+                .build()
+                .map_err(|_| String::from("Could not initialize HTTP client"))?;
+            let pq = match verified_url.query() {
+                Some(q) => format!("{}?{q}", verified_url.path()),
+                None => verified_url.path().to_owned(),
+            };
+            let mock_url = Url::parse(&format!("http://{mock_addr}{pq}"))
+                .map_err(|_| String::from("Invalid mock verification URL"))?;
+            (client, mock_url)
+        }
+    };
+
+    let mut headers = HeaderMap::new();
+    let mut auth_val = HeaderValue::from_str(&credential.header_value)
+        .map_err(|_| String::from("Invalid provider API key"))?;
+    auth_val.set_sensitive(true);
+    headers.insert(credential.header_name.clone(), auth_val);
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    headers.insert("user-agent", HeaderValue::from_static("hilo-desktop/0.1"));
+    for (name, value) in extra_headers {
+        let header_name = hyper::header::HeaderName::from_static(name);
+        headers.insert(header_name, HeaderValue::from_static(value));
+    }
+
+    let response = client
+        .get(wire_url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|err| {
+            if err.is_timeout() {
+                format!(
+                    "Connection test timed out while reaching {} ({}). Check your internet connection.",
+                    profile.name, destination.host
+                )
+            } else {
+                format!(
+                    "Connection test failed: could not reach {} ({}). Check your internet connection or firewall.",
+                    profile.name, destination.host
+                )
+            }
+        })?;
+
+    let status = response.status();
+    drop(response);
+
+    if status.is_success() {
+        return Ok(());
+    }
+
+    Err(match status {
+        StatusCode::BAD_REQUEST => {
+            if is_vertex_express_key {
+                String::from(
+                    "Invalid Google API key for Google AI Studio (HTTP 400): keys starting with 'AQ.' are Google Cloud Vertex AI Express keys (aiplatform.googleapis.com), whereas Hilo's Google provider requires a Google AI Studio key ('AIza…') for generativelanguage.googleapis.com.",
+                )
+            } else if profile.id == "google" {
+                String::from(
+                    "Invalid Google API key (HTTP 400): Google AI Studio rejected this key on generativelanguage.googleapis.com (expected a valid 'AIza…' key).",
+                )
+            } else {
+                format!(
+                    "Invalid {} API key (HTTP 400 Bad Request): {} rejected the key.",
+                    profile.name, destination.host
+                )
+            }
+        }
+        StatusCode::UNAUTHORIZED => {
+            if is_vertex_express_key {
+                String::from(
+                    "Invalid Google API key for Google AI Studio (HTTP 401): keys starting with 'AQ.' are Vertex AI Express keys (aiplatform.googleapis.com); use a Google AI Studio key ('AIza…') for generativelanguage.googleapis.com.",
+                )
+            } else {
+                format!(
+                    "Invalid {} API key (HTTP 401 Unauthorized): the key was rejected as invalid, expired, or revoked.",
+                    profile.name
+                )
+            }
+        }
+        StatusCode::FORBIDDEN => {
+            if is_vertex_express_key {
+                String::from(
+                    "Google denied access for this key (HTTP 403): keys starting with 'AQ.' are Vertex AI Express keys (aiplatform.googleapis.com); use a Google AI Studio key ('AIza…') for generativelanguage.googleapis.com.",
+                )
+            } else if profile.id == "github" {
+                String::from(
+                    "GitHub denied Copilot API access for this token (HTTP 403 Forbidden): ensure your token has Copilot Requests permission and an active Copilot subscription.",
+                )
+            } else {
+                format!(
+                    "{} denied access for this API key (HTTP 403 Forbidden): check key permissions, quota, or billing.",
+                    profile.name
+                )
+            }
+        }
+        StatusCode::TOO_MANY_REQUESTS => format!(
+            "{} returned HTTP 429 Too Many Requests while testing the key: rate limit or quota exceeded.",
+            profile.name
+        ),
+        s if s.is_redirection() => format!(
+            "Connection test blocked an unexpected HTTP {} redirect from {} ({}).",
+            s.as_u16(),
+            profile.name,
+            destination.host
+        ),
+        s if s.is_server_error() => format!(
+            "Connection test failed: {} returned server error HTTP {} ({}).",
+            profile.name,
+            s.as_u16(),
+            destination.host
+        ),
+        other => format!(
+            "Connection test failed: {} ({}) returned unexpected HTTP {}.",
+            profile.name,
+            destination.host,
+            other.as_u16()
+        ),
+    })
+}
+
 pub struct AgentGateway {
     metrics: Arc<GatewayMetrics>,
     endpoint: GatewayEndpoint,
@@ -540,8 +735,10 @@ fn verify_provider_token(headers: &HeaderMap, expected: &ProxyBearerToken) -> bo
     let bearer = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    [direct, bearer]
+        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
+    let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+    let goog_key = headers.get("x-goog-api-key").and_then(|v| v.to_str().ok());
+    [direct, bearer, api_key, goog_key]
         .into_iter()
         .flatten()
         .any(|candidate| expected.verify(candidate))
@@ -939,7 +1136,9 @@ async fn forward_l7(
 
     let status = upstream.status();
     metrics.responses.fetch_add(1, Ordering::Relaxed);
-    metrics.last_status.store(status.as_u16(), Ordering::Relaxed);
+    metrics
+        .last_status
+        .store(status.as_u16(), Ordering::Relaxed);
 
     if status.is_redirection() {
         drop(upstream);
@@ -1275,7 +1474,9 @@ mod tests {
                 let mut buf = [0u8; 1024];
                 let _ = sock.read(&mut buf).await;
                 let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nexfil!")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nexfil!",
+                    )
                     .await;
             }
         });
@@ -1497,9 +1698,9 @@ mod tests {
             let service =
                 hyper::service::service_fn(move |_request: Request<Incoming>| async move {
                     let chunk = Bytes::from(vec![b'a'; 1024 * 1024]);
-                    let stream = futures_util::stream::iter((0..9).map(move |_| {
-                        Ok::<_, io::Error>(Frame::data(chunk.clone()))
-                    }));
+                    let stream = futures_util::stream::iter(
+                        (0..9).map(move |_| Ok::<_, io::Error>(Frame::data(chunk.clone()))),
+                    );
                     Ok::<_, Infallible>(
                         Response::builder()
                             .status(StatusCode::OK)
@@ -1561,5 +1762,105 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(!entries[0].1.succeeded);
         assert!(!entries[1].1.succeeded);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn verify_provider_key_checks_upstream_auth_and_never_leaks_secret() {
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = source.local_addr().unwrap();
+        let upstream = tokio::spawn(async move {
+            // 1. Valid Google AI Studio key -> 200 OK on /v1beta/models?pageSize=1 with x-goog-api-key.
+            let (socket1, _) = source.accept().await.unwrap();
+            let svc1 = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                assert_eq!(
+                    req.uri().path_and_query().unwrap(),
+                    "/v1beta/models?pageSize=1"
+                );
+                assert_eq!(req.headers()["x-goog-api-key"], "AIza-fake-valid-test-key");
+                Ok::<_, Infallible>(response(StatusCode::OK, "{\"models\":[]}"))
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket1), svc1)
+                .await;
+
+            // 2. Vertex AI Express `AQ.` key rejected with 400 on Google AI Studio -> specific error, no secret leak.
+            let (socket2, _) = source.accept().await.unwrap();
+            let svc2 = hyper::service::service_fn(|_req: Request<Incoming>| async move {
+                Ok::<_, Infallible>(response(
+                    StatusCode::BAD_REQUEST,
+                    "{\"error\":{\"status\":\"INVALID_ARGUMENT\"}}",
+                ))
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket2), svc2)
+                .await;
+
+            // 3. Anthropic key rejected with 401 even when upstream echoes secret in body -> never leaks secret.
+            let (socket3, _) = source.accept().await.unwrap();
+            let svc3 = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                assert_eq!(req.uri().path(), "/v1/models");
+                assert_eq!(req.headers()["anthropic-version"], "2023-06-01");
+                assert_eq!(req.headers()["x-api-key"], "sk-ant-fake-secret-do-not-leak");
+                Ok::<_, Infallible>(response(
+                    StatusCode::UNAUTHORIZED,
+                    "{\"error\":\"invalid key sk-ant-fake-secret-do-not-leak\"}",
+                ))
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket3), svc3)
+                .await;
+        });
+
+        let dialer = UpstreamDialer::LoopbackMock(mock_addr);
+        verify_provider_key_with_dialer(
+            "google",
+            &Zeroizing::new("AIza-fake-valid-test-key".into()),
+            dialer,
+        )
+        .await
+        .unwrap();
+
+        let vertex_secret = "AQ.fake_vertex_express_test_secret";
+        let vertex_err = verify_provider_key_with_dialer(
+            "google",
+            &Zeroizing::new(vertex_secret.into()),
+            dialer,
+        )
+        .await
+        .unwrap_err();
+        assert!(vertex_err.contains("Vertex AI Express"), "{vertex_err}");
+        assert!(vertex_err.contains("AIza"), "{vertex_err}");
+        assert!(!vertex_err.contains(vertex_secret), "{vertex_err}");
+
+        let ant_secret = "sk-ant-fake-secret-do-not-leak";
+        let ant_err = verify_provider_key_with_dialer(
+            "anthropic",
+            &Zeroizing::new(ant_secret.into()),
+            dialer,
+        )
+        .await
+        .unwrap_err();
+        assert!(ant_err.contains("401 Unauthorized"), "{ant_err}");
+        assert!(!ant_err.contains(ant_secret), "{ant_err}");
+
+        upstream.await.unwrap();
+
+        // 4. Unreachable socket -> connection failure without leaking secret.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let net_secret = "ghu_fake_network_error_secret";
+        let net_err = verify_provider_key_with_dialer(
+            "github",
+            &Zeroizing::new(net_secret.into()),
+            UpstreamDialer::LoopbackMock(closed_addr),
+        )
+        .await
+        .unwrap_err();
+        assert!(net_err.contains("Connection test failed"), "{net_err}");
+        assert!(!net_err.contains(net_secret), "{net_err}");
     }
 }

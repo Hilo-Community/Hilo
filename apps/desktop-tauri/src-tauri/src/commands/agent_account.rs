@@ -34,6 +34,7 @@ pub struct AgentAccountStatus {
     auth_methods: Vec<serde_json::Value>,
     known_profile: bool,
     runtime_notes: Vec<String>,
+    netguard_can_start: bool,
 }
 
 #[tauri::command]
@@ -51,7 +52,7 @@ pub async fn agent_account_status_command(
             .account(&launch.installation_id)
             .map_err(|e| e.to_string())?;
         let profile = agent_profile(&agent_id);
-        let runtime_notes = profile
+        let mut runtime_notes: Vec<String> = profile
             .runtimes
             .iter()
             .filter(|runtime| {
@@ -60,6 +61,21 @@ pub async fn agent_account_status_command(
             })
             .map(|runtime| runtime.reason.clone())
             .collect();
+        #[allow(unused_mut)]
+        let mut netguard_can_start = false;
+        #[cfg(windows)]
+        if !profile.providers.is_empty() {
+            let netguard_ready = sandbox_runner::AppContainerEngine::for_current_user()
+                .is_ok_and(|engine| {
+                    sandbox_runner::OsSandboxEngine::capabilities(&engine).supports_local_proxy
+                });
+            if !netguard_ready {
+                netguard_can_start = true;
+                runtime_notes.push(
+                    "Windows sandbox network service (hilo-netguard) is not running: API keys can be verified and saved here, but starting an online sandboxed agent session requires hilo-netguard (or Offline mode).".into(),
+                );
+            }
+        }
         let providers = profile
             .providers
             .iter()
@@ -78,10 +94,32 @@ pub async fn agent_account_status_command(
             auth_methods: account.auth_methods,
             known_profile: !profile.providers.is_empty(),
             runtime_notes,
+            netguard_can_start,
         })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn agent_netguard_start_command(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let engine = sandbox_runner::AppContainerEngine::for_current_user()
+                .map_err(|e| e.to_string())?;
+            engine.start_netguard().map_err(|e| e.to_string())?;
+            let _ = app.emit("agent-registry-changed", ());
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("hilo-netguard is only supported on Windows.".into())
+    }
 }
 
 #[tauri::command]
@@ -92,16 +130,38 @@ pub async fn agent_provider_key_command(
 ) -> Result<(), String> {
     // Wrap immediately: no logs, state snapshots, return payloads, or file persistence.
     let key = key.map(Zeroizing::new);
-    tauri::async_runtime::spawn_blocking(move || {
-        match key {
-            Some(key) => agent_gateway::credentials::store_key(&provider, key)?,
-            None => agent_gateway::credentials::remove_key(&provider)?,
+    match key {
+        Some(key) => {
+            agent_gateway::verify_provider_key(&provider, &key).await?;
+            let provider_for_store = provider.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                agent_gateway::credentials::store_key(&provider_for_store, key)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
         }
-        let _ = app.emit("agent-registry-changed", ());
-        Ok(())
+        None => {
+            tauri::async_runtime::spawn_blocking(move || {
+                agent_gateway::credentials::remove_key(&provider)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+    }
+    let _ = app.emit("agent-registry-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_provider_key_test_command(provider: String) -> Result<(), String> {
+    let provider_for_read = provider.clone();
+    let key = tauri::async_runtime::spawn_blocking(move || {
+        agent_gateway::credentials::read_key(&provider_for_read)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??
+    .ok_or_else(|| String::from("No saved API key found in OS credential store."))?;
+    agent_gateway::verify_provider_key(&provider, &key).await
 }
 
 #[tauri::command]

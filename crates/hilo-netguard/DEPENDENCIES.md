@@ -23,4 +23,5 @@ introducing zero external crates beyond existing workspace bindings.
 | Loopback TCP ownership | `GetExtendedTcpTable` (`AF_INET`, `TCP_TABLE_OWNER_PID_LISTENER`) |
 | Dynamic WFP locking | `FwpmEngineOpen0` (`FWPM_SESSION_FLAG_DYNAMIC`), `FwpmEngineClose0`, `FwpmTransactionBegin0`, `FwpmTransactionCommit0`, `FwpmTransactionAbort0`, `FwpmSubLayerAdd0`, `FwpmFilterAdd0`, `FwpmFilterDeleteById0` |
 | AppContainer `LoopbackExempt` & purge | `NetworkIsolationGetAppContainerConfig`, `NetworkIsolationSetAppContainerConfig`, `NetworkIsolationEnumAppContainers`, `NetworkIsolationFreeAppContainers`, `GetProcessHeap`, `HeapFree` |
-| Host PID death watcher & SCM | `CreateEventW`, `SetEvent`, `WaitForSingleObject`, `WaitForMultipleObjects`, `StartServiceCtrlDispatcherW`, `RegisterServiceCtrlHandlerExW`, `SetServiceStatus` |
+| Host PID death watcher & SCM | `CreateEventW`, `SetEvent`, `WaitForSingleObject`, `WaitForMultipleObjects`, `GetExitCodeProcess`, `CloseHandle`, `StartServiceCtrlDispatcherW`, `RegisterServiceCtrlHandlerExW`, `SetServiceStatus`, `OpenSCManagerW`, `OpenServiceW`, `CreateServiceW`, `ChangeServiceConfigW`, `StartServiceW`, `QueryServiceStatus`, `CloseServiceHandle` |
+| Explicit UAC elevation | `ShellExecuteExW` (`"runas"`, `SEE_MASK_NOCLOSEPROCESS \| SEE_MASK_NOASYNC`) |

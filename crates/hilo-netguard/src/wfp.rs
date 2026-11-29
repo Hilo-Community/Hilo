@@ -245,7 +245,7 @@ impl WfpEngine {
         if status != NO_ERROR {
             return Err(status);
         }
-        let engine = Self {
+        let mut engine = Self {
             handle,
             sublayer_key,
         };
@@ -253,7 +253,24 @@ impl WfpEngine {
         Ok(engine)
     }
 
-    fn install_sublayer(&self) -> Result<(), WIN32_ERROR> {
+    fn install_sublayer(&mut self) -> Result<(), WIN32_ERROR> {
+        if self.try_add_sublayer(self.sublayer_key)? {
+            return Ok(());
+        }
+        // Another live dynamic WFP session already owns `self.sublayer_key`; allocate an isolated
+        // dynamic sublayer GUID scoped to this process so filters belong to `self.handle`.
+        let fallback = GUID::from_u128(
+            0x9e714c14_5b0a_4f2d_9d3a_8c11e40114c0 ^ u128::from(std::process::id()),
+        );
+        self.sublayer_key = fallback;
+        if self.try_add_sublayer(fallback)? {
+            Ok(())
+        } else {
+            Err(FWP_E_ALREADY_EXISTS)
+        }
+    }
+
+    fn try_add_sublayer(&self, key: GUID) -> Result<bool, WIN32_ERROR> {
         let mut name =
             wide_nul(OsStr::new("Hilo NetGuard Sublayer")).map_err(|_| ERROR_INVALID_PARAMETER)?;
         // SAFETY: `self.handle` is an open WFP engine handle.
@@ -262,7 +279,7 @@ impl WfpEngine {
             return Err(begin);
         }
         let sublayer = FWPM_SUBLAYER0 {
-            subLayerKey: self.sublayer_key,
+            subLayerKey: key,
             displayData: FWPM_DISPLAY_DATA0 {
                 name: name.as_mut_ptr(),
                 description: name.as_mut_ptr(),
@@ -274,7 +291,14 @@ impl WfpEngine {
         };
         // SAFETY: `self.handle` is in an active transaction and `sublayer`/`name` outlive the call.
         let add = unsafe { FwpmSubLayerAdd0(self.handle, &sublayer, ptr::null_mut()) };
-        if add != NO_ERROR && add != FWP_E_ALREADY_EXISTS {
+        if add == FWP_E_ALREADY_EXISTS {
+            // SAFETY: aborting active transaction on `self.handle`.
+            unsafe {
+                let _ = FwpmTransactionAbort0(self.handle);
+            }
+            return Ok(false);
+        }
+        if add != NO_ERROR {
             // SAFETY: aborting active transaction on `self.handle`.
             unsafe {
                 let _ = FwpmTransactionAbort0(self.handle);
@@ -290,7 +314,7 @@ impl WfpEngine {
             }
             return Err(commit);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Atomically installs the complete rule set for `(sid, port)` inside one WFP transaction.

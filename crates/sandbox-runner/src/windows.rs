@@ -155,7 +155,7 @@ impl AppContainerEngine {
     pub fn with_journal_dir(journal_dir: impl Into<PathBuf>) -> Self {
         Self {
             journal_dir: journal_dir.into(),
-            netguard_pipe: OsString::from(hilo_netguard::protocol::DEFAULT_PIPE_NAME),
+            netguard_pipe: hilo_netguard::launcher::default_pipe_for_current_process(),
         }
     }
 
@@ -165,6 +165,13 @@ impl AppContainerEngine {
     pub fn with_netguard_pipe(mut self, pipe: impl Into<OsString>) -> Self {
         self.netguard_pipe = pipe.into();
         self
+    }
+
+    /// Requests Windows UAC elevation to start `hilo-netguard` and verifies that its Named Pipe
+    /// responds and authorizes this Host process before returning `Ok(())`.
+    pub fn start_netguard(&self) -> Result<(), SandboxError> {
+        hilo_netguard::launcher::ensure_running_for_current_process(&self.netguard_pipe)
+            .map_err(SandboxError::unavailable)
     }
 
     fn netguard_available(&self) -> bool {

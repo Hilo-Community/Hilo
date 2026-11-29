@@ -31,10 +31,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     spec.worktree_read_only = true;
     spec.limits.wall_timeout = Duration::from_secs(30);
     spec.env = home.environment().clone();
-    spec.env.insert(
-        "PATH".into(),
-        "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin".into(),
+    let mut paths: Vec<std::path::PathBuf> = launch
+        .program
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .into_iter()
+        .collect();
+    #[cfg(unix)]
+    paths.extend(
+        ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin"]
+            .map(std::path::PathBuf::from),
     );
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        paths.push(std::path::PathBuf::from(root).join("System32"));
+    }
+    spec.env.insert("PATH".into(), std::env::join_paths(paths)?);
     let runner = native_sandbox(Arc::new(MemoryAuditSink::default()))?;
     let mut child = runner.spawn(&spec)?;
     let mut input = child.take_stdin().ok_or("missing stdin")?;
