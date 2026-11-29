@@ -13,15 +13,15 @@ use windows_sys::Win32::Foundation::{LocalFree, LUID};
 use windows_sys::Win32::Security::Authorization::{
     AuthzAccessCheck, AuthzFreeContext, AuthzFreeResourceManager, AuthzInitializeContextFromToken,
     AuthzInitializeResourceManager, AuthzSetAppContainerInformation, GetNamedSecurityInfoW,
-    SetEntriesInAclW, SetNamedSecurityInfoW, ACCESS_MODE, AUTHZ_ACCESS_REPLY,
-    AUTHZ_ACCESS_REQUEST, AUTHZ_CLIENT_CONTEXT_HANDLE, AUTHZ_RESOURCE_MANAGER_HANDLE,
-    AUTHZ_RM_FLAG_NO_AUDIT, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
-    REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    SetEntriesInAclW, SetNamedSecurityInfoW, ACCESS_MODE, AUTHZ_ACCESS_REPLY, AUTHZ_ACCESS_REQUEST,
+    AUTHZ_CLIENT_CONTEXT_HANDLE, AUTHZ_RESOURCE_MANAGER_HANDLE, AUTHZ_RM_FLAG_NO_AUDIT,
+    DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT,
+    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
-    GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    TOKEN_QUERY, TOKEN_USER,
+    DeleteAce, EqualSid, GetAce, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER,
+    ACL, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, INHERITED_ACE,
+    OWNER_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_EXECUTE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES,
@@ -111,6 +111,103 @@ fn update_dacl(
     check_status(status)
 }
 
+/// Removes every explicit `ACCESS_ALLOWED_ACE` (type 0) and `ACCESS_DENIED_ACE` (type 1) for `sid`
+/// from the DACL of `path` (`SetEntriesInAclW(REVOKE_ACCESS)` only removes allow ACEs and would
+/// leave `DENY_ACCESS` entries behind).
+fn remove_sid_entries(path: &mut [u16], sid: &Sid) -> io::Result<()> {
+    const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+    const ACCESS_DENIED_ACE_TYPE_U8: u8 = 1;
+
+    let mut current: *mut ACL = ptr::null_mut();
+    let mut descriptor: *mut c_void = ptr::null_mut();
+    // SAFETY: `path` is NUL-terminated; `current` points inside `descriptor` (`_descriptor`).
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut current,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    check_status(status)?;
+    let _descriptor = LocalMemory(descriptor);
+    if current.is_null() {
+        return Ok(());
+    }
+
+    // Clone the DACL buffer into aligned mutable memory before mutating it with `DeleteAce`.
+    // SAFETY: `current` is a valid `ACL` returned by `GetNamedSecurityInfoW`.
+    let acl_header = unsafe { ptr::read_unaligned(current) };
+    let acl_bytes = acl_header.AclSize as usize;
+    if acl_bytes < std::mem::size_of::<ACL>() {
+        return Ok(());
+    }
+    let words = acl_bytes.div_ceil(std::mem::size_of::<u64>()).max(1);
+    let mut acl_copy = vec![0u64; words];
+    // SAFETY: copying `acl_bytes` readable bytes from `current` into `acl_copy`.
+    unsafe {
+        ptr::copy_nonoverlapping(
+            current.cast::<u8>(),
+            acl_copy.as_mut_ptr().cast::<u8>(),
+            acl_bytes,
+        );
+    }
+    let editable_acl: *mut ACL = acl_copy.as_mut_ptr().cast();
+
+    let mut removed_any = false;
+    for idx in (0..u32::from(acl_header.AceCount)).rev() {
+        let mut ace_ptr: *mut c_void = ptr::null_mut();
+        // SAFETY: `editable_acl` is a valid mutable `ACL` and `idx < AceCount`.
+        if unsafe { GetAce(editable_acl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            continue;
+        }
+        // SAFETY: `ace_ptr` points to a valid `ACE_HEADER` within `editable_acl`.
+        let header = unsafe { ptr::read_unaligned(ace_ptr.cast::<ACE_HEADER>()) };
+        if (u32::from(header.AceFlags) & INHERITED_ACE) != 0 {
+            continue;
+        }
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE_U8
+            && header.AceType != ACCESS_DENIED_ACE_TYPE_U8
+        {
+            continue;
+        }
+        if (header.AceSize as usize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>() {
+            continue;
+        }
+        let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        // SAFETY: `header.AceSize >= sizeof(ACCESS_ALLOWED_ACE)`, so `SidStart` lies inside this ACE.
+        let ace_sid = unsafe { ace_ptr.cast::<u8>().add(sid_offset) }.cast::<c_void>();
+        // SAFETY: both `ace_sid` and `sid.as_ptr()` are valid SIDs.
+        if unsafe { EqualSid(ace_sid, sid.as_ptr()) } != 0 {
+            // SAFETY: removing explicit ACE `idx` from `editable_acl`.
+            check_bool(unsafe { DeleteAce(editable_acl, idx) })?;
+            removed_any = true;
+        }
+    }
+
+    if !removed_any {
+        return Ok(());
+    }
+
+    // SAFETY: `path` is NUL-terminated and `editable_acl` is a valid modified DACL in `acl_copy`.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            path.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            editable_acl,
+            ptr::null(),
+        )
+    };
+    check_status(status)
+}
+
 /// Refuses a directory tree that reaches outside itself. Granting access to a directory is
 /// propagated to everything it contains, and a link would carry it to its target: a junction or
 /// a symbolic link to another directory, or a hard link (a second name of a file that lives
@@ -172,10 +269,20 @@ impl fmt::Debug for Grant {
 }
 
 impl Grant {
-    /// Prepare the cleanup record before modifying an ACL. The caller must retain this
-    /// record even if applying permissions fails partway through propagation.
+    /// Prepare the cleanup record before modifying an ACL. Refuses non-user-owned paths (system
+    /// directories must never be passed to `SetNamedSecurityInfoW`) and directories/files
+    /// containing links outside themselves.
     pub(crate) fn prepare(dir: &Path, sid: &Arc<Sid>) -> io::Result<Self> {
         ensure_self_contained(dir)?;
+        if !is_owned_by_current_user(dir)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to modify ACL on non-user-owned path {}",
+                    dir.display()
+                ),
+            ));
+        }
         Ok(Self {
             path: wide_nul(dir.as_os_str())?,
             sid: Arc::clone(sid),
@@ -225,17 +332,41 @@ impl Grant {
         )
     }
 
-    /// Removes the access again.
+    /// Removes the access (both allow and deny entries) again.
     pub(crate) fn revoke(mut self) -> io::Result<()> {
-        update_dacl(&mut self.path, &self.sid, REVOKE_ACCESS, 0, 0)
+        remove_sid_entries(&mut self.path, &self.sid)
     }
 }
 
 /// Removes every entry of `sid` from the ACL of `dir`, for cleaning up after a run that could
-/// not do it itself. A directory that no longer exists has nothing left to clean.
+/// not do it itself. A directory that no longer exists has nothing left to clean. Refuses to
+/// follow reparse points or touch paths not owned by the current user.
 pub(crate) fn revoke_access(dir: &Path, sid: &Sid) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to revoke ACL across link/reparse point {}",
+                dir.display()
+            ),
+        ));
+    }
+    if !is_owned_by_current_user(dir)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to modify ACL during crash recovery on non-user-owned path {}",
+                dir.display()
+            ),
+        ));
+    }
     let mut path = wide_nul(dir.as_os_str())?;
-    match update_dacl(&mut path, sid, REVOKE_ACCESS, 0, 0) {
+    match remove_sid_entries(&mut path, sid) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
@@ -381,9 +512,7 @@ pub(crate) fn verify_appcontainer_read_execute(dir: &Path, sid: &Sid) -> io::Res
     let ctx = AuthzClientContext(ctx_handle);
 
     // SAFETY: `ctx.0` is live and `sid.as_ptr()` is a valid immutable AppContainer SID with 0 capabilities.
-    check_bool(unsafe {
-        AuthzSetAppContainerInformation(ctx.0, sid.as_ptr(), 0, ptr::null())
-    })?;
+    check_bool(unsafe { AuthzSetAppContainerInformation(ctx.0, sid.as_ptr(), 0, ptr::null()) })?;
 
     let desired = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
     let request = AUTHZ_ACCESS_REQUEST {

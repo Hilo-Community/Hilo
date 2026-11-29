@@ -58,6 +58,13 @@ pub struct LaunchConfig {
     pub limits: JobLimits,
     /// Name of the per-run AppContainer profile: unique, 1 to 64 of `[A-Za-z0-9._-]`.
     pub container_name: String,
+    /// Optional private scratch directory purged on crash recovery.
+    pub scratch_dir: Option<PathBuf>,
+    /// When `Some(port)`, locks this AppContainer SID in dynamic WFP to `127.0.0.1:<port>`
+    /// through `hilo-netguard` before `CreateProcessW` (fails closed if unreachable/rejected).
+    pub loopback_proxy_port: Option<u16>,
+    /// Optional Named Pipe override for `hilo-netguard` (`None` uses `DEFAULT_PIPE_NAME`).
+    pub netguard_pipe: Option<OsString>,
     /// Whether the Host writes to the process; otherwise its stdin is at end of file.
     pub stdin_piped: bool,
 }
@@ -97,18 +104,22 @@ pub struct Process {
     changes: Mutex<Option<Changes>>,
 }
 
-/// What a run changed outside its process, undone when dropped: the access granted to
-/// directories, then the profile. The journal entry is removed only if all of it was undone;
-/// otherwise the next recovery tries again.
+/// What a run changed outside its process, undone when dropped: `hilo-netguard` loopback/WFP
+/// lease first, then directory ACL grants, then the AppContainer profile. The journal entry is
+/// removed only if all ACL and profile changes were undone; otherwise the next recovery retries.
 #[derive(Debug, Default)]
 struct Changes {
     journal: Option<JournalEntry>,
     container: Option<Container>,
+    netguard: Option<hilo_netguard::client::NetguardSession>,
     grants: Vec<Grant>,
 }
 
 impl Drop for Changes {
     fn drop(&mut self) {
+        if let Some(netguard) = self.netguard.take() {
+            let _ = netguard.close();
+        }
         let mut undone = true;
         for grant in self.grants.drain(..) {
             undone &= grant.revoke().is_ok();
@@ -259,7 +270,27 @@ fn read_grants(config: &LaunchConfig) -> io::Result<Vec<ReadGrantKind>> {
         .iter()
         .map(std::fs::canonicalize)
         .collect::<io::Result<Vec<_>>>()?;
+    for denied_path in &denied {
+        if !is_owned_by_current_user(denied_path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "a forbidden read path is not owned by the current user: {}",
+                    denied_path.display()
+                ),
+            ));
+        }
+    }
     for writable in &writable_canon {
+        if !is_owned_by_current_user(writable)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "a writable share is not owned by the current user: {}",
+                    writable.display()
+                ),
+            ));
+        }
         if denied
             .iter()
             .any(|path| path.starts_with(writable) || writable.starts_with(path))
@@ -368,6 +399,7 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
         &config.journal_dir,
         &config.container_name,
         &changed_paths,
+        config.scratch_dir.as_deref(),
     )?);
     let container = changes
         .container
@@ -398,6 +430,20 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
         let index = changes.grants.len();
         changes.grants.push(Grant::prepare(path, &sid)?);
         changes.grants[index].deny_read()?;
+    }
+    if let Some(port) = config.loopback_proxy_port {
+        if port == 0 {
+            return Err(invalid_input("loopback proxy port must be non-zero"));
+        }
+        let pipe = config
+            .netguard_pipe
+            .as_deref()
+            .unwrap_or_else(|| OsStr::new(hilo_netguard::protocol::DEFAULT_PIPE_NAME));
+        let sid_bytes = sid.to_bytes()?;
+        // Mandatory fail-closed lock in `hilo-netguard` strictly BEFORE `CreateProcessW`.
+        changes.netguard = Some(hilo_netguard::client::NetguardSession::open(
+            pipe, &sid_bytes, port,
+        )?);
     }
     let job = Arc::new(Job::create(&config.limits)?);
     let pipes = pipes()?;

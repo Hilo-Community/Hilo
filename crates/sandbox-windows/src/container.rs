@@ -6,10 +6,14 @@ use std::io;
 use std::ptr;
 use std::sync::Arc;
 
-use windows_sys::Win32::Security::FreeSid;
+use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+    CreateAppContainerProfile, DeleteAppContainerProfile,
+    DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath,
 };
+use windows_sys::Win32::Security::{FreeSid, GetLengthSid, IsValidSid};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 
 use crate::win::wide_nul;
 
@@ -46,6 +50,21 @@ impl Sid {
 
     pub(crate) fn as_ptr(&self) -> *mut c_void {
         self.0
+    }
+
+    pub(crate) fn to_bytes(&self) -> io::Result<Vec<u8>> {
+        // SAFETY: `self.0` was validated on creation by `CreateAppContainerProfile` or `Derive...`.
+        if unsafe { IsValidSid(self.0) } == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "AppContainer SID is invalid",
+            ));
+        }
+        // SAFETY: `self.0` passed `IsValidSid`.
+        let len = unsafe { GetLengthSid(self.0) } as usize;
+        // SAFETY: `self.0` points to `len` immutable initialized bytes owned by `self`.
+        let bytes = unsafe { std::slice::from_raw_parts(self.0.cast::<u8>(), len) };
+        Ok(bytes.to_vec())
     }
 }
 
@@ -85,6 +104,58 @@ pub(crate) fn delete_profile(name: &str) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(result));
     }
     Ok(())
+}
+
+/// Checks via `userenv.dll` (`GetAppContainerFolderPath`) whether the AppContainer profile `name`
+/// currently exists for the calling user, without modifying or creating anything.
+pub fn profile_exists(name: &str) -> io::Result<bool> {
+    let sid = Sid::derive(name)?;
+    let mut sid_str: *mut u16 = ptr::null_mut();
+    // SAFETY: `sid` is a valid AppContainer SID and `sid_str` is freed via `LocalFree`.
+    if unsafe { ConvertSidToStringSidW(sid.as_ptr(), &mut sid_str) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    struct FreeLocal(*mut c_void);
+    impl Drop for FreeLocal {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `ConvertSidToStringSidW`.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+    let _sid_guard = FreeLocal(sid_str.cast());
+
+    let mut folder_str: *mut u16 = ptr::null_mut();
+    // SAFETY: `sid_str` is NUL-terminated and `folder_str` is freed via `CoTaskMemFree`.
+    let hr = unsafe { GetAppContainerFolderPath(sid_str, &mut folder_str) };
+    struct FreeCoTask(*mut c_void);
+    impl Drop for FreeCoTask {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `GetAppContainerFolderPath`.
+                unsafe {
+                    CoTaskMemFree(self.0);
+                }
+            }
+        }
+    }
+    let _folder_guard = FreeCoTask(folder_str.cast());
+
+    if hr == 0 {
+        Ok(!folder_str.is_null())
+    } else {
+        // `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)` (`0x80070002` == `-2147024894i32`) or
+        // `ERROR_PATH_NOT_FOUND` (`0x80070003`) indicates the profile does not exist.
+        let code = (hr as u32) & 0xFFFF;
+        if (hr as u32 & 0xFFFF_0000) == 0x8007_0000 && (code == 2 || code == 3) {
+            Ok(false)
+        } else {
+            Err(io::Error::from_raw_os_error(hr))
+        }
+    }
 }
 
 /// A per-run AppContainer profile with no capability. It is deleted by [`Container::delete`]

@@ -74,8 +74,7 @@ impl Fixture {
     }
     fn host(&self, runner: Arc<dyn SandboxRunner>) -> (AcpHost, Receiver<AcpEvent>) {
         let toolchain = Arc::new(
-            ToolchainResolver::host_default(self.root.path())
-                .expect("host default toolchain"),
+            ToolchainResolver::host_default(self.root.path()).expect("host default toolchain"),
         );
         self.host_with_toolchain(runner, toolchain)
     }
@@ -130,8 +129,7 @@ impl Fixture {
     }
     fn start(&self, mode: &str) -> (AcpSessionSupervisor, Receiver<AcpEvent>) {
         let toolchain = Arc::new(
-            ToolchainResolver::host_default(self.root.path())
-                .expect("host default toolchain"),
+            ToolchainResolver::host_default(self.root.path()).expect("host default toolchain"),
         );
         self.start_with_toolchain(mode, toolchain)
     }
@@ -1165,7 +1163,9 @@ fn an_untrusted_workspace_never_installs_the_relay() {
     assert!(slot.lock().unwrap().is_none());
 }
 
-fn bundle_with_fake_tool(worktree: &std::path::Path) -> (tempfile::TempDir, ToolchainResolver, std::path::PathBuf) {
+fn bundle_with_fake_tool(
+    worktree: &std::path::Path,
+) -> (tempfile::TempDir, ToolchainResolver, std::path::PathBuf) {
     let bundle = tempfile::tempdir().unwrap();
     let bin = bundle.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -1251,8 +1251,7 @@ fn short_command_runs_in_read_only_sandbox_with_confined_synthetic_path_and_runt
             AcpEvent::Permission { id, reason, .. } => {
                 let canonical_debug = format!("{:?}", canonical_tool.to_string_lossy());
                 assert!(
-                    reason.contains(&canonical_debug)
-                        && !reason.contains(r#"Text("fake-tool")"#),
+                    reason.contains(&canonical_debug) && !reason.contains(r#"Text("fake-tool")"#),
                     "permission prompt must expose the canonical resolved path, got: {reason}"
                 );
                 saw_permission_canonical = true;
@@ -1376,7 +1375,8 @@ fn unregistered_short_command_and_host_path_fallback_are_rejected_fail_closed() 
     assert!(toolchain.resolve("host-only-unregistered", vec![]).is_err());
 
     let empty_toolchain = ToolchainResolver::empty(f.root.path()).unwrap();
-    let (mut session, rx) = f.start_with_toolchain("unregistered-command", Arc::new(empty_toolchain));
+    let (mut session, rx) =
+        f.start_with_toolchain("unregistered-command", Arc::new(empty_toolchain));
     loop {
         match next(&rx) {
             AcpEvent::Permission { .. } => {
@@ -1450,7 +1450,10 @@ fn host_authority_approval_binds_canonical_resolved_command_not_short_name() {
     let f = Fixture::new();
     let (_bundle, toolchain, _) = bundle_with_fake_tool(f.root.path());
     let resolved = toolchain
-        .resolve("fake-tool", vec!["--helper-tool".into(), "call-runtime".into()])
+        .resolve(
+            "fake-tool",
+            vec!["--helper-tool".into(), "call-runtime".into()],
+        )
         .unwrap();
     let binding_digest = resolved.binding_digest().unwrap();
 
@@ -1512,7 +1515,13 @@ fn host_authority_approval_binds_canonical_resolved_command_not_short_name() {
     let policy = PolicyEngine::new(f.authority.clone());
     assert!(
         matches!(
-            policy.evaluate(&f.signed, &resolved_call, &[unresolved_approval], TaskState::Running, 2),
+            policy.evaluate(
+                &f.signed,
+                &resolved_call,
+                &[unresolved_approval],
+                TaskState::Running,
+                2
+            ),
             Decision::RequiresApproval(_, _)
         ),
         "approval signed on unresolved short name must never authorize ResolvedCommand"
@@ -1581,7 +1590,11 @@ fn cancel_and_stop_cascade_kill_short_command_process_trees() {
     }
     assert!(started.elapsed() < Duration::from_secs(5));
     // Child command PID is gone; agent PID remains alive until `stop`.
-    assert!(!process_alive(pids[1]), "command child {} survived cancel", pids[1]);
+    assert!(
+        !process_alive(pids[1]),
+        "command child {} survived cancel",
+        pids[1]
+    );
     session.stop();
     for pid in pids {
         assert!(!process_alive(pid), "process {pid} survived stop");
@@ -1953,7 +1966,10 @@ fn host_mediated_l7_gateway_injects_real_credential_journals_via_broker_and_isol
     let upstream_hits = observed_upstream.lock().unwrap();
     assert_eq!(upstream_hits.len(), 1);
     let (up_head, up_body) = &upstream_hits[0];
-    assert!(up_head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"), "{up_head}");
+    assert!(
+        up_head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+        "{up_head}"
+    );
     let lower_head = up_head.to_ascii_lowercase();
     assert!(
         up_head.contains(&format!("Bearer {REAL_SECRET}")),
@@ -2023,10 +2039,7 @@ fn host_mediated_l7_gateway_injects_real_credential_journals_via_broker_and_isol
         .unwrap()
         .ends_with("/provider/openai"));
     assert_eq!(
-        env_report["env"]["OPENAI_API_KEY"]
-            .as_str()
-            .unwrap()
-            .len(),
+        env_report["env"]["OPENAI_API_KEY"].as_str().unwrap().len(),
         64
     );
     session_env.stop();
@@ -2188,10 +2201,7 @@ fn host_mediated_gateway_blocks_out_of_contract_destinations_302_redirects_conne
     }
 
     // HTTP CONNECT -> 403 Forbidden (both unauthenticated and with valid session token).
-    for auth_header in [
-        String::new(),
-        format!("Authorization: Bearer {token}\r\n"),
-    ] {
+    for auth_header in [String::new(), format!("Authorization: Bearer {token}\r\n")] {
         let resp = raw_http_exchange(
             gateway_addr,
             &format!(
@@ -2296,8 +2306,8 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
         .resolved_intents
         .is_empty());
 
-    // 2. Native OS sandbox on Windows and Linux (until Lot 14-C / per-port bridge) fails closed.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    // 2. Native OS sandbox on Linux and on Windows without `hilo-netguard` fails closed.
+    #[cfg(target_os = "linux")]
     {
         let f_native = network_fixture();
         let native_runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink)).unwrap();
@@ -2323,5 +2333,133 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
             .resolved_intents
             .is_empty());
     }
+    #[cfg(target_os = "windows")]
+    {
+        let f_native = network_fixture();
+        let absent_engine = sandbox_runner::AppContainerEngine::for_current_user()
+            .unwrap()
+            .with_netguard_pipe(format!(
+                r"\\.\pipe\hilo-netguard-absent-{}",
+                std::process::id()
+            ));
+        let native_runner =
+            sandbox_runner::OsNativeSandbox::new(absent_engine, Arc::new(TracingAuditSink))
+                .unwrap();
+        let (mut host_native, _) = f_native.host(Arc::new(native_runner));
+        host_native.credentials = Some(Arc::new(MockVault {
+            provider_id: "openai".into(),
+            secret: "sk-live-probe-secret".into(),
+        }));
+        let mut launch_native = f_native.launch("auth-host-mediated");
+        launch_native.network = AgentNetwork::ProviderOnly {
+            destination: "https://api.openai.com/v1".into(),
+        };
+        launch_native.credentials = AgentCredentials::HostMediated {
+            provider_id: "openai".into(),
+            base_url_env: vec![],
+            token_env: vec![],
+        };
+        assert!(AcpSessionSupervisor::start(host_native, launch_native).is_err());
+        assert!(f_native
+            .repository
+            .snapshot("task")
+            .unwrap()
+            .resolved_intents
+            .is_empty());
+    }
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_acp_provider_only_and_mcp_relay_succeed_when_live_hilo_netguard_is_active() {
+    let require_live = std::env::var_os("HILO_REQUIRE_LIVE_NETGUARD").is_some();
+    let pipe = std::env::var_os("HILO_NETGUARD_TEST_PIPE")
+        .unwrap_or_else(|| r"\\.\pipe\hilo-netguard-v1".into());
+    let engine = sandbox_runner::AppContainerEngine::for_current_user()
+        .unwrap()
+        .with_netguard_pipe(&pipe);
+    let runner = sandbox_runner::OsNativeSandbox::new(engine, Arc::new(TracingAuditSink)).unwrap();
+    if !sandbox_runner::SandboxRunner::capabilities(&runner).supports_local_proxy {
+        assert!(
+            !require_live,
+            "HILO_REQUIRE_LIVE_NETGUARD=1 is set, but AppContainerEngine could not reach hilo-netguard"
+        );
+        return;
+    }
+
+    let mock_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_server = std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = mock_listener.accept().unwrap();
+        let (_head, _body) = read_http_head_and_body(&mut stream);
+        let payload = r#"{"id":"win-14c","choices":[{"message":{"content":"win-provider-ok"}}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+
+    let f = network_fixture();
+    let (mut host, rx) = f.host(Arc::new(runner));
+    host.credentials = Some(Arc::new(MockVault {
+        provider_id: "openai".into(),
+        secret: "sk-live-windows-vault-secret".into(),
+    }));
+    host.test_mock_upstream = Some(mock_addr);
+
+    let sys32 = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let mut launch = f.launch("auth-host-mediated");
+    launch.read_only_paths.push(sys32);
+    launch.network = AgentNetwork::ProviderOnly {
+        destination: "https://api.openai.com/v1".into(),
+    };
+    launch.credentials = AgentCredentials::HostMediated {
+        provider_id: "openai".into(),
+        base_url_env: vec!["OPENAI_BASE_URL".into()],
+        token_env: vec!["OPENAI_API_KEY".into()],
+    };
+
+    let mut session = AcpSessionSupervisor::start(host, launch)
+        .expect("Windows ProviderOnly ACP session must start with live hilo-netguard");
+    assert!(matches!(next(&rx), AcpEvent::Ready { .. }));
+
+    session.prompt("inspect child and gateway".into()).unwrap();
+    let report: serde_json::Value = loop {
+        if let AcpEvent::Update { update } = next(&rx) {
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                break serde_json::from_str(update["content"]["text"].as_str().unwrap()).unwrap();
+            }
+        }
+    };
+    assert!(!report.to_string().contains("sk-live-windows-vault-secret"));
+
+    // Drive a real provider HTTP call + MCP relay call on the locked gateway port.
+    let base_url = report["gateway"]["baseUrl"].as_str().unwrap();
+    let gw_addr: std::net::SocketAddr = base_url
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let provider_token = report["gateway"]["headers"]["x-hilo-session"]
+        .as_str()
+        .unwrap();
+    let mut gw_stream = std::net::TcpStream::connect(gw_addr).unwrap();
+    std::io::Write::write_all(
+        &mut gw_stream,
+        format!(
+            "POST /provider/openai/chat/completions HTTP/1.1\r\nHost: {gw_addr}\r\nx-hilo-session: {provider_token}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let (head, body) = read_http_head_and_body(&mut gw_stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body.contains("win-provider-ok"));
+    mock_server.join().unwrap();
+    session.stop();
+}

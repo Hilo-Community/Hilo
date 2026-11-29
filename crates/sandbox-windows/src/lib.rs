@@ -34,6 +34,8 @@ mod process;
 mod win;
 
 #[cfg(windows)]
+pub use container::profile_exists;
+#[cfg(windows)]
 pub use job::SupervisedJob;
 #[cfg(windows)]
 pub use journal::recover_stale_runs;

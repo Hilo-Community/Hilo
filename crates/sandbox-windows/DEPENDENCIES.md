@@ -1,8 +1,9 @@
 # sandbox-windows dependency review
 
-This is the only crate of the workspace with `unsafe` code (decided 2026-11-15). Every other crate
-keeps `unsafe_code = "forbid"`. Its lint table (`Cargo.toml`) allows `unsafe` but denies an
-`unsafe` block without a `// SAFETY:` comment and an `unsafe fn` without a `# Safety` section.
+This crate and `crates/hilo-netguard` (LOT 14-C WFP service) are the only crates of the workspace
+with `unsafe` code. Every other crate keeps `unsafe_code = "forbid"`. Its lint table (`Cargo.toml`)
+allows `unsafe` but denies an `unsafe` block without a `// SAFETY:` comment and an `unsafe fn`
+without a `# Safety` section.
 
 ## `windows-sys = 0.61.2` — reviewed 2026-11-15
 
@@ -14,15 +15,15 @@ Published package checksum in `Cargo.lock`:
 `ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc` (the `.crate` archive).
 
 Features: `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`,
-`Win32_Security_Isolation`, `Win32_Storage_FileSystem`, `Win32_System_JobObjects`,
-`Win32_System_Pipes`, `Win32_System_Threading`.
+`Win32_Security_Isolation`, `Win32_Storage_FileSystem`, `Win32_System_Com`,
+`Win32_System_JobObjects`, `Win32_System_Pipes`, `Win32_System_Threading`.
 
 ## The Win32 functions the crate calls (approved list)
 
 | Purpose | Functions |
 |---|---|
-| AppContainer profile | `CreateAppContainerProfile`, `DeleteAppContainerProfile`, `DeriveAppContainerSidFromAppContainerName` (cleanup after a dead Host), `FreeSid` |
-| Access to the worktree (ACL) | `GetNamedSecurityInfoW`, `SetEntriesInAclW`, `SetNamedSecurityInfoW`, `LocalFree` |
+| AppContainer profile | `CreateAppContainerProfile`, `DeleteAppContainerProfile`, `DeriveAppContainerSidFromAppContainerName` (cleanup after a dead Host), `GetAppContainerFolderPath`, `ConvertSidToStringSidW`, `CoTaskMemFree`, `IsValidSid`, `GetLengthSid`, `FreeSid` |
+| Access to the worktree (ACL) | `GetNamedSecurityInfoW`, `SetEntriesInAclW`, `GetAce`, `DeleteAce`, `SetNamedSecurityInfoW`, `LocalFree` |
 | Read-only system directory access check (no `SetNamedSecurityInfoW`) | `GetCurrentProcess`, `OpenProcessToken`, `GetTokenInformation`, `EqualSid`, `AuthzInitializeResourceManager`, `AuthzInitializeContextFromToken`, `AuthzSetAppContainerInformation`, `AuthzAccessCheck`, `AuthzFreeContext`, `AuthzFreeResourceManager` |
 | Refusing links before granting | `GetFileInformationByHandle` (number of hard links of a file) |
 | Starting the process | `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`, `DeleteProcThreadAttributeList`, `CreateProcessW`, `ResumeThread` |

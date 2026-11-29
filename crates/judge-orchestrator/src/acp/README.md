@@ -53,8 +53,8 @@ the exact `https://` public DNS origin against the reviewed `ProviderProfile`, s
 reverse-proxy (`crates/agent-gateway`) on `127.0.0.1:<ephemeral>` serving both
 `/provider/<provider_id>/...` and `POST /hilo-mcp` behind separate constant-time CSPRNG
 `ProxyBearerToken`s, and requires `SandboxRunner::verify_local_proxy_isolation` to prove pre-spawn
-that outbound traffic is locked to that single loopback port (keeping Windows `ProviderOnly`
-fail-closed until Lot 14-C). Forward `HTTP CONNECT` proxying and `3xx` upstream redirects are
+that outbound traffic is locked to that single loopback port (on Windows via the optional signed
+`hilo-netguard` dynamic WFP service, failing closed before `spawn` when `hilo-netguard` is absent). Forward `HTTP CONNECT` proxying and `3xx` upstream redirects are
 unconditionally blocked. Every outbound provider request is authorized, budget-reserved and
 durably settled through `ToolBroker` (`network_egress`); real provider credentials stay in Host
 memory and never enter child environment variables or arguments.
@@ -121,11 +121,15 @@ memory and never enter child environment variables or arguments.
    never passed to `SetNamedSecurityInfoW`: `sandbox-windows` checks read/execute access for
    the AppContainer SID via read-only `AuthzAccessCheck` and refuses fail-closed otherwise.
    Read grants are split around forbidden content, which never inherits a share grant; a
-   writable share overlapping forbidden content is rejected. Every ACL change is journaled
-   for recovery after a Host crash.
-   Windows provider-proxy access and interactive ACP login remain unavailable: the backend
-   must enforce the exact proxy endpoint and attach ConPTY to the AppContainer before these
-   capabilities can be enabled. There is no user-token fallback. Native behavior needs Windows CI.
+   writable share overlapping forbidden content is rejected. Every user-owned ACL change and
+   AppContainer profile is atomically journaled for recovery after a Host crash (`TerminateProcess`).
+   In `ProviderOnly` mode (LOT 14-C), `sandbox-windows` delegates to the signed `hilo-netguard`
+   dynamic WFP service (`FWPM_SESSION_FLAG_DYNAMIC`) to verify caller PID ownership of the
+   `127.0.0.1:<port>` gateway via `GetNamedPipeClientProcessId` + `GetExtendedTcpTable` and commit
+   per-SID `BLOCK` + single-port `PERMIT` rules before `NetworkIsolationSetAppContainerConfig` and
+   before `CreateProcessW`; if `hilo-netguard` is absent, `Offline` remains 100% functional while
+   `ProviderOnly` refuses fail-closed before `spawn`. Interactive ACP login (`ConPTY`) remains
+   reserved for Lot 14-E. There is no user-token fallback.
 6. Process-tree supervision: Linux uses `CLONE_NEWPID` (`bwrap --unshare-pid --die-with-parent`),
    Windows uses `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and macOS combines `killpg`
    with a pre-reap descendant walk (`ps -Ao pid=,ppid=`) plus a bounded pipe drain grace in
