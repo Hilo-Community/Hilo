@@ -1,5 +1,6 @@
 //! A debug session with vscode-js-debug: the adapter process, its parent session (the launch
-//! request) and the child session it asks for through `startDebugging` (the actual debuggee).
+//! request) and the child sessions it asks for through `startDebugging` (the debuggee, and the
+//! processes it starts: `npm run` → `node app.js`).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -43,12 +44,41 @@ pub struct DebugEvent {
 /// Receives frames of events (never empty).
 pub type DebugEventSink = Arc<dyn Fn(Vec<DebugEvent>) + Send + Sync>;
 
-/// What to debug: a JavaScript (or TypeScript with source maps) file of the workspace, run
-/// with `node`.
-#[derive(Debug, Clone)]
+/// What to debug, run with `node`: a JavaScript (or TypeScript, through `runtime_args`) file
+/// of the workspace, or a `package.json` script run with `npm` next to that `node`.
+#[derive(Debug, Clone, Default)]
 pub struct DebugLaunch {
+    /// The file to run, or the `package.json` whose script runs (its folder is the cwd).
     pub program: PathBuf,
+    /// Arguments of the program.
     pub args: Vec<String>,
+    /// Arguments of `node` before the program (e.g. `--import tsx`).
+    pub runtime_args: Vec<String>,
+    /// Runs `npm run <script>` in the folder of `program` (a `package.json`) instead.
+    pub npm_script: Option<String>,
+    /// When the program pauses on exceptions.
+    pub exceptions: ExceptionBreakpoints,
+}
+
+/// Pausing on exceptions (js-debug's `all` and `uncaught` filters).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExceptionBreakpoints {
+    /// Every thrown exception, caught or not.
+    pub caught: bool,
+    pub uncaught: bool,
+}
+
+impl ExceptionBreakpoints {
+    fn filters(self) -> Vec<&'static str> {
+        let mut filters = Vec::new();
+        if self.caught {
+            filters.push("all");
+        }
+        if self.uncaught {
+            filters.push("uncaught");
+        }
+        filters
+    }
 }
 
 /// Requests the UI may send to the debuggee. Anything else (launching other programs, custom
@@ -84,6 +114,11 @@ pub enum DebugCommand {
         expression: String,
         frame_id: Option<i64>,
     },
+    SetVariable {
+        variables_reference: i64,
+        name: String,
+        value: String,
+    },
 }
 
 impl DebugCommand {
@@ -113,6 +148,14 @@ impl DebugCommand {
                 "evaluate",
                 json!({"expression": expression, "frameId": frame_id, "context": "repl"}),
             ),
+            Self::SetVariable {
+                variables_reference,
+                name,
+                value,
+            } => (
+                "setVariable",
+                json!({"variablesReference": variables_reference, "name": name, "value": value}),
+            ),
         }
     }
 }
@@ -120,9 +163,15 @@ impl DebugCommand {
 type Breakpoints = BTreeMap<PathBuf, Vec<u32>>;
 
 struct Shared {
+    /// The adapter's DAP port, where child sessions connect.
+    port: u16,
     breakpoints: Mutex<Breakpoints>,
+    exceptions: Mutex<ExceptionBreakpoints>,
     diagnostics: StderrCapture,
-    debuggee: Mutex<Option<Arc<DapConnection>>>,
+    /// Every child session, oldest first (a script's `npm`, then the `node` it starts…).
+    debuggees: Mutex<Vec<Arc<DapConnection>>>,
+    /// Where requests go: the session that paused last, else the newest one.
+    active: Mutex<Option<Arc<DapConnection>>>,
     events: mpsc::Sender<DebugEvent>,
 }
 
@@ -146,6 +195,17 @@ fn initialize_arguments() -> Value {
         // The adapter must not open terminals or run anything on our side.
         "supportsRunInTerminalRequest": false,
     })
+}
+
+fn set_exception_breakpoints(
+    connection: &DapConnection,
+    exceptions: ExceptionBreakpoints,
+) -> Result<Value, DebugError> {
+    connection.request(
+        "setExceptionBreakpoints",
+        json!({"filters": exceptions.filters()}),
+        REQUEST_TIMEOUT,
+    )
 }
 
 fn set_breakpoints(
@@ -205,6 +265,23 @@ impl DebugSession {
         if !launch.program.is_file() || !gate.is_inside_workspace(&launch.program) {
             return Err(DebugError::ProgramOutsideWorkspace);
         }
+        let npm = match &launch.npm_script {
+            Some(script) => {
+                // `npm run -x` would be an npm option, not a script.
+                if script.is_empty() || script.starts_with('-') {
+                    return Err(DebugError::InvalidScript(script.clone()));
+                }
+                let npm = node.with_file_name("npm");
+                if !npm.is_file() {
+                    return Err(DebugError::AdapterStart(format!(
+                        "npm was not found next to {}",
+                        node.display()
+                    )));
+                }
+                Some((npm, script.clone()))
+            }
+            None => None,
+        };
         let mut command = gate.command(GatedCapability::DebugAdapter, node)?;
         command
             .command_mut()
@@ -228,9 +305,12 @@ impl DebugSession {
         let (events, frames) = mpsc::channel();
         spawn_event_pump(frames, sink);
         let shared = Arc::new(Shared {
+            port,
             breakpoints: Mutex::new(breakpoints),
+            exceptions: Mutex::new(launch.exceptions),
             diagnostics,
-            debuggee: Mutex::new(None),
+            debuggees: Mutex::new(Vec::new()),
+            active: Mutex::new(None),
             events,
         });
 
@@ -245,28 +325,14 @@ impl DebugSession {
         // js-debug answers `launch` once configuration is done (after `initialized`), so the
         // launch request is not waited for here; its failure arrives as an event.
         let workspace = gate.workspace_root().to_path_buf();
-        let program = launch.program.clone();
-        let args = launch.args.clone();
-        let runtime = node.to_path_buf();
+        let arguments = launch_arguments(launch, node, npm.as_ref(), &workspace);
         let launch_connection = Arc::clone(&launcher);
         let launch_events = shared.events.clone();
         let launch_diagnostics = shared.diagnostics.clone();
         std::thread::spawn(move || {
             let outcome = launch_connection.request(
                 "launch",
-                json!({
-                    "type": "pwa-node",
-                    "request": "launch",
-                    "name": "Hilo",
-                    "program": program,
-                    "runtimeExecutable": runtime,
-                    "args": args,
-                    "cwd": workspace,
-                    "console": "internalConsole",
-                    "outputCapture": "std",
-                    // Only the program's own files: no `node_modules` stepping by default.
-                    "skipFiles": ["<node_internals>/**"],
-                }),
+                arguments,
                 ADAPTER_START_TIMEOUT,
             );
             if let Err(error) = outcome {
@@ -288,16 +354,35 @@ impl DebugSession {
     /// adapter's answer (verified lines), or null before the debuggee has started.
     pub fn set_breakpoints(&self, path: &Path, lines: Vec<u32>) -> Result<Value, DebugError> {
         lock(&self.shared.breakpoints).insert(path.to_path_buf(), lines.clone());
-        let debuggee = lock(&self.shared.debuggee).clone();
-        match debuggee {
-            Some(connection) => set_breakpoints(&connection, path, &lines),
-            None => Ok(Value::Null),
+        let mut answer = Value::Null;
+        for connection in lock(&self.shared.debuggees).clone() {
+            let reply = set_breakpoints(&connection, path, &lines)?;
+            if lock(&self.shared.active)
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &connection))
+            {
+                answer = reply;
+            }
         }
+        Ok(answer)
+    }
+
+    /// Changes when the program pauses on exceptions; sent to the debuggee when it runs.
+    pub fn set_exception_breakpoints(
+        &self,
+        exceptions: ExceptionBreakpoints,
+    ) -> Result<Value, DebugError> {
+        *lock(&self.shared.exceptions) = exceptions;
+        let mut answer = Value::Null;
+        for connection in lock(&self.shared.debuggees).clone() {
+            answer = set_exception_breakpoints(&connection, exceptions)?;
+        }
+        Ok(answer)
     }
 
     /// Sends one request to the debuggee's session.
     pub fn request(&self, command: &DebugCommand) -> Result<Value, DebugError> {
-        let debuggee = lock(&self.shared.debuggee)
+        let debuggee = lock(&self.shared.active)
             .clone()
             .ok_or(DebugError::NoDebuggee)?;
         let (name, arguments) = command.request();
@@ -318,8 +403,9 @@ impl DebugSession {
 
     /// Ends the debuggee and the adapter.
     pub fn stop(&self) {
-        let debuggee = lock(&self.shared.debuggee).take();
-        for connection in debuggee.iter().chain(std::iter::once(&self.launcher)) {
+        lock(&self.shared.active).take();
+        let debuggees = std::mem::take(&mut *lock(&self.shared.debuggees));
+        for connection in debuggees.iter().rev().chain(std::iter::once(&self.launcher)) {
             let _ = connection.request(
                 "disconnect",
                 json!({"terminateDebuggee": true}),
@@ -335,6 +421,54 @@ impl Drop for DebugSession {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The `launch` request of js-debug's parent session.
+fn launch_arguments(
+    launch: &DebugLaunch,
+    node: &Path,
+    npm: Option<&(PathBuf, String)>,
+    workspace: &Path,
+) -> Value {
+    let mut arguments = json!({
+        "type": "pwa-node",
+        "request": "launch",
+        "name": "Hilo",
+        "console": "internalConsole",
+        "outputCapture": "std",
+        // Only the program's own files: no `node_modules` stepping by default.
+        "skipFiles": ["<node_internals>/**"],
+        // Source maps of the workspace only (not npm's own, which it does not ship).
+        "resolveSourceMapLocations": [
+            format!("{}/**", workspace.display()),
+            "!**/node_modules/**",
+        ],
+    });
+    let fields = arguments.as_object_mut().expect("an object");
+    match npm {
+        Some((npm, script)) => {
+            let cwd = launch.program.parent().unwrap_or(workspace);
+            fields.insert("runtimeExecutable".into(), json!(npm));
+            fields.insert("runtimeArgs".into(), json!(["run", script]));
+            fields.insert("cwd".into(), json!(cwd));
+            // npm starts with `#!/usr/bin/env node`: the `node` found by the app comes first.
+            let mut path = vec![node.parent().unwrap_or(node).to_path_buf()];
+            path.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            if let Ok(path) = std::env::join_paths(path) {
+                fields.insert("env".into(), json!({"PATH": path.to_string_lossy()}));
+            }
+        }
+        None => {
+            fields.insert("program".into(), json!(launch.program));
+            fields.insert("runtimeExecutable".into(), json!(node));
+            fields.insert("runtimeArgs".into(), json!(launch.runtime_args));
+            fields.insert("args".into(), json!(launch.args));
+            fields.insert("cwd".into(), json!(workspace));
+        }
+    }
+    arguments
 }
 
 /// js-debug prints `Debug server listening at 127.0.0.1:PORT` once ready.
@@ -446,7 +580,8 @@ fn start_debuggee_session(shared: &Arc<Shared>, port: u16, arguments: &Value) {
     if let Err(error) = connection.request("initialize", initialize_arguments(), REQUEST_TIMEOUT) {
         return report(error.to_string());
     }
-    *lock(&shared.debuggee) = Some(Arc::clone(&connection));
+    lock(&shared.debuggees).push(Arc::clone(&connection));
+    *lock(&shared.active) = Some(Arc::clone(&connection));
     if let Err(error) = connection.request(request, configuration, ADAPTER_START_TIMEOUT) {
         report(error.to_string());
     }
@@ -462,13 +597,18 @@ fn on_debuggee_message(
             if event == "initialized" {
                 // Breakpoints first, then let the program run.
                 let breakpoints = lock(&shared.breakpoints).clone();
+                let exceptions = *lock(&shared.exceptions);
                 let connection = Arc::clone(connection);
                 std::thread::spawn(move || {
                     for (path, lines) in &breakpoints {
                         let _ = set_breakpoints(&connection, path, lines);
                     }
+                    let _ = set_exception_breakpoints(&connection, exceptions);
                     let _ = connection.request("configurationDone", json!({}), REQUEST_TIMEOUT);
                 });
+            }
+            if event == "stopped" {
+                *lock(&shared.active) = Some(Arc::clone(connection));
             }
             let body = sanitize(&event, body);
             let _ = shared.events.send(DebugEvent {
@@ -477,7 +617,19 @@ fn on_debuggee_message(
                 body,
             });
         }
-        DapIncoming::Request { seq, command, .. } => {
+        DapIncoming::Request {
+            seq,
+            command,
+            arguments,
+        } => {
+            // A process the debuggee started (the `node` of an npm script) gets its own session.
+            if command == "startDebugging" {
+                connection.respond(seq, &command, true, json!({}));
+                let shared = Arc::clone(shared);
+                let port = shared.port;
+                std::thread::spawn(move || start_debuggee_session(&shared, port, &arguments));
+                return;
+            }
             connection.respond(
                 seq,
                 &command,

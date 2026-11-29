@@ -1,5 +1,7 @@
 import type { InlineCompletionResponse } from "@hilo/editor-cm6";
 import type { DocumentDiagnostics, LanguageFeatureResponse } from "@hilo/protocol-types";
+import { readNotificationPreferences } from "@hilo/web-ui";
+import { matchesIgnored, readCodePreferences } from "@hilo/web-ui";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -25,6 +27,7 @@ import { createTauriJudgeHost } from "./tauri-judge-host.js";
 import { createTauriTerminalHost } from "./tauri-terminal-host.js";
 
 import { mountSettingsWindow } from "./settings-window.js";
+import { watchWindowZoom } from "./window-zoom.js";
 
 interface NativeWorkspaceNode {
   readonly path: string;
@@ -167,7 +170,9 @@ function HiloDesktopApp() {
             return mapWorkspaceNodes(nodes);
           },
           // A sound whenever an agent finishes, plus a notification for a session not on screen.
-          onAgentFinished: createAgentFinishedAlert(invoke),
+          onAgentFinished: createAgentFinishedAlert(invoke, undefined, () =>
+            readNotificationPreferences(document),
+          ),
           closeWorkspaceSessions: (path) =>
             invoke<void>("close_workspace_sessions_command", { root: path }),
           readWorkspaceFile: (path) =>
@@ -231,6 +236,11 @@ function HiloDesktopApp() {
         desktop.editorView.setInlineCompletionProvider((request) =>
           invoke<InlineCompletionResponse | null>("inline_completion_command", { request }),
         );
+        desktop.editorView.setInlineCompletionOptions({
+          partialAccept: () => readCodePreferences(document).partialAccept,
+          allowInComments: () => readCodePreferences(document).suggestInComments,
+          isIgnored: (path) => matchesIgnored(path, readCodePreferences(document).ignoredFiles),
+        });
         sessionPersistenceTimer = window.setInterval(() => {
           void persistSession()?.catch(() => undefined);
         }, 2_000);
@@ -277,6 +287,7 @@ if (!rootElement) throw new Error("Missing #root desktop mount point");
 if (new URLSearchParams(window.location.search).get("view") === "settings") {
   mountSettingsWindow(rootElement);
 } else {
+  watchWindowZoom();
   createRoot(rootElement).render(
     <StrictMode>
       <HiloDesktopApp />

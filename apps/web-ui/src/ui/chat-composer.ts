@@ -1,4 +1,5 @@
 import { type PromptInput, createPromptInput } from "@hilo/editor-cm6";
+import { readAgentPreferences } from "../state/agent-preferences.js";
 import { UI_STRINGS } from "./ui-strings.js";
 
 const SVG =
@@ -26,6 +27,8 @@ export interface ComposerAttachment {
   readonly text: string;
   /** Clicking the card shows where the note was left. */
   readonly onOpen?: () => void;
+  /** A button on the card, e.g. sending a queued message right away. */
+  readonly action?: { readonly label: string; readonly run: () => void };
 }
 
 const REMOVE_ICON =
@@ -41,6 +44,9 @@ export class ChatComposer {
   onAttachmentRemoved: ((id: string) => void) | null = null;
   private readonly submit: HTMLButtonElement;
   private readonly cancel: HTMLButtonElement;
+  private busy = false;
+  /** Takes a message sent while the agent works; without it such a send does nothing. */
+  onBusySend: ((text: string) => void) | null = null;
 
   constructor(
     doc: Document,
@@ -64,6 +70,7 @@ export class ChatComposer {
       ...(mentionPaths ? { mentionPaths } : {}),
       ...(onDraftChange ? { onChange: onDraftChange } : {}),
       onSubmit: () => form.requestSubmit(),
+      submitWithModEnter: () => readAgentPreferences(doc).submitWithModEnter,
       onMultilineChange: (multiline) => form.classList.toggle("is-multiline", multiline),
     });
     this.submit = doc.createElement("button");
@@ -80,7 +87,9 @@ export class ChatComposer {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const text = this.input.getText().trim();
-      if ((text || this.attached.size > 0) && !this.submit.disabled) onSend(text);
+      if (this.busy) {
+        if (text) this.onBusySend?.(text);
+      } else if ((text || this.attached.size > 0) && !this.submit.disabled) onSend(text);
     });
     const bar = doc.createElement("div");
     bar.className = "hilo-agent-bar";
@@ -94,6 +103,7 @@ export class ChatComposer {
     canCancel: boolean;
     pendingLabel: string;
   }): void {
+    this.busy = state.busy;
     this.submit.disabled = Boolean(state.pendingLabel) || state.busy;
     this.submit.setAttribute("aria-label", state.pendingLabel || UI_STRINGS.agent.send);
     this.submit.title = state.pendingLabel;
@@ -127,6 +137,15 @@ export class ChatComposer {
       this.onAttachmentRemoved?.(attachment.id);
     });
     card.append(text, label, remove);
+    const action = attachment.action;
+    if (action) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "hilo-agent-attachment-action";
+      button.textContent = action.label;
+      button.addEventListener("click", action.run);
+      card.append(button);
+    }
     const open = attachment.onOpen;
     if (open) {
       card.classList.add("is-openable");

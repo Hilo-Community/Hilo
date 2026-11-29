@@ -17,10 +17,21 @@ describe("debugger over a Tauri channel", () => {
       },
     );
     const frames: unknown[] = [];
-    await host.start("src/app.js", [["src/app.js", [3, 7]]], (events) => frames.push(events));
+    const exceptions = { caught: false, uncaught: true };
+    await host.start(
+      { kind: "file", path: "src/app.js" },
+      [["src/app.js", [3, 7]]],
+      exceptions,
+      (events) => frames.push(events),
+    );
     expect(calls[0]).toEqual([
       "debug_start_command",
-      { program: "src/app.js", breakpoints: [["src/app.js", [3, 7]]], events: channel },
+      {
+        target: { kind: "file", path: "src/app.js" },
+        breakpoints: [["src/app.js", [3, 7]]],
+        exceptions,
+        events: channel,
+      },
     ]);
     const send = (text: string) =>
       (channel as unknown as RawChannel).onmessage(
@@ -33,10 +44,12 @@ describe("debugger over a Tauri channel", () => {
 
     await host.request({ Next: { thread_id: 1 } });
     await host.setBreakpoints("src/app.js", [4]);
+    await host.setExceptionBreakpoints({ caught: true, uncaught: true });
     await host.stop();
     expect(calls.slice(1)).toEqual([
       ["debug_request_command", { command: { Next: { thread_id: 1 } } }],
       ["debug_set_breakpoints_command", { path: "src/app.js", lines: [4] }],
+      ["debug_set_exception_breakpoints_command", { exceptions: { caught: true, uncaught: true } }],
       ["debug_stop_command", undefined],
     ]);
   });

@@ -1,0 +1,41 @@
+// @vitest-environment happy-dom
+import { promptInputOf } from "@hilo/editor-cm6";
+import { afterEach, describe, expect, it } from "vitest";
+import { readTerminalPreferences } from "../state/terminal-preferences.js";
+import { ShortcutsPanel } from "./shortcuts-panel.js";
+import { TerminalPanel } from "./terminal-panel.js";
+
+describe("Terminal and Keyboard Shortcuts settings", () => {
+  afterEach(() => localStorage.clear());
+
+  it("saves the terminal options", () => {
+    const panel = new TerminalPanel(document);
+    panel.element.querySelector<HTMLButtonElement>('[aria-label="Increase Font Size"]')?.click();
+    panel.element.querySelector<HTMLButtonElement>('[role="switch"]')?.click();
+    [...panel.element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find((item) => item.textContent === "Bar")
+      ?.click();
+    expect(readTerminalPreferences(document)).toEqual({
+      fontSizePx: 13,
+      cursorStyle: "Bar",
+      cursorBlink: false,
+      scrollback: 5000,
+    });
+    panel.destroy();
+  });
+
+  it("filters the shortcuts", () => {
+    const panel = new ShortcutsPanel(document);
+    const rows = () => panel.element.querySelectorAll(".hilo-general-row").length;
+    const all = rows();
+    const search = promptInputOf(
+      panel.element.querySelector('[aria-label="Search shortcuts"]')?.closest(".cm-editor") ?? null,
+    );
+    search?.setText("breakpoint");
+    expect(rows()).toBe(1);
+    expect(all).toBeGreaterThan(10);
+    search?.setText("zzzz");
+    expect(panel.element.textContent).toContain("No shortcuts match.");
+    panel.destroy();
+  });
+});

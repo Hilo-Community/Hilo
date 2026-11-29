@@ -23,10 +23,18 @@ export function mountSettingsWindow(root: HTMLElement): void {
     preferences,
   });
   root.replaceChildren(page.element);
-  page.showExternalAgents();
+  if (navigator.userAgent.includes("Macintosh")) {
+    // The native header is hidden (commands/window.rs): keep the top strip clear and draggable.
+    root.classList.add("is-overlay-titlebar");
+    const drag = document.createElement("div");
+    drag.className = "hilo-settings-drag";
+    drag.setAttribute("data-tauri-drag-region", "");
+    root.append(drag);
+  }
+  page.showGeneral();
   let stop: (() => void) | undefined;
   let disposed = false;
-  void listen("settings-open-external-agents", () => page.showExternalAgents()).then((unlisten) => {
+  void listen("settings-reopened", () => page.showGeneral()).then((unlisten) => {
     if (disposed) unlisten();
     else stop = unlisten;
   });

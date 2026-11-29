@@ -25,3 +25,6 @@ export function createInitialCockpitShellState(): CockpitShellState {
     chats: [],
   };
 }
+export * from "./state/notification-preferences.js";
+export { readUiZoom } from "./state/ui-preferences.js";
+export { matchesIgnored, readCodePreferences } from "./state/code-preferences.js";

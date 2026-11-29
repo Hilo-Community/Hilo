@@ -54,12 +54,11 @@ describe("LOT-014 — local AI completion settings", () => {
     expect(panel.element.textContent).toContain("Ready: Qwen 1.5B.");
     expect(panel.element.textContent).toContain("Automatic (Qwen 1.5B)");
     expect(panel.element.textContent).toContain("Qwen 7B — not installed, needs more free memory");
-    const select = panel.element.querySelector("select") as HTMLSelectElement;
-    select.value = "ollama/qwen2.5-coder:7b-base";
-    select.dispatchEvent(new Event("change"));
-    const toggle = panel.element.querySelector("input") as HTMLInputElement;
-    toggle.checked = false;
-    toggle.dispatchEvent(new Event("change"));
+    [...panel.element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find((item) => item.textContent?.startsWith("Qwen 7B"))
+      ?.click();
+    await settle();
+    panel.element.querySelector<HTMLButtonElement>('[role="switch"]')?.click();
     await settle();
     expect(saved).toEqual([
       { enabled: true, modelId: "ollama/qwen2.5-coder:7b-base" },

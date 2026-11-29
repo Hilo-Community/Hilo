@@ -180,7 +180,12 @@ export class ConversationView {
       state.tools.map((tool) => [tool.id, asking ? tool : this.underWay(tool)] as const),
     );
     // Everything is drawn in the order it happened: text, then the tool it announced, then more.
-    const entries = activityEntries(state.timeline, tools);
+    const density = doc.documentElement.dataset.toolDensity;
+    const entries = activityEntries(
+      state.timeline,
+      tools,
+      density === "compact" ? "all" : density ? "none" : "work",
+    );
     const messageTimes = messageClock(entries, state.messages, thoughts);
     // The last tool waiting for an answer: its permission card is drawn right under it.
     let waiting: HTMLElement | null = null;

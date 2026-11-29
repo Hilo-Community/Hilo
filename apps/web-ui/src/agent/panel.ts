@@ -1,4 +1,5 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
+import { readAgentPreferences } from "../state/agent-preferences.js";
 import { ChatComposer } from "../ui/chat-composer.js";
 
 /** A note attached to the next message from outside the chat (a line of a reviewed change). */
@@ -28,6 +29,8 @@ import { TerminalLoginView } from "./terminal-login-view.js";
 import { isWorktreePath } from "./tool-details.js";
 import { TranscriptKeeper } from "./transcript-keeper.js";
 
+const QUEUED_ID = "queued-message";
+
 const SVG =
   'xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 const SANDBOX_ICON = `<svg ${SVG}><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
@@ -54,6 +57,9 @@ export class AgentPanel {
   private readonly unsubscribe: () => void;
   private readonly keeper: TranscriptKeeper | null;
   private readonly composer: ChatComposer;
+  /** A message typed while the agent was working; it goes when the turn ends. */
+  private queued: string | null = null;
+  private stopDensityWatch: (() => void) | undefined;
   /** Notes that go out with the next message, in the order they were added. */
   private readonly notes = new Map<string, ChatNote>();
   private readonly start: HTMLButtonElement;
@@ -133,7 +139,11 @@ export class AgentPanel {
     this.composer = new ChatComposer(
       doc,
       (text) => this.submitWithNotes(text),
-      () => this.run(() => this.handle?.cancel()),
+      () => {
+        // Stopping gives a waiting message back instead of sending it.
+        this.unqueue();
+        this.run(() => this.handle?.cancel());
+      },
       mentionPaths,
       (text) => this.keeper?.changeDraft(text),
     );
@@ -172,7 +182,9 @@ export class AgentPanel {
     // Getting ready to type is the user's signal: connect in the background meanwhile, so a
     // restored chat answers its first message as fast as a live one.
     this.composer.element.addEventListener("focusin", () => this.activate());
+    this.composer.onBusySend = (text) => this.queueMessage(text);
     this.composer.onAttachmentRemoved = (id) => {
+      if (id === QUEUED_ID) this.queued = null;
       const note = this.notes.get(id);
       this.notes.delete(id);
       note?.onRemoved?.();
@@ -181,12 +193,22 @@ export class AgentPanel {
       this.keeper?.changed();
       this.sendPending();
       this.render();
+      // After this notification is over, so sending does not run inside it.
+      if (this.queued !== null && !this.store.getState().busy)
+        queueMicrotask(() => this.flushQueued());
     });
     this.render();
     if (history?.restore) {
       this.restoring = this.keeper?.restore((text) => {
         if (!this.disposed) this.composer.restoreDraft(text);
       });
+    }
+    // A change of tool call density (Settings) redraws what is already on screen.
+    const view = doc.defaultView;
+    if (view?.MutationObserver) {
+      const observer = new view.MutationObserver(() => this.render());
+      observer.observe(doc.documentElement, { attributeFilter: ["data-tool-density"] });
+      this.stopDensityWatch = () => observer.disconnect();
     }
     if (autoStart) void this.begin();
   }
@@ -210,6 +232,39 @@ export class AgentPanel {
     };
   }
 
+  private queueMessage(text: string): void {
+    this.queued = this.queued === null ? text : `${this.queued}\n\n${text}`;
+    this.composer.clearText();
+    const interrupt = () => this.run(() => this.handle?.cancel());
+    this.composer.addAttachment({
+      id: QUEUED_ID,
+      label: "Queued",
+      text: this.queued,
+      // Sent by hand from the queue: the running turn stops, then the message goes.
+      action: { label: "Send now", run: interrupt },
+    });
+    if (readAgentPreferences(this.element.ownerDocument).newMessages === "Interrupt") interrupt();
+  }
+  /** Puts a waiting message back in the field. */
+  private unqueue(): void {
+    if (this.queued === null) return;
+    const text = this.queued;
+    this.queued = null;
+    this.composer.removeAttachment(QUEUED_ID);
+    this.composer.restoreDraft(text);
+  }
+  private flushQueued(): void {
+    const state = this.store.getState();
+    if (this.disposed || this.queued === null || state.busy || this.pendingPrompt) return;
+    if (state.error) {
+      this.unqueue();
+      return;
+    }
+    const text = this.queued;
+    this.queued = null;
+    this.composer.removeAttachment(QUEUED_ID);
+    this.submit(text);
+  }
   /** The user's message, with the attached notes ahead of it. */
   private submitWithNotes(text: string): void {
     if (this.notes.size === 0) {
@@ -489,6 +544,7 @@ export class AgentPanel {
     this.generation += 1;
     this.pendingPrompt = null;
     this.unsubscribe();
+    this.stopDensityWatch?.();
     this.composer.destroy();
     this.store.dispose();
     void this.handle?.stop().catch(() => undefined);

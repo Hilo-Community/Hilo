@@ -6,6 +6,7 @@ import type { AgentRegistryHost, InstalledAgent } from "../../settings/agent-reg
 import { MORE_ICON, PLUS_ICON } from "../../sidebar/icons.js";
 import { SidebarMenu, type SidebarMenuAction } from "../../sidebar/sidebar-menu.js";
 import { sessionDisplayTitle } from "../../sidebar/sidebar-row.js";
+import { readStartupPreferences } from "../../state/startup-preferences.js";
 import {
   type CockpitChatMessage,
   type CockpitChatTab,
@@ -105,6 +106,8 @@ interface NativePane {
   scrollbar?: { scroller: HTMLElement; bar: ThinScrollbar };
 }
 
+const TIP_INTERVAL_MS = 8000;
+
 export class ChatGrid {
   readonly element: HTMLElement;
   private readonly grid: HTMLElement;
@@ -117,6 +120,9 @@ export class ChatGrid {
   private readonly emptyAdd: HTMLButtonElement;
   private readonly emptyOpenProject: HTMLButtonElement;
   private readonly emptyText: HTMLElement;
+  private readonly emptyTip: HTMLElement;
+  private tipIndex = 0;
+  private stopTips: (() => void) | undefined;
   private layoutRoot: HTMLElement | null = null;
   private layoutShape = "";
   /** The layout on screen and the group it belongs to (what a drag starts from and saves into). */
@@ -217,8 +223,11 @@ export class ChatGrid {
       () => this.openProject?.(),
     );
     this.emptyOpenProject.title = UI_STRINGS.sidebar.openProjectHint;
-    this.empty.append(emptyText, this.emptyAdd, this.emptyOpenProject);
+    this.emptyTip = doc.createElement("p");
+    this.emptyTip.className = "hilo-group-tip";
+    this.empty.append(emptyText, this.emptyAdd, this.emptyOpenProject, this.emptyTip);
     this.updateEmptyState();
+    this.stopTips = this.startTips(doc);
 
     this.addButton = this.createAddButton(doc, "hilo-header-tab-add", "", () =>
       this.newPanelMenu.toggle(this.addButton, {
@@ -295,6 +304,27 @@ export class ChatGrid {
     return btn;
   }
 
+  /** Rotates the tip; also follows the Tips switch, which another window may change. */
+  private startTips(doc: Document): (() => void) | undefined {
+    const view = doc.defaultView;
+    const show = () => {
+      this.emptyTip.hidden = !readStartupPreferences(doc).tips;
+      this.emptyTip.textContent =
+        UI_STRINGS.chat.tips[this.tipIndex % UI_STRINGS.chat.tips.length] ?? "";
+    };
+    show();
+    if (!view) return undefined;
+    const timer = view.setInterval(() => {
+      this.tipIndex++;
+      show();
+    }, TIP_INTERVAL_MS);
+    view.addEventListener("storage", show);
+    return () => {
+      view.clearInterval(timer);
+      view.removeEventListener("storage", show);
+    };
+  }
+
   /** With no project open, sessions cannot start: the empty group offers to open one instead. */
   private updateEmptyState(): void {
     // Only a host that can open a project offers it (otherwise sessions work without one).
@@ -366,6 +396,7 @@ export class ChatGrid {
   }
 
   destroy(): void {
+    this.stopTips?.();
     this.panelDrag.cancel();
     this.resizeObserver?.disconnect();
     this.newPanelMenu.destroy();

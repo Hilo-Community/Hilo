@@ -45,7 +45,7 @@ export const NAV_BACK_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m11 5l-7 7l7 7m-7-7h16"/></svg>';
 
 /** Settings button at the foot of Zone 1: a gear. */
-export const SETTINGS_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+export const SETTINGS_ICON = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" class="h-5 w-5" aria-hidden="true"><path d="M0 0h24v24H0z" fill="none" /><g fill="none" stroke="currentColor" stroke-width="1.5"><path d="m10.598 20.509l-.99-.991c-.287-.287-.43-.43-.612-.505c-.183-.076-.385-.076-.79-.076H7.045c-.935 0-1.402 0-1.692-.29s-.29-.757-.29-1.692v-1.16c0-.406 0-.608-.076-.79c-.075-.183-.218-.326-.505-.612l-.991-.991C2.831 12.74 2.5 12.41 2.5 12s.33-.74.991-1.402l.991-.99c.287-.287.43-.43.505-.612c.076-.183.076-.385.076-.79V7.045c0-.935 0-1.402.29-1.692s.757-.29 1.692-.29h1.16c.406 0 .608 0 .79-.076c.183-.075.326-.218.612-.505l.991-.991c.661-.66.991-.991 1.402-.991s.74.33 1.402.991l.99.991c.287.287.43.43.612.505c.183.076.385.076.79.076h1.161c.935 0 1.402 0 1.692.29s.29.757.29 1.692v1.16c0 .406 0 .608.076.79c.075.183.218.326.505.612l.99.991c.662.661.992.991.992 1.402s-.33.74-.991 1.402l-.991.99c-.287.287-.43.43-.505.612c-.076.183-.076.385-.076.79v1.161c0 .935 0 1.402-.29 1.692s-.757.29-1.692.29h-1.16c-.406 0-.608 0-.79.076c-.183.075-.326.218-.612.505l-.991.99c-.661.662-.991.992-1.402.992s-.74-.33-1.402-.991Z" /><circle cx="12" cy="12" r="3" /></g></svg>`;
 
 /** Compact tool glyphs share the panel's stroke and currentColor treatment. */
 export const TOOL_KIND_ICONS: Record<string, string> = {
@@ -61,3 +61,24 @@ export const TOOL_KIND_ICONS: Record<string, string> = {
   other: ACTIVITY_BAR_SVG_ICONS.mcp.inactive,
 };
 export const TOOL_CHEVRON_ICON = `<svg ${PANEL_ICON_ATTRS}><path d="m9 5 7 7-7 7"/></svg>`;
+
+/** Debugger toolbar glyphs (stroke icons, 16 px). */
+export const DEBUG_ICONS = {
+  start: `<svg ${PANEL_ICON_ATTRS}><path d="M7 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 7 5.5Z"/></svg>`,
+  continue: `<svg ${PANEL_ICON_ATTRS}><path d="M5 5v14"/><path d="M9 6.2v11.6a.8.8 0 0 0 1.2.7l9.3-5.8a.8.8 0 0 0 0-1.4l-9.3-5.8A.8.8 0 0 0 9 6.2Z"/></svg>`,
+  stepOver: `<svg ${PANEL_ICON_ATTRS}><path d="M4 12a8 8 0 0 1 15.5-2.8"/><path d="M20 4v5h-5"/><circle cx="12" cy="18" r="2"/></svg>`,
+  stepInto: `<svg ${PANEL_ICON_ATTRS}><path d="M12 3v11"/><path d="m7.5 9.5 4.5 4.5 4.5-4.5"/><circle cx="12" cy="19" r="2"/></svg>`,
+  stepOut: `<svg ${PANEL_ICON_ATTRS}><path d="M12 15V4"/><path d="M7.5 8.5 12 4l4.5 4.5"/><circle cx="12" cy="19" r="2"/></svg>`,
+  stop: `<svg ${PANEL_ICON_ATTRS}><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  pause: `<svg ${PANEL_ICON_ATTRS}><path d="M9 5v14M15 5v14"/></svg>`,
+  restart: `<svg ${PANEL_ICON_ATTRS}><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v5h5"/></svg>`,
+  bug: `<svg ${PANEL_ICON_ATTRS}><path d="M8 7a4 4 0 0 1 8 0"/><rect x="7" y="7" width="10" height="13" rx="5"/><path d="M12 11v9M3 13h4M17 13h4M4 7l3 2M20 7l-3 2M4 20l3-2M20 20l-3-2"/></svg>`,
+  grip: `<svg ${PANEL_ICON_ATTRS} stroke-width="2.4"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>`,
+  caret: `<svg ${PANEL_ICON_ATTRS}><path d="m7 10 5 5 5-5"/></svg>`,
+  collapse: `<svg ${PANEL_ICON_ATTRS}><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/></svg>`,
+  clear: `<svg ${PANEL_ICON_ATTRS}><circle cx="12" cy="12" r="8"/><path d="m6.5 17.5 11-11"/></svg>`,
+  add: `<svg ${PANEL_ICON_ATTRS}><path d="M12 5v14M5 12h14"/></svg>`,
+  close: `<svg ${PANEL_ICON_ATTRS}><path d="M6 6l12 12M18 6 6 18"/></svg>`,
+  clearAll: `<svg ${PANEL_ICON_ATTRS}><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10M11.5 11.5l5 5m0-5-5 5"/></svg>`,
+  test: `<svg ${PANEL_ICON_ATTRS}><path d="M9 3h6M10 3v6.5L4.6 18.2A1.8 1.8 0 0 0 6.1 21h11.8a1.8 1.8 0 0 0 1.5-2.8L14 9.5V3"/><path d="M7 15h10"/></svg>`,
+} as const;

@@ -168,6 +168,7 @@ export class CardView {
 export class ToolCardView {
   readonly card: CardView;
   private previous: ToolCard | undefined;
+  private density: string | undefined;
   private failed = false;
   /** Files whose long diff the reader opened in full; kept when the card updates. */
   private readonly expanded = new Set<string>();
@@ -176,7 +177,10 @@ export class ToolCardView {
     this.card.element.classList.add("hilo-agent-tool");
   }
   update(tool: ToolCard, openLocation: (path: string, line: number) => void): HTMLElement {
-    if (tool === this.previous) return this.card.element;
+    // The Appearance setting: compact and normal show one line per step, detailed opens every one.
+    const density = this.doc.documentElement.dataset.toolDensity;
+    if (tool === this.previous && density === this.density) return this.card.element;
+    this.density = density;
     const variant = toolVariant(tool.kind);
     const thinking = tool.kind === "think";
     this.card.element.classList.toggle("hilo-agent-activity", thinking);
@@ -288,16 +292,18 @@ export class ToolCardView {
       variant === "diff" && changes.length <= 1
         ? (first?.path ?? tool.edit?.path ?? tool.locations[0]?.path)
         : undefined;
+    const autoOpen =
+      variant === "diff" ||
+      // A command shows its output while it runs, and folds again when it is done.
+      (variant === "command" && (this.failed || tool.status === "running")) ||
+      (thinking ? tool.status === "running" : !!tool.reason);
     this.card.update(
       tool.kind,
       tool.status,
       verb,
       target,
       body.length > 0,
-      variant === "diff" ||
-        // A command shows its output while it runs, and folds again when it is done.
-        (variant === "command" && (this.failed || tool.status === "running")) ||
-        (thinking ? tool.status === "running" : !!tool.reason),
+      density === "detailed" ? true : density ? !!tool.reason : autoOpen,
       iconPath ? baseName(iconPath) : undefined,
       tool.output !== this.previous?.output,
     );

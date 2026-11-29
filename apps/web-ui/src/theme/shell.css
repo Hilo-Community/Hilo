@@ -28,10 +28,6 @@
     @apply w-[24px] h-[1px] bg-backdrop-divider my-1 shrink-0;
   }
 
-  .hilo-persona-selector {
-    @apply mt-auto w-[40px] bg-backdrop-control text-text-secondary border border-pill-border rounded-[6px] text-[10px] py-1 px-0.5;
-  }
-
   .hilo-zone-2-sidebar {
     @apply bg-sidebar border-y border-l border-r-0 border-sidebar-divider rounded-tl-[16px] rounded-bl-[16px] p-2.5 h-full;
   }

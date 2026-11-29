@@ -48,4 +48,30 @@ describe("breakpoints", () => {
     view.switchDocument("src/other.js", "x();\n");
     expect(view.getBreakpointLines()).toEqual([]);
   });
+
+  it("the paused line is highlighted, follows edits, and is cleared with null", () => {
+    const view = editor();
+    view.setBreakpointLines([2]);
+    view.setExecutionLine(2);
+    const cm = view.getEditorView();
+    expect(view.getExecutionLine()).toBe(2);
+    expect(cm.dom.querySelector(".cm-hilo-execution-line")?.textContent).toBe("const b = 2;");
+    // The arrow replaces the breakpoint dot on that line; the breakpoint itself stays.
+    expect(cm.dom.querySelector(".cm-hilo-execution-marker")).not.toBeNull();
+    expect(view.getBreakpointLines()).toEqual([2]);
+    view.dispatchUserEdit(0, 0, "// header\n");
+    expect(view.getExecutionLine()).toBe(3);
+    view.setExecutionLine(null);
+    expect(view.getExecutionLine()).toBeNull();
+    expect(cm.dom.querySelector(".cm-hilo-execution-line")).toBeNull();
+    view.setExecutionLine(99);
+    expect(view.getExecutionLine()).toBeNull();
+  });
+
+  it("revealLine puts the cursor on that line", () => {
+    const view = editor();
+    view.revealLine(3);
+    const cm = view.getEditorView();
+    expect(cm.state.doc.lineAt(cm.state.selection.main.head).number).toBe(3);
+  });
 });

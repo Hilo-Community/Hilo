@@ -348,61 +348,685 @@
   [data-theme="light"] .filetree-color-muted {
     color: #6b6b66;
   }
-  /* JavaScript debugger, in the sidebar's Debug section */
-  .hilo-debug-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+  /* Debug section of the sidebar: run bar, step controls, then collapsible sections */
+  .hilo-zone-2-debug {
+    gap: 0;
+    padding: 2px 0 12px;
     font-size: 12px;
     color: var(--color-text-secondary);
   }
-  .hilo-debug-panel h4 {
-    margin: 6px 0 0;
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-  .hilo-debug-toolbar {
+  .hilo-debug-panel {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
+    flex-direction: column;
+    min-width: 0;
   }
-  .hilo-debug-toolbar button {
-    height: 24px;
-    padding: 0 8px;
+  .hilo-debug-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 2px 2px 8px;
+  }
+  .hilo-debug-run {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: stretch;
+    min-width: 0;
+    height: 28px;
+    border: 1px solid var(--color-button-border);
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .hilo-debug-play {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 30px;
+    padding: 0;
+    border: 0;
+    border-right: 1px solid var(--color-button-border);
+    background: transparent;
+    color: var(--agent-done);
+    cursor: pointer;
+  }
+  .hilo-debug-play svg {
+    width: 14px;
+    height: 14px;
+  }
+  .hilo-debug-play:hover,
+  .hilo-debug-play:focus-visible {
+    background: var(--color-selected);
+  }
+  .hilo-debug-target {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 0 6px 0 10px;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .hilo-debug-target:hover,
+  .hilo-debug-target:focus-visible,
+  .hilo-debug-target[aria-expanded="true"] {
+    background: var(--color-selected);
+  }
+  .hilo-debug-target-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hilo-debug-target[data-empty="true"] .hilo-debug-target-label {
+    color: var(--color-text-muted);
+  }
+  .hilo-debug-target-caret {
+    display: inline-grid;
+    flex: none;
+    margin-left: auto;
+    color: var(--color-text-muted);
+  }
+  .hilo-debug-target-caret svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* What to debug: the current file or an npm script */
+  .hilo-debug-menu {
+    position: absolute;
+    z-index: 30;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: 280px;
+    padding: 4px;
+    overflow: auto;
+    border: 1px solid var(--color-button-border);
+    border-radius: 8px;
+    background: var(--color-card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+  }
+  .hilo-debug-menu[hidden] {
+    display: none;
+  }
+  .hilo-debug-menu-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-height: 26px;
+    padding: 4px 8px;
     border: 0;
     border-radius: 5px;
     background: transparent;
     color: var(--color-text-primary);
-    font-size: 11px;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
     cursor: pointer;
   }
-  .hilo-debug-toolbar button:hover:not(:disabled),
-  .hilo-debug-toolbar button:focus-visible {
-    background: var(--color-button);
+  .hilo-debug-menu-item:hover,
+  .hilo-debug-menu-item:focus-visible {
+    background: var(--color-selected);
+    outline: none;
   }
-  .hilo-debug-toolbar button:disabled {
-    opacity: 0.45;
+  .hilo-debug-menu-item[aria-checked="true"] .hilo-debug-menu-label {
+    color: var(--color-sidebar-highlight);
+  }
+  .hilo-debug-menu-label {
+    flex: none;
+  }
+  .hilo-debug-menu-detail {
+    min-width: 0;
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-family: var(--font-terminal);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hilo-debug-menu-heading {
+    margin: 6px 8px 2px;
+    color: var(--color-text-muted);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .hilo-debug-menu-empty {
+    padding: 4px 8px 6px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+  .hilo-debug-message {
+    margin: -2px 4px 8px;
+  }
+  .hilo-debug-message[hidden],
+  .hilo-debug-toolbar[hidden],
+  .hilo-debug-session[hidden] {
+    display: none;
+  }
+
+  /* Floating step controls, above the editor while a program runs */
+  .hilo-debug-toolbar {
+    position: fixed;
+    z-index: 40;
+    top: 52px;
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px 4px;
+    border: 1px solid var(--color-button-border);
+    border-radius: 9px;
+    background: var(--color-card);
+    box-shadow: 0 6px 20px rgb(0 0 0 / 22%);
+    transform: translateX(-50%);
+  }
+  .hilo-debug-grip {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 24px;
+    color: var(--color-text-muted);
+    cursor: grab;
+    touch-action: none;
+  }
+  .hilo-debug-grip:active {
+    cursor: grabbing;
+  }
+  .hilo-debug-grip svg {
+    width: 14px;
+    height: 14px;
+  }
+  .hilo-debug-toolbar .hilo-debug-icon-button {
+    width: 26px;
+    height: 26px;
+  }
+  .hilo-debug-toolbar .hilo-debug-icon-button[hidden] {
+    display: none;
+  }
+  .hilo-debug-icon-button {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .hilo-debug-icon-button svg {
+    width: 15px;
+    height: 15px;
+  }
+  .hilo-debug-icon-button[data-debug-action="continue"]:not(:disabled),
+  .hilo-debug-icon-button[data-debug-action="restart"]:not(:disabled) {
+    color: var(--agent-done);
+  }
+  .hilo-debug-icon-button[data-debug-action="pause"]:not(:disabled) {
+    color: var(--color-sidebar-highlight);
+  }
+  .hilo-debug-icon-button[data-debug-action="stop"]:not(:disabled) {
+    color: var(--agent-failed);
+  }
+  .hilo-debug-icon-button:hover:not(:disabled),
+  .hilo-debug-icon-button:focus-visible {
+    background: var(--color-selected);
+  }
+  .hilo-debug-icon-button:disabled {
+    opacity: 0.35;
     cursor: default;
   }
   .hilo-debug-status {
-    min-height: 16px;
-    color: #ffb450;
+    color: var(--color-text-secondary);
     overflow-wrap: anywhere;
+  }
+  .hilo-debug-panel[data-debug-state="ended"] .hilo-debug-status {
+    color: var(--color-text-muted);
+  }
+
+  /* Call stack: the program's row with its state, then the frames */
+  .hilo-debug-session {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 24px;
+    margin: 0 -8px 0 -6px;
+    padding: 0 8px 0 6px;
+    border-radius: 5px;
+    background: var(--color-button);
+  }
+  .hilo-debug-session-icon {
+    display: inline-grid;
+    flex: none;
+    color: var(--color-text-secondary);
+  }
+  .hilo-debug-session-icon svg {
+    width: 14px;
+    height: 14px;
+  }
+  .hilo-debug-session-name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-text-primary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hilo-debug-session-badge {
+    flex: none;
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--color-selected);
+    color: var(--color-text-secondary);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .hilo-debug-panel[data-debug-state="paused"] .hilo-debug-session-badge {
+    color: var(--agent-waiting);
+  }
+  .hilo-debug-session:not([hidden]) + .hilo-debug-stack {
+    padding-left: 14px;
+  }
+  .hilo-debug-session:not([hidden]) + .hilo-debug-stack:empty::before {
+    content: none;
+  }
+
+  /* Collapsible sections: chevron + uppercase title, actions on hover, then the body */
+  .hilo-debug-section {
+    min-width: 0;
+  }
+  .hilo-debug-section > summary {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 2px;
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+  }
+  .hilo-debug-section > summary::-webkit-details-marker {
+    display: none;
+  }
+  .hilo-debug-section-chevron {
+    display: inline-grid;
+    flex: none;
+    color: var(--color-text-muted);
+    transition: transform 120ms ease;
+  }
+  .hilo-debug-section:not([open]) .hilo-debug-section-chevron {
+    transform: rotate(-90deg);
+  }
+  .hilo-debug-section h4 {
+    flex: 1 1 auto;
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .hilo-debug-section-actions {
+    display: flex;
+    gap: 1px;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .hilo-debug-section > summary:hover .hilo-debug-section-actions,
+  .hilo-debug-section-actions:focus-within {
+    opacity: 1;
+  }
+  .hilo-debug-section-actions .hilo-debug-icon-button {
+    width: 22px;
+    height: 22px;
+  }
+  .hilo-debug-section-actions .hilo-debug-icon-button svg {
+    width: 14px;
+    height: 14px;
+  }
+  .hilo-debug-section-body {
+    min-height: 64px;
+    padding: 2px 8px 10px 22px;
   }
   .hilo-debug-stack,
-  .hilo-debug-variables {
-    font-family: Menlo, "SF Mono", Consolas, monospace;
+  .hilo-debug-variables,
+  .hilo-debug-watch,
+  .hilo-debug-breakpoints,
+  .hilo-ast-symbols-list,
+  .hilo-impacted-tests-list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .hilo-debug-stack:empty::before,
+  .hilo-debug-variables:empty::before,
+  .hilo-debug-watch:empty::before,
+  .hilo-debug-breakpoints:empty::before,
+  .hilo-debug-output:empty::before,
+  .hilo-ast-symbols-list:empty::before,
+  .hilo-impacted-tests-list:empty::before {
+    content: attr(data-empty);
+    color: var(--color-text-muted);
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 24px;
+  }
+  .hilo-debug-watch-input {
+    height: 24px;
+    margin: 1px 0;
+    padding: 0 6px;
+    border: 1px solid var(--color-sidebar-highlight);
+    border-radius: 5px;
+    outline: none;
+    background: transparent;
+    color: var(--color-text-primary);
+    font-family: var(--font-terminal);
     font-size: 11px;
-    overflow-wrap: anywhere;
+  }
+  .hilo-debug-row-remove {
+    display: none;
+    flex: none;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+  }
+  .hilo-debug-row-remove svg {
+    width: 12px;
+    height: 12px;
+  }
+  .hilo-debug-row:hover .hilo-debug-row-remove,
+  .hilo-debug-row-remove:focus-visible {
+    display: inline-grid;
+  }
+  .hilo-debug-row-remove:hover {
+    background: var(--color-selected);
+    color: var(--color-text-primary);
+  }
+  .hilo-debug-watch .hilo-debug-row[data-pending="true"] .hilo-debug-row-detail {
+    color: var(--color-text-muted);
+    font-style: italic;
+  }
+  .hilo-debug-row,
+  .hilo-ast-symbol-item,
+  .hilo-impacted-test-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    min-height: 24px;
+    padding: 0 6px;
+    margin: 0 -6px;
+    border-radius: 5px;
+  }
+  .hilo-debug-row:hover,
+  .hilo-ast-symbol-item:hover,
+  .hilo-impacted-test-item:hover {
+    background: var(--color-button);
+  }
+  .hilo-debug-row {
+    gap: 0;
+    font-family: var(--font-terminal);
+    font-size: 11px;
+  }
+  .hilo-debug-row-name,
+  .hilo-ast-symbol-name {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    color: var(--color-text-primary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hilo-debug-row-separator {
+    flex: none;
+    white-space: pre;
+    color: var(--color-text-muted);
+  }
+  .hilo-debug-row-detail {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hilo-debug-stack .hilo-debug-row-detail,
+  .hilo-debug-breakpoints .hilo-debug-row-detail {
+    margin-left: auto;
+    color: var(--color-text-muted);
+  }
+  /* Output and console */
+  .hilo-debug-console {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
   }
   .hilo-debug-output {
-    max-height: 200px;
+    max-height: 220px;
     margin: 0;
+    padding: 8px 10px;
     overflow: auto;
+    border-radius: 7px 7px 0 0;
+    background: var(--color-card);
+    color: var(--color-text-primary);
+    font-family: var(--font-terminal);
     font-size: 11px;
+    line-height: 1.5;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .hilo-debug-line[data-kind="stderr"],
+  .hilo-debug-line[data-kind="error"] {
+    color: var(--agent-failed);
+  }
+  .hilo-debug-line[data-kind="console"] {
+    color: var(--color-text-muted);
+  }
+  .hilo-debug-line[data-kind="input"] {
+    color: var(--color-text-secondary);
+  }
+  .hilo-debug-line[data-kind="input"]::before {
+    content: "› ";
+    color: var(--color-sidebar-highlight);
+  }
+  .hilo-debug-line[data-kind="result"] {
+    color: var(--agent-done);
+  }
+  .hilo-debug-console-input {
+    height: 26px;
+    margin-top: -4px;
+    padding: 0 10px;
+    border: 0;
+    border-top: 1px solid var(--color-button-border);
+    border-radius: 0 0 7px 7px;
+    outline: none;
+    background: var(--color-card);
+    color: var(--color-text-primary);
+    font-family: var(--font-terminal);
+    font-size: 11px;
+  }
+  .hilo-debug-console-input:focus {
+    box-shadow: inset 0 0 0 1px var(--color-sidebar-highlight);
+  }
+
+  /* Variables: scopes and objects as a tree */
+  .hilo-debug-tree-row {
+    gap: 0;
+    cursor: default;
+  }
+  .hilo-debug-node[aria-expanded] > .hilo-debug-tree-row {
+    cursor: pointer;
+  }
+  .hilo-debug-twisty {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    margin-right: 2px;
+    color: var(--color-text-muted);
+    transition: transform 100ms ease;
+  }
+  .hilo-debug-node[aria-expanded="true"] > .hilo-debug-tree-row .hilo-debug-twisty {
+    transform: rotate(90deg);
+  }
+  .hilo-debug-node[data-kind="scope"] > .hilo-debug-tree-row .hilo-debug-row-name {
+    color: var(--color-text-secondary);
+    font-family: inherit;
+    font-size: 12px;
+  }
+  .hilo-debug-node [role="group"][hidden] {
+    display: none;
+  }
+  .hilo-debug-value[data-type="string"] {
+    color: #d7a27b;
+  }
+  .hilo-debug-value[data-type="number"],
+  .hilo-debug-value[data-type="boolean"] {
+    color: #a3c4e8;
+  }
+  [data-theme="light"] .hilo-debug-value[data-type="string"] {
+    color: #a3501f;
+  }
+  [data-theme="light"] .hilo-debug-value[data-type="number"],
+  [data-theme="light"] .hilo-debug-value[data-type="boolean"] {
+    color: #2559a8;
+  }
+  .hilo-debug-value-error {
+    text-decoration: wavy underline var(--agent-failed);
+  }
+  .hilo-debug-inline-input {
+    flex: 1 1 auto;
+    min-width: 40px;
+    height: 20px;
+    padding: 0 4px;
+    border: 1px solid var(--color-sidebar-highlight);
+    border-radius: 4px;
+    outline: none;
+    background: var(--color-card);
+    color: var(--color-text-primary);
+    font-family: var(--font-terminal);
+    font-size: 11px;
+  }
+
+  /* Call stack frames and breakpoints */
+  .hilo-debug-frame,
+  .hilo-debug-breakpoint[tabindex] {
+    cursor: pointer;
+  }
+  .hilo-debug-frame[data-selected="true"] {
+    background: var(--color-selected);
+  }
+  .hilo-debug-frame[data-external="true"] .hilo-debug-row-name {
+    color: var(--color-text-muted);
+  }
+  .hilo-debug-frame:focus-visible,
+  .hilo-debug-breakpoint:focus-visible {
+    outline: 1px solid var(--color-sidebar-highlight);
+    outline-offset: -1px;
+  }
+  .hilo-debug-breakpoint {
+    gap: 6px;
+  }
+  .hilo-debug-breakpoint .hilo-debug-row-separator {
+    display: none;
+  }
+  .hilo-debug-breakpoint-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #e51400;
+  }
+  .hilo-debug-breakpoint .hilo-debug-row-remove {
+    margin-left: 0;
+  }
+  .hilo-debug-check {
+    gap: 8px;
+    font-family: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .hilo-debug-check span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hilo-debug-check input {
+    width: 13px;
+    height: 13px;
+    margin: 0;
+    accent-color: var(--color-sidebar-highlight);
+  }
+  .hilo-debug-check + .hilo-debug-breakpoints:not(:empty) {
+    margin-top: 4px;
+  }
+
+  .hilo-ast-symbol-kind {
+    flex: none;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--color-button);
+    color: var(--color-text-secondary);
+    font-family: var(--font-terminal);
+    font-size: 10px;
+  }
+  .hilo-ast-symbol-name {
+    flex: 1 1 auto;
+    max-width: none;
+    font-family: var(--font-terminal);
+    font-size: 11px;
+  }
+  .hilo-ast-symbol-line {
+    flex: none;
+    color: var(--color-text-muted);
+    font-family: var(--font-terminal);
+    font-size: 11px;
+  }
+  .hilo-impacted-test-icon {
+    display: inline-grid;
+    flex: none;
+    color: var(--agent-done);
+  }
+  .hilo-impacted-test-icon svg {
+    width: 14px;
+    height: 14px;
+  }
+  .hilo-impacted-test-path {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-text-primary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hilo-impacted-test-symbol {
+    flex: none;
+    margin-left: auto;
+    color: var(--color-text-muted);
+    font-family: var(--font-terminal);
+    font-size: 11px;
   }
 }
 

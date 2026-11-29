@@ -7,8 +7,10 @@ import type {
   CockpitImpactedTestItem,
   CockpitStoreBundle,
 } from "../../stores/index.js";
+import { DEBUG_ICONS } from "../../theme/icons.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS, uiText } from "../../ui/ui-strings.js";
+import { createDebugSection } from "../inspector/debug-section.js";
 
 export interface SidebarPanelsOptions {
   readonly stores: CockpitStoreBundle;
@@ -67,15 +69,20 @@ export class SidebarPanels {
     this.sessions.className = "sidebar-navigation";
 
     this.debug = doc.createElement("div");
-    this.debug.className = "hilo-zone-2-debug flex flex-col gap-2";
+    this.debug.className = "hilo-zone-2-debug flex flex-col";
     this.debug.setAttribute("aria-label", UI_STRINGS.debug.panel);
     this.symbolsList = doc.createElement("div");
     this.symbolsList.className = "hilo-ast-symbols-list";
     this.symbolsList.setAttribute("role", "list");
+    this.symbolsList.dataset.empty = UI_STRINGS.debug.noSymbols;
     this.impactedList = doc.createElement("div");
     this.impactedList.className = "hilo-impacted-tests-list";
     this.impactedList.setAttribute("role", "list");
-    this.debug.append(this.symbolsList, this.impactedList);
+    this.impactedList.dataset.empty = UI_STRINGS.debug.noImpacted;
+    this.debug.append(
+      createDebugSection(doc, UI_STRINGS.debug.symbols, this.symbolsList),
+      createDebugSection(doc, UI_STRINGS.debug.impactedTests, this.impactedList),
+    );
 
     this.mcp = doc.createElement("div");
     this.mcp.className = "hilo-zone-2-mcp flex flex-col gap-2";
@@ -173,7 +180,17 @@ export class SidebarPanels {
           row.dataset.symbolName = symbol.name;
           row.dataset.symbolKind = symbol.kind;
           row.dataset.confidence = symbol.confidence;
-          row.textContent = `${symbol.kind} ${symbol.name} (L${symbol.line}) [${symbol.confidence}]`;
+          row.title = `${symbol.kind} ${symbol.name} · ${symbol.confidence}`;
+          const kind = doc.createElement("span");
+          kind.className = "hilo-ast-symbol-kind";
+          kind.textContent = symbol.kind;
+          const name = doc.createElement("span");
+          name.className = "hilo-ast-symbol-name";
+          name.textContent = symbol.name;
+          const line = doc.createElement("span");
+          line.className = "hilo-ast-symbol-line";
+          line.textContent = UI_STRINGS.debug.line(symbol.line);
+          row.append(kind, name, line);
           return row;
         }),
       );
@@ -189,7 +206,17 @@ export class SidebarPanels {
           row.dataset.testFilePath = test.testFilePath;
           row.dataset.coveredSymbol = test.coveredSymbol;
           row.dataset.confidence = test.confidence;
-          row.textContent = `🧪 ${test.testFilePath} ← ${test.coveredSymbol} (${test.confidence})`;
+          row.title = `${test.testFilePath} ← ${test.coveredSymbol} · ${test.confidence}`;
+          const icon = doc.createElement("span");
+          icon.className = "hilo-impacted-test-icon";
+          icon.innerHTML = DEBUG_ICONS.test;
+          const path = doc.createElement("span");
+          path.className = "hilo-impacted-test-path";
+          path.textContent = test.testFilePath;
+          const covered = doc.createElement("span");
+          covered.className = "hilo-impacted-test-symbol";
+          covered.textContent = test.coveredSymbol;
+          row.append(icon, path, covered);
           return row;
         }),
       );
