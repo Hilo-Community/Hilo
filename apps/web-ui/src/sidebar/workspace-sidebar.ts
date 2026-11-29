@@ -1,4 +1,3 @@
-import { type PromptInput, createPromptInput } from "@hilo/editor-cm6";
 import { NewPanelMenu } from "../cockpit/panels/new-panel-menu.js";
 import { sessionIcon, sessionStatusDot } from "../cockpit/panels/session-presentation.js";
 import type { AgentRegistryHost } from "../settings/agent-registry.js";
@@ -12,7 +11,7 @@ import type {
 import { attribute, button, reconcile, visibility } from "../ui/dom-utils.js";
 import { Toast } from "../ui/toast.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
-import { FILTER_ICON, FOLDER_ICON, GROUP_ICON, SEARCH_ICON, WORKSPACE_MORE_ICON } from "./icons.js";
+import { FILTER_ICON, FOLDER_ICON, GROUP_ICON, WORKSPACE_MORE_ICON } from "./icons.js";
 import {
   MENU_CALENDAR_ICON,
   MENU_CHEVRONS_DOWN_ICON,
@@ -77,12 +76,9 @@ export interface WorkspaceSidebarOptions {
 export class WorkspaceSidebar {
   private readonly projects = new Map<string, ProjectNodes>();
   private readonly projectsEl: HTMLElement;
-  private readonly workspaceLabel: HTMLElement;
-  private readonly searchToggleButton: HTMLButtonElement;
+  private readonly projectsLabel: HTMLElement;
   private readonly filterButton: HTMLButtonElement;
   private readonly moreButton: HTMLButtonElement;
-  private readonly searchField: HTMLElement;
-  private readonly searchPrompt: PromptInput;
   private readonly openProjectButton: HTMLButtonElement;
   private readonly error: HTMLElement;
   private readonly menu: SidebarMenu;
@@ -93,7 +89,6 @@ export class WorkspaceSidebar {
   private opening = false;
   private switching = false;
   private destroyed = false;
-  private searchQuery = "";
   private readonly sessionFilters = new Map<SessionFilter, Set<string>>();
   private sessionSort: "updated" | "created" = "created";
 
@@ -107,19 +102,9 @@ export class WorkspaceSidebar {
     this.headerMenu = new SidebarMenu(controlsHost.parentElement ?? controlsHost);
     this.newPanelMenu = new NewPanelMenu(treeHost.ownerDocument, options.agentRegistryHost);
     this.notice = new Toast(doc);
-    this.workspaceLabel = doc.createElement("div");
-    this.workspaceLabel.className = "sidebar-section-label";
-    this.workspaceLabel.textContent = UI_STRINGS.sidebar.workspaceLabel;
-
-    this.searchToggleButton = button(
-      doc,
-      "sidebar-icon-button",
-      UI_STRINGS.sidebar.searchWorkspaces,
-    );
-    this.searchToggleButton.innerHTML = SEARCH_ICON;
-    this.searchToggleButton.title = UI_STRINGS.sidebar.searchWorkspaces;
-    this.searchToggleButton.setAttribute("aria-expanded", "false");
-    this.searchToggleButton.addEventListener("click", () => this.toggleSearch());
+    this.projectsLabel = doc.createElement("div");
+    this.projectsLabel.className = "sidebar-section-label";
+    this.projectsLabel.textContent = UI_STRINGS.sidebar.projectsLabel;
 
     this.filterButton = button(doc, "sidebar-icon-button", UI_STRINGS.sidebar.workspaceProperties);
     this.filterButton.innerHTML = FILTER_ICON;
@@ -152,25 +137,8 @@ export class WorkspaceSidebar {
     sectionHeader.className = "sidebar-section-header";
     const sectionActions = doc.createElement("div");
     sectionActions.className = "sidebar-section-actions";
-    sectionActions.append(this.searchToggleButton, this.filterButton, this.moreButton);
-    sectionHeader.append(this.workspaceLabel, sectionActions);
-
-    const searchField = doc.createElement("div");
-    searchField.className = "sidebar-search";
-    searchField.hidden = true;
-    this.searchPrompt = createPromptInput(searchField, {
-      placeholder: UI_STRINGS.sidebar.searchWorkspacesPlaceholder,
-      ariaLabel: UI_STRINGS.sidebar.searchWorkspaces,
-      maxLength: 200,
-      maxHeight: 24,
-      onSubmit: () => {},
-      onChange: (text) => {
-        this.searchQuery = text;
-        this.update();
-      },
-      onEscape: () => this.toggleSearch(false),
-    });
-    this.searchField = searchField;
+    sectionActions.append(this.filterButton, this.moreButton);
+    sectionHeader.append(this.projectsLabel, sectionActions);
 
     this.openProjectButton = button(
       doc,
@@ -187,7 +155,7 @@ export class WorkspaceSidebar {
     this.error.className = "sidebar-error";
     this.error.setAttribute("role", "alert");
     this.error.hidden = true;
-    controlsHost.append(this.openProjectButton, this.error, sectionHeader, searchField);
+    controlsHost.append(this.openProjectButton, this.error, sectionHeader);
 
     this.projectsEl = doc.createElement("div");
     this.projectsEl.className = "sidebar-projects";
@@ -223,6 +191,17 @@ export class WorkspaceSidebar {
     }
   }
 
+  openNewSession(): void {
+    const { projectPath, activeGroupId } = this.options.stores.navigation.getState();
+    this.addSession(projectPath, activeGroupId, {
+      kind: this.options.newSessionKind ?? "agent",
+    });
+  }
+
+  selectSession(projectPath: string, chatId: string): void {
+    this.withProject(projectPath, () => this.options.stores.selectChat(chatId));
+  }
+
   /** A new session (or terminal) in a group, next to `from` when given. */
   private addSession(projectPath: string, groupId: string, options: CreateChatOptions = {}): void {
     const { stores } = this.options;
@@ -250,19 +229,6 @@ export class WorkspaceSidebar {
 
   private expandAll(expanded: boolean): void {
     this.options.stores.setAllWorkGroupsExpanded(expanded);
-  }
-
-  /** Shows or hides the search input; closing it without `force` clears an active query. */
-  private toggleSearch(force?: boolean): void {
-    const next = force ?? this.searchField.hidden;
-    this.searchField.hidden = !next;
-    attribute(this.searchToggleButton, "aria-expanded", String(next));
-    if (next) {
-      this.searchPrompt.focus();
-    } else if (this.searchQuery) {
-      // `setText` fires `onChange`, which clears `searchQuery` and re-renders.
-      this.searchPrompt.setText("");
-    }
   }
 
   private showError(error: unknown, fallback: string): void {
@@ -746,7 +712,6 @@ export class WorkspaceSidebar {
         this.projects.delete(path);
       }
     }
-    const query = this.searchQuery.trim().toLowerCase();
     const now = Date.now();
     const workspaces = this.sessionFilters.get("workspace");
     const statuses = this.sessionFilters.get("status");
@@ -758,7 +723,6 @@ export class WorkspaceSidebar {
           ? now - Number(updatedSince) * 86_400_000
           : undefined;
     const filtering = this.sessionFilters.size > 0;
-    const searching = query !== "" || filtering;
     const nextProjects: HTMLElement[] = [];
     for (const entry of entries) {
       let project = this.projects.get(entry.path);
@@ -814,7 +778,6 @@ export class WorkspaceSidebar {
               chat.detectedAgentId === undefined &&
               chat.running === true);
           const sessionMatches =
-            (query === "" || chat.title.toLowerCase().includes(query)) &&
             (!workspaces || workspaces.has(entry.path)) &&
             (!statuses || statuses.has(running ? "running" : "inactive")) &&
             (cutoff === undefined || (chat.lastActiveAt ?? 0) >= cutoff);
@@ -823,18 +786,16 @@ export class WorkspaceSidebar {
           nextSessions.push(row.el);
         }
         reconcile(nodes.sessions, nextSessions);
-        const groupTitleMatches = query === "" || group.title.toLowerCase().includes(query);
-        const groupVisible = anySessionMatches || (!filtering && groupTitleMatches);
-        nodes.el.hidden = searching && !groupVisible;
-        visibility(nodes.sessions, searching ? groupVisible : (group.expanded ?? true));
+        const groupVisible = anySessionMatches || !filtering;
+        nodes.el.hidden = filtering && !groupVisible;
+        visibility(nodes.sessions, filtering ? groupVisible : (group.expanded ?? true));
         if (groupVisible) anyGroupVisible = true;
         nextGroups.push(nodes.el);
       }
       reconcile(project.tree, nextGroups);
-      const projectNameMatches = query === "" || name.toLowerCase().includes(query);
-      const projectVisible = anyGroupVisible || (!filtering && projectNameMatches);
-      project.el.hidden = searching && !projectVisible;
-      visibility(project.tree, searching ? projectVisible : (entry.expanded ?? true));
+      const projectVisible = anyGroupVisible || !filtering;
+      project.el.hidden = filtering && !projectVisible;
+      visibility(project.tree, filtering ? projectVisible : (entry.expanded ?? true));
       nextProjects.push(project.el);
     }
     reconcile(this.projectsEl, nextProjects);
@@ -854,7 +815,6 @@ export class WorkspaceSidebar {
     this.destroyed = true;
     this.menu.close(false);
     this.headerMenu.close(false);
-    this.searchPrompt.destroy();
     this.newPanelMenu.destroy();
     this.notice.destroy();
     for (const unsubscribe of this.unsubscribers) unsubscribe();

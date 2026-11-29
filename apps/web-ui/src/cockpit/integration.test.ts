@@ -92,7 +92,7 @@ describe("@hilo/web-ui — LOT-003..LOT-008 integration", () => {
     expect(hits[0]?.freshness).toBe("LiveUnsavedBuffer");
     expect(hits[0]?.snippet).toContain("[REDACTED_SECRET]");
     expect(hits[0]?.snippet).not.toContain("sk-live1234567890abcdef");
-    expect(zone2.querySelectorAll(".hilo-search-result-item").length).toBe(1);
+    expect(rootContainer.querySelectorAll(".hilo-search-result-item").length).toBe(1);
 
     // Save with Ctrl+S and verify unsaved indicator clears
     await controller.saveActiveDocument();

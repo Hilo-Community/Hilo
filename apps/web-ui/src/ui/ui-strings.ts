@@ -61,9 +61,16 @@ export const UI_STRINGS = {
     addMoreAgents: "Add more agents",
   },
   search: {
-    panel: "Global search (FTS5 BM25)",
+    panel: "Search workspace",
     input: "Global search",
-    placeholder: "Search (FTS5 BM25 + unsaved buffers)…",
+    placeholder: "Search chats and files…",
+    searching: "Searching…",
+    quickActions: "Quick actions",
+    filter: "Filter search results",
+    all: "All",
+    chats: "Chats",
+    files: "Files",
+    empty: "No results",
     unsavedBuffer: "● Memory (unsaved)",
     disk: "Disk",
     failed: "Workspace search failed",
@@ -129,10 +136,9 @@ export const UI_STRINGS = {
   },
   sidebar: {
     navigation: "Folder, groups and sessions",
-    workspaceLabel: "Workspaces",
+    projectsLabel: "Projects",
     justNow: "just now",
     searchWorkspaces: "Search workspaces",
-    searchWorkspacesPlaceholder: "Search…",
     moreWorkspaceActions: "More workspace actions",
     openProject: "Open project",
     openProjectMenu: "Open project…",
@@ -409,6 +415,4 @@ export const uiText = {
     `${count} ${count === 1 ? "file" : "files"} in another project still ${count === 1 ? "has" : "have"} unsaved changes, which can only be saved from that project. Close without saving ${count === 1 ? "it" : "them"}?`,
   mcpSummary: (keymap: string, theme: string, servers: number) =>
     `Keymap: ${keymap} · Theme: ${theme} · MCP: ${servers}`,
-  searchHit: (path: string, line: number, freshness: string, snippet: string) =>
-    `${path}:${line} [${freshness}] — ${snippet}`,
 } as const;

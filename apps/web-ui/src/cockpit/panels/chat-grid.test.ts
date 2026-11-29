@@ -69,11 +69,12 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     const controller = new CockpitDomController({ rootContainer, stores, editorView });
     const editorDom = editorView.getEditorView().dom;
     const controls = rootContainer.querySelector(".sidebar-project-controls");
-    // "Open project" plus the search, filter and more buttons of the Workspaces header.
-    expect(controls?.querySelectorAll("button")).toHaveLength(4);
+    // "Open project" plus the filter and more buttons of the Projects header.
+    expect(controls?.querySelectorAll("button")).toHaveLength(3);
+    expect(controls?.querySelector(".sidebar-section-label")?.textContent).toBe("Projects");
     expect(controls?.querySelector("button")?.disabled).toBe(true);
     expect(controls?.querySelector("button")?.textContent).toBe("Open project");
-    for (const section of ["search", "git", "debug", "mcp"] as const) {
+    for (const section of ["git", "debug", "mcp"] as const) {
       stores.setActivitySection(section);
       expect((controls as HTMLElement).hidden).toBe(true);
     }
