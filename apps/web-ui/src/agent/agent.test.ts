@@ -388,4 +388,168 @@ describe("LOT-014 agent panel", () => {
     editor.destroy();
     root.remove();
   });
+  it("renders LOT 14-D dormant proposals, blocks stale base mismatches, reconciles intents without auto-retry, and preserves the CodeMirror singleton", async () => {
+    const fake = host();
+    const verifyProposal = vi
+      .fn()
+      .mockResolvedValueOnce({
+        type: "staleBaseMismatch" as const,
+        setId: "set-stale",
+        mismatch: {
+          path: "src/stale.ts",
+          expectedBlake3: "1111111111111111",
+          actualBlake3: "2222222222222222",
+          reason: "unsaved Rope buffer lost on crash",
+        },
+      })
+      .mockResolvedValueOnce({
+        type: "reviewReady" as const,
+        reviewId: "review-1",
+        verdict: "ValidatedGreen",
+      });
+    const dismissProposal = vi.fn(async () => undefined);
+    const reconcileIntent = vi.fn(async () => undefined);
+    fake.host.recovery = {
+      snapshot: vi.fn(async () => ({
+        proposals: [
+          {
+            setId: "set-stale",
+            conversationId: "chat-rec",
+            taskId: "acp-stale",
+            agentId: "codex",
+            createdAtMs: 10,
+            state: "dormantPending" as const,
+            edits: [
+              {
+                id: "e1",
+                path: "src/stale.ts",
+                baseContentHash: "1111111111111111",
+                oldText: "const x = 1;\n",
+                newText: "const x = 2;\n",
+              },
+            ],
+          },
+          {
+            setId: "set-valid",
+            conversationId: "chat-rec",
+            taskId: "acp-valid",
+            agentId: "codex",
+            createdAtMs: 20,
+            state: "dormantPending" as const,
+            edits: [
+              {
+                id: "e2",
+                path: "src/valid.ts",
+                baseContentHash: "3333333333333333",
+                oldText: "export const ok = false;\n",
+                newText: "export const ok = true;\n",
+              },
+            ],
+          },
+        ],
+        intents: [
+          {
+            taskId: "task-inflight",
+            idempotencyKey: "acp:1:cmd-1",
+            toolName: "run_sandbox_command",
+            state: "requiresReconciliation" as const,
+            reservedTokens: 0,
+            reservedCostUsdMicros: 0,
+            reservedCpuMs: 6000,
+            reservedToolCalls: 1,
+            recordedAtMs: 15,
+          },
+        ],
+      })),
+      verifyProposal,
+      dismissProposal,
+      reconcileIntent,
+    };
+
+    const root = document.createElement("div");
+    document.body.append(root);
+    const stores = createCockpitStoreBundle({
+      initialChats: [
+        {
+          kind: "agent",
+          chatId: "chat-rec",
+          title: "Codex",
+          modelName: "Codex",
+          agentId: "codex",
+          agentName: "Codex",
+          validationState: "UnchangedBlue",
+        },
+      ],
+    });
+    const editor = new HiloEditorView({
+      initialDocumentId: "src/valid.ts",
+      initialContent: "export const ok = false;\n",
+      ipcChannel: new InMemoryBinaryHostBridge(),
+    });
+    const cockpit = new CockpitDomController({
+      rootContainer: root,
+      stores,
+      editorView: editor,
+      agentHost: fake.host,
+    });
+    const cmInstance = editor.getEditorView();
+    const cmParent = cmInstance.dom.parentElement;
+    const zone4Updates = stores.zone4.getUpdateCount();
+
+    await settle();
+    // Invariant #1: while an interrupted intent requires reconciliation, nothing auto-starts.
+    expect(fake.host.start).not.toHaveBeenCalled();
+    expect(root.querySelectorAll(".hilo-agent-recovery-card").length).toBe(2);
+    expect(root.querySelectorAll(".hilo-agent-reconcile-card").length).toBe(1);
+
+    // First proposal diverges -> transitions to staleBaseMismatch and removes Verify button on that card.
+    const staleCard = root.querySelectorAll<HTMLElement>(".hilo-agent-recovery-card")[0];
+    if (!staleCard) throw new Error("missing stale proposal card");
+    button(staleCard, "Verify with Judge").click();
+    await settle();
+    expect(verifyProposal).toHaveBeenCalledWith("set-stale", undefined);
+    const updatedStaleCard = root.querySelector<HTMLElement>(
+      '.hilo-agent-recovery-card[data-proposal-state="staleBaseMismatch"]',
+    );
+    if (!updatedStaleCard) throw new Error("missing updated stale proposal card");
+    expect(updatedStaleCard.textContent).toContain("unsaved Rope buffer lost on crash");
+    expect(
+      [...updatedStaleCard.querySelectorAll("button")].some(
+        (b) => b.textContent === "Verify with Judge",
+      ),
+    ).toBe(false);
+    button(updatedStaleCard, "Dismiss").click();
+    await settle();
+    expect(dismissProposal).toHaveBeenCalledWith("set-stale", undefined);
+
+    // Second proposal matches -> handed to LOT-015 Judge review queue.
+    const validCard = root.querySelector<HTMLElement>(".hilo-agent-recovery-card");
+    if (!validCard) throw new Error("missing valid proposal card");
+    button(validCard, "Verify with Judge").click();
+    await settle();
+    expect(verifyProposal).toHaveBeenCalledWith("set-valid", undefined);
+    expect(root.querySelectorAll(".hilo-agent-recovery-card").length).toBe(0);
+
+    // Reconcile the uncertain ToolBroker intent by aborting and releasing its reserved budget.
+    const intentCard = root.querySelector<HTMLElement>(".hilo-agent-reconcile-card");
+    if (!intentCard) throw new Error("missing intent reconciliation card");
+    button(intentCard, "Abort & Release Budget").click();
+    await settle();
+    expect(reconcileIntent).toHaveBeenCalledWith({
+      taskId: "task-inflight",
+      idempotencyKey: "acp:1:cmd-1",
+      resolution: "reconciledAborted",
+    });
+    expect(root.querySelectorAll(".hilo-agent-reconcile-card").length).toBe(0);
+
+    // CodeMirror 6 singleton and Zone 4 isolation remained untouched throughout recovery.
+    expect(editor.getEditorView()).toBe(cmInstance);
+    expect(cmInstance.dom.parentElement).toBe(cmParent);
+    expect(editor.getStoreSnapshot().mountCount).toBe(1);
+    expect(stores.zone4.getUpdateCount()).toBe(zone4Updates);
+
+    cockpit.destroy();
+    editor.destroy();
+    root.remove();
+  });
 });

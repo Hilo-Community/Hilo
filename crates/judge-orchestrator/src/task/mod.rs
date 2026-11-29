@@ -24,7 +24,9 @@ pub mod transitions;
 
 pub use error::RepositoryError;
 pub use lease::Lease;
-pub use record::{IntentOutcome, TaskSnapshot};
+pub use record::{
+    DurableIntentRecord, DurableIntentState, IntentOutcome, ReconciliationResolution, TaskSnapshot,
+};
 pub use repository::TaskStateRepository;
 
 /// Milliseconds since the Unix epoch. Passed in, never read from the clock here, so that the

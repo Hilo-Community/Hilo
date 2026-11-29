@@ -12,6 +12,7 @@ pub mod judge;
 pub mod language;
 pub mod migration;
 pub mod publish;
+pub mod recovery;
 pub mod search;
 pub mod semantic;
 pub mod session_cache;

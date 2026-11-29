@@ -6,10 +6,11 @@ use crate::budget::{BudgetError, BudgetUsage};
 use host_core::TaskState;
 
 impl TaskStateRepository {
-    pub(crate) fn settle_budget(
+    /// Settles a durable `InFlight` intent recorded by `begin_in_flight_intent`, charging `actual`
+    /// and releasing the durable budget reservation in one atomic journal event.
+    pub(crate) fn settle_in_flight_intent(
         &self,
         lease: &Lease,
-        id: u64,
         key: &str,
         outcome: IntentOutcome,
         actual: BudgetUsage,
@@ -24,9 +25,11 @@ impl TaskStateRepository {
             if !task.snapshot.pending_intents.contains_key(key) {
                 return Err(RepositoryError::UnknownIntent(key.into()).into());
             }
-            let estimate = *task
-                .reservations
-                .get(&id)
+            let estimate = task
+                .snapshot
+                .durable_intents
+                .get(key)
+                .map(|entry| entry.reserved_budget)
                 .ok_or(BudgetError::MissingReservation)?;
             let exceeded = !actual.fits(estimate);
             task.commit(Record::IntentSettled {
@@ -37,7 +40,6 @@ impl TaskStateRepository {
                 paused: exceeded,
                 at: now,
             })?;
-            task.reservations.remove(&id);
             if exceeded {
                 return Err(BudgetError::ActualExceedsReservation);
             }

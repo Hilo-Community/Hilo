@@ -16,7 +16,7 @@ pub use mcp_relay::{McpHandler, McpRelay};
 pub use options::{AgentChoice, AgentOption};
 pub use protocol::{
     AcpError, AcpEvent, ProposedEdit, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, MAX_PENDING_REQUESTS,
-    MAX_TERMINAL_OUTPUT_BYTES,
+    MAX_SESSION_ITEMS, MAX_TERMINAL_OUTPUT_BYTES,
 };
 pub use session::{AcpHost, AcpLaunch, AcpOptionPreference, AcpSessionSupervisor, AgentNetwork};
 pub use toolchain::{ResolvedCommand, ToolchainEntry, ToolchainError, ToolchainResolver};

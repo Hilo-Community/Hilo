@@ -136,9 +136,16 @@ memory and never enter child environment variables or arguments.
    `acp::executor`. A double-forked descendant calling `setsid()` whose intermediate parent
    already exited before `kill` remains the documented kernel boundary on macOS due to the
    absence of PID namespaces.
-7. Proposals/conversation/terminal caches are session-local. Durable broker records survive a
-   restart; restoring an ACP conversation or pending proposal after a restart is not implemented.
-   Unknown external outcomes retain their recorded intent and require reconciliation; no retry.
+7. Dormant `ProposedEdit` batches are persisted atomically (`tmp` + `fsync` + `rename`) per
+   workspace under a strict 16 MiB disk quota (`HLPD` v1), protected at rest without elevation
+   (`0600` owner-only permissions on Unix; user-scoped DPAPI `CryptProtectData` without
+   `CRYPTPROTECT_LOCAL_MACHINE` on Windows). Restored batches wake up strictly in `DormantPending`
+   and require an explicit user action that re-verifies both `WorkspaceTrustGate` and full-file
+   BLAKE3 against the Host reader (`Rope` or disk) before entering `LOT-015` Judge verification;
+   any divergence (such as a lost unsaved `Rope` buffer) transitions to `StaleBaseMismatch` and
+   blocks application. Uncertain `ToolBroker` `InFlight` intents found on restart transition to
+   `RequiresReconciliation` with zero automatic retry and release their locked budget reservations
+   and leases upon explicit `ReconciledCompleted` / `ReconciledAborted` settlement (`LOT 14-D`).
 
 ## Bounds and UI
 
@@ -197,5 +204,10 @@ was restored exactly (checked with `cmp`) before the final checks:
 - Disable exact `LOT-013` `destination` origin validation (M1); follow an outbound HTTP `302`
   redirect (M2); leak the real `HostMediated` secret into `proxy_bearer_token` or the child
   environment (M3); disable `proxy_bearer_token` verification on the loopback listener (M4).
+- `LOT 14-D` (`tests/lot014d_persistence_and_reconciliation.rs`): ignore full-file BLAKE3
+  divergence and let the Judge evaluate/apply a `StaleBaseMismatch` proposal (M1); automatically
+  re-execute an `InFlight` `ToolBroker` intent on startup (M2); omit releasing the locked budget
+  reservation on `RequiresReconciliation -> ReconciledAborted` (M3); bypass the workspace
+  `WorkspaceTrustGate` check on a restored proposal (M4).
 
 Optional vector/model inference tests are outside this scoped task.

@@ -25,6 +25,8 @@ mod acl;
 #[cfg(windows)]
 mod container;
 #[cfg(windows)]
+mod dpapi;
+#[cfg(windows)]
 mod job;
 #[cfg(windows)]
 mod journal;
@@ -35,6 +37,8 @@ mod win;
 
 #[cfg(windows)]
 pub use container::profile_exists;
+#[cfg(windows)]
+pub use dpapi::{dpapi_protect_user, dpapi_unprotect_user};
 #[cfg(windows)]
 pub use job::SupervisedJob;
 #[cfg(windows)]

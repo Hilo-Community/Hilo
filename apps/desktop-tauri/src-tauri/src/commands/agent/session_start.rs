@@ -285,8 +285,7 @@ pub(super) fn start_task(
     ),
     String,
 > {
-    let repository = TaskStateRepository::open(state.app_data_dir.join("agent-tasks"))
-        .map_err(|e| e.to_string())?;
+    let repository = state.task_repository()?;
     let authority = Arc::new(HostAuthority::new().map_err(|e| e.to_string())?);
     let signed = authority
         .sign_task(spec.clone())
@@ -307,7 +306,7 @@ pub(super) fn start_task(
             .transition(&lease, next, "Host started ACP session", now())
             .map_err(|e| e.to_string())?;
     }
-    Ok((Arc::new(repository), lease, signed, authority))
+    Ok((repository, lease, signed, authority))
 }
 
 pub(super) fn sandbox_runner(
@@ -380,31 +379,41 @@ pub(super) fn start_session(
     let root = gate.workspace_root().to_path_buf();
     // Keep the path stable for ACP session recovery. Each launch still gets a fresh snapshot
     // and a fresh policy task and lease. No path supplied by the webview is used.
-    let worktree_slot = conversation_id
-        .filter(|chat| {
-            !chat.is_empty()
-                && chat.len() <= 64
-                && chat
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .map(|chat| {
-            let mut hash = blake3::Hasher::new();
-            hash.update(root.as_os_str().as_encoded_bytes());
-            hash.update(b"\0");
-            hash.update(installation_id.as_bytes());
-            hash.update(b"\0");
-            hash.update(chat.as_bytes());
-            let prefix = if installed_agent_id == "github-copilot-cli" {
-                "copilot"
-            } else {
-                "acp-chat"
-            };
-            format!("{prefix}-{}", &hash.finalize().to_hex().as_str()[..48])
-        });
+    let valid_conversation = conversation_id.filter(|chat| {
+        !chat.is_empty()
+            && chat.len() <= 64
+            && chat
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    let worktree_slot = valid_conversation.as_ref().map(|chat| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(root.as_os_str().as_encoded_bytes());
+        hash.update(b"\0");
+        hash.update(installation_id.as_bytes());
+        hash.update(b"\0");
+        hash.update(chat.as_bytes());
+        let prefix = if installed_agent_id == "github-copilot-cli" {
+            "copilot"
+        } else {
+            "acp-chat"
+        };
+        format!("{prefix}-{}", &hash.finalize().to_hex().as_str()[..48])
+    });
     let resume_session_id =
         resume_session_id.filter(|id| worktree_slot.is_some() && !id.is_empty() && id.len() < 256);
     let task = provision_at(&state, &root, id, worktree_slot)?;
+    crate::commands::judge::register_agent_cycle(
+        &state,
+        id,
+        crate::commands::judge::ProposalCycleMeta {
+            set_id: format!("set-{}", task.task_id),
+            conversation_id: valid_conversation,
+            task_id: task.task_id.clone(),
+            installed_agent_id: installed_agent_id.clone(),
+            workspace_root: root.clone(),
+        },
+    );
     let toolchain =
         Arc::new(ToolchainResolver::host_default(&task.worktree).map_err(|e| e.to_string())?);
     // A program inside the workspace runs from the task snapshot, not from the live workspace.

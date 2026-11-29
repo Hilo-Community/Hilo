@@ -19,6 +19,60 @@ export interface ProposedEdit {
   oldText: string;
   newText: string;
 }
+export type RestoredProposalState =
+  | "dormantPending"
+  | "readyForJudge"
+  | "staleBaseMismatch"
+  | "dismissed";
+export interface StaleBaseMismatchInfo {
+  path: string;
+  expectedBlake3: string;
+  actualBlake3: string;
+  reason: string;
+}
+export interface RestoredProposalSet {
+  setId: string;
+  conversationId?: string | null;
+  taskId: string;
+  agentId: string;
+  createdAtMs: number;
+  state: RestoredProposalState;
+  mismatch?: StaleBaseMismatchInfo | null;
+  edits: ProposedEdit[];
+}
+export type ReconciliationResolution = "reconciledCompleted" | "reconciledAborted";
+export interface ReconcilableIntent {
+  taskId: string;
+  idempotencyKey: string;
+  toolName: string;
+  state: "inFlight" | "requiresReconciliation";
+  reservedTokens: number;
+  reservedCostUsdMicros: number;
+  reservedCpuMs: number;
+  reservedToolCalls: number;
+  recordedAtMs: number;
+}
+export type VerifyRestoredProposalResult =
+  | { type: "reviewReady"; reviewId: string; verdict: string }
+  | { type: "staleBaseMismatch"; setId: string; mismatch: StaleBaseMismatchInfo };
+export interface AgentRecoverySnapshot {
+  proposals: RestoredProposalSet[];
+  intents: ReconcilableIntent[];
+}
+export interface AgentRecoveryHost {
+  snapshot(query?: {
+    expectedWorkspace?: string;
+    conversationId?: string;
+  }): Promise<AgentRecoverySnapshot>;
+  verifyProposal(setId: string, expectedWorkspace?: string): Promise<VerifyRestoredProposalResult>;
+  dismissProposal(setId: string, expectedWorkspace?: string): Promise<void>;
+  reconcileIntent(request: {
+    taskId: string;
+    idempotencyKey: string;
+    resolution: ReconciliationResolution;
+    expectedWorkspace?: string;
+  }): Promise<void>;
+}
 export type AcpEvent =
   | { type: "terminalAuth"; name: string; args: string[]; env: Record<string, string> }
   | { type: "terminalAuthOutput"; data: number[] }
@@ -83,6 +137,8 @@ export interface AgentHost {
   signOut?(installedAgentId: string): Promise<void>;
   /** Keeps each panel's conversation between runs. Without it, a conversation lives one run. */
   transcripts?: AgentTranscripts;
+  /** Post-reboot dormant proposal verification and ToolBroker intent reconciliation (`LOT 14-D`). */
+  recovery?: AgentRecoveryHost;
 }
 export interface SavedAgentOption {
   id: string;
@@ -148,6 +204,8 @@ export interface AgentState {
   thoughts: Thought[];
   permissions: { id: string; reason: string; options?: unknown }[];
   elicitations: { id: string; url: string; message: string; accepted: boolean }[];
+  restoredProposals: RestoredProposalSet[];
+  reconcilableIntents: ReconcilableIntent[];
   error: string;
 }
 function record(value: unknown): Record<string, unknown> {
@@ -246,6 +304,8 @@ export class AgentStore extends AtomicStore<AgentState> {
       thoughts: [],
       permissions: [],
       elicitations: [],
+      restoredProposals: [],
+      reconcilableIntents: [],
       terminalAuth: null,
       authChoice: null,
       error: "",
@@ -654,6 +714,39 @@ export class AgentStore extends AtomicStore<AgentState> {
           : s.elicitations.filter((item) => item.id !== id),
     }));
   }
+  setRecoverySnapshot(snapshot: AgentRecoverySnapshot): void {
+    if (this.disposed) return;
+    this.setState((s) => ({
+      ...s,
+      restoredProposals: snapshot.proposals,
+      reconcilableIntents: snapshot.intents,
+    }));
+  }
+  markProposalStaleMismatch(setId: string, mismatch: StaleBaseMismatchInfo): void {
+    if (this.disposed) return;
+    this.setState((s) => ({
+      ...s,
+      restoredProposals: s.restoredProposals.map((item) =>
+        item.setId === setId ? { ...item, state: "staleBaseMismatch", mismatch } : item,
+      ),
+    }));
+  }
+  removeRestoredProposal(setId: string): void {
+    if (this.disposed) return;
+    this.setState((s) => ({
+      ...s,
+      restoredProposals: s.restoredProposals.filter((item) => item.setId !== setId),
+    }));
+  }
+  removeReconcilableIntent(taskId: string, idempotencyKey: string): void {
+    if (this.disposed) return;
+    this.setState((s) => ({
+      ...s,
+      reconcilableIntents: s.reconcilableIntents.filter(
+        (item) => !(item.taskId === taskId && item.idempotencyKey === idempotencyKey),
+      ),
+    }));
+  }
   dispose(): void {
     this.disposed = true;
     this.queue = [];
@@ -679,6 +772,8 @@ export class AgentStore extends AtomicStore<AgentState> {
       plan: [],
       permissions: [],
       elicitations: [],
+      restoredProposals: [],
+      reconcilableIntents: [],
       terminalAuth: null,
       authChoice: null,
       error: "",

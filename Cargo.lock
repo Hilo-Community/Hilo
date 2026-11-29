@@ -3982,6 +3982,7 @@ dependencies = [
  "host-core",
  "path-util",
  "sandbox-runner",
+ "sandbox-windows",
  "serde",
  "serde_json",
  "tempfile",

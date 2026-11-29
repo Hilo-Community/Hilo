@@ -276,6 +276,19 @@ export const UI_STRINGS = {
     signInCopied: "Code copied",
     signInOpenAgain: "Open page again",
     signInOpen: "Open page",
+    dormantProposalTitle: "Restored proposal — dormant until verified",
+    dormantProposalNote:
+      "Recovered from a previous session. Re-verifies workspace trust and BLAKE3 hashes before Judge evaluation.",
+    verifyWithJudge: "Verify with Judge",
+    dismissProposal: "Dismiss",
+    staleBaseTitle: "Stale base mismatch — application blocked",
+    staleBaseNote:
+      "Current workspace content diverged from the proposal base BLAKE3 (or an unsaved buffer was lost).",
+    reconcileTitle: "Interrupted tool action — requires reconciliation",
+    reconcileNote:
+      "An external action was in flight when Hilo stopped. It is never retried automatically.",
+    reconcileCompleted: "Mark Completed",
+    reconcileAborted: "Abort & Release Budget",
   },
   settings: {
     openAgent: "Open",
