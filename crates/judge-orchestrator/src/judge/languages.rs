@@ -591,6 +591,17 @@ fn toolchain_share(program: &Path) -> Option<PathBuf> {
     if READABLE.iter().any(|root| program.starts_with(root)) {
         return None;
     }
+    // A program inside an app bundle (another Xcode, `Xcode_26.6.app`): the whole signed bundle,
+    // as the sandbox reads `Xcode.app`, because a driver such as `swiftc` loads more of it.
+    if let Some(contents) = program.ancestors().find(|dir| {
+        dir.file_name().is_some_and(|n| n == "Contents")
+            && dir
+                .parent()
+                .and_then(Path::extension)
+                .is_some_and(|ext| ext == "app")
+    }) {
+        return Some(contents.to_path_buf());
+    }
     let dir = program.parent()?;
     let share = match dir.parent() {
         Some(prefix) if dir.file_name().is_some_and(|n| n == "bin") => prefix,
@@ -681,6 +692,12 @@ mod tests {
         assert_eq!(
             toolchain_share(Path::new("/nix/store/abc-gcc/bin/g++")),
             Some(PathBuf::from("/nix/store/abc-gcc"))
+        );
+        assert_eq!(
+            toolchain_share(Path::new(
+                "/Applications/Xcode_26.6.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+            )),
+            Some(PathBuf::from("/Applications/Xcode_26.6.app/Contents"))
         );
         assert_eq!(
             toolchain_share(Path::new("/tools/g++")),
