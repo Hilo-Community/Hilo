@@ -257,14 +257,22 @@ fn lock_worktree_slot(data_dir: &Path, slot: &str) -> Result<std::fs::File, Stri
         .write(true)
         .open(directory.join(format!("{slot}.lock")))
         .map_err(|e| e.to_string())?;
-    fs2::FileExt::try_lock_exclusive(&file).map_err(|e| {
-        if e.kind() == fs2::lock_contended_error().kind() {
-            "An agent is already connected to this chat".into()
-        } else {
-            format!("Cannot lock the agent worktree: {e}")
+    // A process started elsewhere in the app holds a copy of every open file between its `fork`
+    // and its `exec`, and with it this lock: a lock just released can look taken for a moment.
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.kind() == fs2::lock_contended_error().kind() => {
+                if started.elapsed() >= SETTLE {
+                    return Err("An agent is already connected to this chat".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("Cannot lock the agent worktree: {e}")),
         }
-    })?;
-    Ok(file)
+    }
 }
 
 fn provision_at(
