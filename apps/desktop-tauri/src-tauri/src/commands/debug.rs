@@ -162,15 +162,8 @@ pub(crate) fn start_debugging(
         "The JavaScript debug adapter is not installed (run `pnpm fetch:js-debug`)".to_string()
     })?;
     let node = locate_node().ok_or_else(|| "Node.js was not found".to_string())?;
-    let session = DebugSession::launch(
-        &gate,
-        &node,
-        &server,
-        &launch,
-        breakpoints,
-        sink,
-    )
-    .map_err(|error| error.to_string())?;
+    let session = DebugSession::launch(&gate, &node, &server, &launch, breakpoints, sink)
+        .map_err(|error| error.to_string())?;
     *state
         .debug_session
         .lock()
@@ -354,10 +347,14 @@ mod tests {
         let none = ExceptionBreakpoints::default();
 
         // Untrusted: refused, nothing started. A path outside the workspace is refused too.
-        assert!(start_debugging(&state, &file("app.js"), &breakpoints, none, sink.clone()).is_err());
+        assert!(
+            start_debugging(&state, &file("app.js"), &breakpoints, none, sink.clone()).is_err()
+        );
         let gate = state.trust_gate.lock().unwrap().clone().unwrap();
         apply_trust_decision(&gate, true).unwrap();
-        assert!(start_debugging(&state, &file("../app.js"), &breakpoints, none, sink.clone()).is_err());
+        assert!(
+            start_debugging(&state, &file("../app.js"), &breakpoints, none, sink.clone()).is_err()
+        );
         assert_eq!(gate.spawned_process_count(), 0);
 
         start_debugging(&state, &file("app.js"), &breakpoints, none, sink).unwrap();

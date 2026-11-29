@@ -330,11 +330,7 @@ impl DebugSession {
         let launch_events = shared.events.clone();
         let launch_diagnostics = shared.diagnostics.clone();
         std::thread::spawn(move || {
-            let outcome = launch_connection.request(
-                "launch",
-                arguments,
-                ADAPTER_START_TIMEOUT,
-            );
+            let outcome = launch_connection.request("launch", arguments, ADAPTER_START_TIMEOUT);
             if let Err(error) = outcome {
                 let _ = launch_events.send(DebugEvent {
                     role: DebugSessionRole::Launcher,
@@ -405,7 +401,11 @@ impl DebugSession {
     pub fn stop(&self) {
         lock(&self.shared.active).take();
         let debuggees = std::mem::take(&mut *lock(&self.shared.debuggees));
-        for connection in debuggees.iter().rev().chain(std::iter::once(&self.launcher)) {
+        for connection in debuggees
+            .iter()
+            .rev()
+            .chain(std::iter::once(&self.launcher))
+        {
             let _ = connection.request(
                 "disconnect",
                 json!({"terminateDebuggee": true}),
