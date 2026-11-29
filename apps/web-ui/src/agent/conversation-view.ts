@@ -34,7 +34,7 @@ const THOUGHT_LINGER_MS = 1000;
 export class ConversationView {
   private readonly messages = new Map<
     string,
-    { article: HTMLElement; message: AgentState["messages"][number] }
+    { article: HTMLElement; message: AgentState["messages"][number]; streaming: boolean }
   >();
   private readonly tools = new Map<string, ToolCardView>();
   private readonly groups = new Map<string, WorkGroupView>();
@@ -84,7 +84,12 @@ export class ConversationView {
       ? (callback) => requestAnimationFrame(callback)
       : null,
     private readonly now: () => number = () => performance.now(),
+    private readonly onRevealFinished?: () => void,
   ) {}
+  get hasPendingReveal(): boolean {
+    return this.reveals.size > 0;
+  }
+
   /** Draws a message: a streaming answer that grew is typed out over the next frames. */
   private drawMessage(
     article: HTMLElement,
@@ -113,7 +118,7 @@ export class ConversationView {
       return;
     }
     this.reveals.delete(message.id);
-    renderChatMessage(article, message.role, message.text, message.html);
+    renderChatMessage(article, message.role, message.text, message.html, streaming);
   }
   private scheduleReveal(): void {
     if (this.revealing || this.disposed || !this.frame) return;
@@ -130,7 +135,8 @@ export class ConversationView {
         this.reveals.delete(id);
         continue;
       }
-      const { article, message } = entry;
+      const { article, message, streaming } = entry;
+      const previousShown = pace.shown;
       let shown = pace.step(now);
       // Never split a character that takes two UTF-16 units (an emoji, for one).
       const unit = message.text.charCodeAt(shown - 1);
@@ -138,13 +144,14 @@ export class ConversationView {
       pace.shown = shown;
       if (shown >= message.text.length) {
         this.reveals.delete(id);
-        renderChatMessage(article, message.role, message.text, message.html);
-      } else {
+        renderChatMessage(article, message.role, message.text, message.html, streaming);
+      } else if (shown !== previousShown) {
         const part = message.text.slice(0, shown);
-        renderChatMessage(article, message.role, part, cache.update(part));
+        renderChatMessage(article, message.role, part, cache.update(part), true);
       }
     }
-    if (this.reveals.size) this.scheduleReveal();
+    if (this.hasPendingReveal) this.scheduleReveal();
+    else this.onRevealFinished?.();
   }
   elements(
     doc: Document,
@@ -238,14 +245,16 @@ export class ConversationView {
         }
         const cached = this.messages.get(ref.id);
         const article = cached?.article ?? doc.createElement("article");
+        const streaming =
+          state.busy && index === entries.length - 1 && message.role === "assistant";
         if (
           cached?.message.role !== message.role ||
           cached.message.text !== message.text ||
           cached.message.html !== message.html ||
-          (!state.busy && this.reveals.has(ref.id))
+          cached.streaming !== streaming
         ) {
-          this.drawMessage(article, message, cached?.message, state.busy);
-          this.messages.set(ref.id, { article, message });
+          this.drawMessage(article, message, cached?.message, streaming);
+          this.messages.set(ref.id, { article, message, streaming });
         }
         // A short line right before some work ("Now the Tauri side:") reads as that step's heading.
         const next = entries[index + 1];

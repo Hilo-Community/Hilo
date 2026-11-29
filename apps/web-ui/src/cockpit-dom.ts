@@ -193,7 +193,6 @@ export class CockpitDomController {
         this.requestNativeAnalysis(path);
         void this.judge?.refreshStates();
       },
-      onReviewLeft: () => this.judge?.reviewLeft(),
       onUnsavedChange: () => this.reportUnsaved(),
       onTreeScroll: (scrollTopPx, viewportHeightPx) =>
         this.storeFileTreeScroll(scrollTopPx, viewportHeightPx),
@@ -324,9 +323,18 @@ export class CockpitDomController {
           host: options.judgeHost,
           editorView,
           banner: this.inspector.judgeBanner,
-          showReview: (element) => this.inspector.showReview(element),
+          showReview: (element, panel) => this.inspector.showReview(element, panel),
+          updateReviewTree: () => this.inspector.syncReviewFile(),
+          refreshReviewMarks: () => this.inspector.update(),
           closeReview: () => this.inspector.closeReview(),
+          dismissReview: () => this.inspector.dismissReview(),
+          revealFile: (path) => this.inspector.revealFile(path),
+          attachToActiveChat: (note) => this.chatGrid.attachToActiveAgent(note),
+          chatTitle: (chatId) =>
+            stores.zone3.getState().chats.find((chat) => chat.chatId === chatId)?.title,
           openFile: (path) => this.openWorkspaceFile(path),
+          activeFile: () => stores.zone4.getState().activeDocumentId,
+          workspaceRoot: () => stores.navigation.getState().projectPath,
         })
       : null;
     void this.workspaceTrust?.refresh();
@@ -366,7 +374,10 @@ export class CockpitDomController {
       ),
       stores.navigation.subscribeSelector(
         (state) => [state.projectPath, state.activeGroupId] as const,
-        ([projectPath, groupId]) => this.inspector.changeScope(projectPath, groupId),
+        ([projectPath, groupId], [previousProject]) => {
+          this.inspector.changeScope(projectPath, groupId);
+          if (projectPath !== previousProject) this.judge?.workspaceChanged();
+        },
         (a, b) => a[0] === b[0] && a[1] === b[1],
       ),
       // What Zone 3 shows: the active group's sessions and layout. The project matters too, since

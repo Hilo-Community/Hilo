@@ -405,3 +405,13 @@
     white-space: pre-wrap;
   }
 }
+
+.explorer-review-change {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--agent-done);
+}
+.explorer-review-change[data-change="removed"] {
+  background: var(--agent-failed);
+}

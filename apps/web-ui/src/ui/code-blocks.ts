@@ -19,6 +19,7 @@ const MAX_CACHE = 300;
 const HEX = /^#[0-9a-f]{3,8}$/i;
 
 const cache = new Map<string, string>();
+const pendingHighlights = new WeakMap<HTMLElement, string>();
 let highlighter: Promise<HighlighterCore> | undefined;
 const languages = new Map<string, Promise<boolean>>();
 
@@ -149,7 +150,7 @@ function copy(button: HTMLElement): void {
 }
 
 /** Colours the code blocks under `root` and wires their Copy buttons (once per root). */
-export function enhanceCodeBlocks(root: HTMLElement): void {
+export function enhanceCodeBlocks(root: HTMLElement, deferred?: readonly Node[]): void {
   if (root.dataset.hiloCode === undefined) {
     root.dataset.hiloCode = "";
     root.addEventListener("click", (event) => {
@@ -159,7 +160,8 @@ export function enhanceCodeBlocks(root: HTMLElement): void {
   }
   if (!enabled) return;
   for (const code of root.querySelectorAll<HTMLElement>(".hilo-code pre[data-lang] > code")) {
-    if (code.dataset.highlighted !== undefined) continue;
+    if (code.dataset.highlighted !== undefined || deferred?.some((node) => node.contains(code)))
+      continue;
     const lang = (code.parentElement?.dataset.lang ?? "").toLowerCase();
     const source = code.textContent ?? "";
     if (!lang || !source.trim() || source.length > MAX_CODE_CHARS) continue;
@@ -169,6 +171,8 @@ export function enhanceCodeBlocks(root: HTMLElement): void {
       code.dataset.highlighted = "";
       continue;
     }
+    if (pendingHighlights.get(code) === source) continue;
+    pendingHighlights.set(code, source);
     void highlightCode(lang, source)
       .then((html) => {
         // Streaming may have replaced or grown the block since: only the same text is coloured.
@@ -177,6 +181,9 @@ export function enhanceCodeBlocks(root: HTMLElement): void {
           code.dataset.highlighted = "";
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingHighlights.get(code) === source) pendingHighlights.delete(code);
+      });
   }
 }

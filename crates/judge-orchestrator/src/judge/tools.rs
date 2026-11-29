@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use host_core::{GatedCapability, WorkspaceTrustGate};
 use sandbox_runner::ResourceLimits;
 
+use super::languages::language_plan;
 use super::pipeline::{ToolCommand, VerificationPlan};
 
 /// Workspace-relative entry points, resolved by Node.js from the worktree it runs in.
@@ -71,6 +72,7 @@ pub fn node_verification_plan(
         root.join(entry).is_file().then(|| ToolCommand {
             program: toolchain.node.clone(),
             leading_args: vec![OsString::from(entry)],
+            env: Vec::new(),
         })
     };
     Some(VerificationPlan {
@@ -78,6 +80,7 @@ pub fn node_verification_plan(
         biome: tool(BIOME),
         typescript: tool(TSC),
         full_suite: true,
+        languages: language_plan(gate),
         read_only_paths: toolchain.read_only_paths.clone(),
         limits,
     })

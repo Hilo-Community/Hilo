@@ -21,7 +21,7 @@
 .hilo-judge-review button {
   color: inherit;
   background: transparent;
-  border: 1px solid var(--color-border, #555);
+  border: 1px solid var(--color-button-border);
   border-radius: 6px;
   padding: 3px 9px;
   font-size: 12px;
@@ -49,8 +49,7 @@
 .hilo-judge-review {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  box-sizing: border-box;
   min-height: 100%;
   font-size: 12px;
   color: var(--color-text-primary);
@@ -58,6 +57,12 @@
   overflow-wrap: anywhere;
 }
 .hilo-judge-review-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 12px;
+  background: var(--color-main);
+  border-bottom: 1px solid var(--color-divider);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -92,23 +97,6 @@
   font-family: var(--font-mono, ui-monospace, monospace);
   white-space: pre-wrap;
 }
-.hilo-judge-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: space-between;
-}
-.hilo-judge-files,
-.hilo-judge-layouts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.hilo-judge-review .hilo-judge-file[aria-selected="true"],
-.hilo-judge-review .hilo-judge-layout[aria-pressed="true"] {
-  background: var(--color-button);
-  border-color: var(--color-text-secondary, #888);
-}
 .hilo-judge-conflict {
   margin: 0;
   padding: 8px;
@@ -118,39 +106,196 @@
 .hilo-judge-conflict[hidden] {
   display: none;
 }
-.hilo-merge-review {
-  flex: 1;
-  min-height: 160px;
-  border: 1px solid var(--color-border, #333);
-  border-radius: 6px;
-  overflow: auto;
-}
-.hilo-merge-review .cm-mergeView,
-.hilo-merge-review .cm-editor {
-  height: 100%;
-}
-.hilo-judge-actions {
-  display: flex;
-  gap: 8px;
-}
-.hilo-judge-review .hilo-judge-accept:not(:disabled) {
-  border-color: var(--judge-accept-border);
-}
-.hilo-judge-adjust-form {
+.hilo-judge-evidence:not(:empty) {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-divider);
 }
-.hilo-judge-adjust-form[hidden] {
+.hilo-judge-evidence:empty {
   display: none;
 }
-.hilo-judge-adjust-input {
-  min-height: 64px;
-  padding: 8px;
-  color: inherit;
-  background: var(--color-topbar, #252526);
-  border: 1px solid var(--color-border, #555);
-  border-radius: 6px;
+.hilo-judge-review > .hilo-judge-conflict {
+  margin: 8px 12px 0;
+}
+/* The files of the change, stacked: one collapsible unified diff each, outside the editor. */
+.hilo-judge-files {
+  display: flex;
+  flex-direction: column;
+}
+
+.hilo-judge-file-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 8px 0 4px;
+  background: var(--color-card, #1e1e1e);
+}
+.hilo-judge-review .hilo-judge-file-header button {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  padding: 4px;
+  color: var(--color-text-secondary);
+}
+.hilo-judge-review .hilo-judge-file-header .hilo-judge-file-toggle {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--color-text-primary);
+  text-align: start;
+  overflow-wrap: normal;
+}
+.hilo-judge-review .hilo-judge-file-header button:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}
+.hilo-judge-file-chevron {
+  display: inline-flex;
+  color: var(--color-text-secondary);
+  transition: transform 120ms ease;
+}
+.hilo-judge-file-toggle[aria-expanded="false"] .hilo-judge-file-chevron {
+  transform: rotate(-90deg);
+}
+.hilo-judge-file-icon {
+  display: inline-flex;
+  color: var(--color-text-secondary);
+}
+.hilo-judge-file-name {
+  flex: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.hilo-judge-file-dir {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hilo-judge-file-stats {
+  display: inline-flex;
+  gap: 6px;
+  margin-inline: 4px 6px;
+  font: 12px var(--font-terminal);
+}
+.hilo-judge-added {
+  color: var(--agent-done);
+}
+.hilo-judge-removed {
+  color: var(--agent-failed);
+}
+.hilo-judge-file[data-state="accepted"] .hilo-judge-file-accept {
+  color: var(--agent-done);
+  opacity: 1;
+}
+.hilo-judge-file[data-state="accepted"] .hilo-judge-file-name {
+  color: var(--color-text-secondary);
+}
+.hilo-judge-file[data-state="conflict"] .hilo-judge-file-header {
+  box-shadow: inset 3px 0 var(--agent-failed);
+}
+
+/* One shared column as wide as the longest line: every row's wash spans the whole scroll width. */
+.hilo-judge-diff-body {
+  --diff-num-width: calc(var(--diff-digits, 2) * 1ch + 16px);
+  display: grid;
+  grid-template-columns: auto;
+  container-type: inline-size;
+  font: 12px / 20px var(--font-terminal);
+  overflow-x: auto;
+}
+.hilo-judge-diff-body[hidden] {
+  display: none;
+}
+.hilo-judge-diff-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--diff-num-width) var(--diff-num-width) 1fr;
+  --diff-row-fill: var(--color-main);
+  --diff-row-mark: transparent;
+}
+.hilo-judge-diff-row[data-kind="+"] {
+  --diff-row-fill: var(--agent-diff-add-fill);
+  --diff-row-mark: var(--agent-done);
+  background: var(--diff-row-fill);
+}
+.hilo-judge-diff-row[data-kind="-"] {
+  --diff-row-fill: var(--agent-diff-remove-fill);
+  --diff-row-mark: var(--agent-failed);
+  background: var(--diff-row-fill);
+}
+/* Line numbers stay pinned on the left while the code scrolls under them. */
+.hilo-judge-diff-num {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  padding-inline: 8px;
+  color: var(--color-text-muted);
+  background: var(--diff-row-fill);
+  text-align: end;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.hilo-judge-diff-num:first-child {
+  box-shadow: inset 3px 0 var(--diff-row-mark);
+}
+.hilo-judge-diff-num + .hilo-judge-diff-num {
+  left: var(--diff-num-width);
+}
+.hilo-judge-diff-code {
+  padding-inline: 12px 16px;
+  white-space: pre;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.hilo-judge-review button.hilo-judge-diff-gap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+  padding: 0 12px;
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  color: var(--color-text-secondary);
+  font: 12px / 1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  text-align: start;
+}
+.hilo-judge-review button.hilo-judge-diff-gap[data-position="middle"] {
+  border-block: 1px solid var(--color-divider);
+}
+.hilo-judge-diff-empty {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--color-text-secondary);
+}
+.hilo-judge-diff-body .tok-comment {
+  color: var(--agent-code-comment);
+  font-style: italic;
+}
+.hilo-judge-diff-body :is(.tok-keyword, .tok-typeName, .tok-bool, .tok-operator) {
+  color: var(--agent-code-keyword);
+}
+.hilo-judge-diff-body :is(.tok-string, .tok-string2) {
+  color: var(--agent-code-string);
+}
+.hilo-judge-diff-body :is(.tok-number, .tok-atom) {
+  color: var(--agent-code-number);
+}
+.hilo-judge-diff-body .tok-function {
+  color: var(--agent-code-function);
+}
+.hilo-judge-diff-body .tok-meta {
+  color: var(--agent-code-meta);
 }
 .hilo-judge-preview {
   display: flex;
@@ -173,4 +318,203 @@
   margin: 4px 0 0;
   font-family: var(--font-mono, ui-monospace, monospace);
   white-space: pre-wrap;
+}
+
+/* Errors and "Applying…": a line at the top, only while there is something to say. */
+.hilo-judge-review > .hilo-judge-status {
+  padding: 6px 12px;
+}
+.hilo-judge-review > .hilo-judge-status:empty {
+  display: none;
+}
+
+/* The "+" of a line (shown on hover): a note to the agent about that line. */
+.hilo-judge-review button.hilo-judge-diff-add {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-start: 2px;
+  z-index: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: #fff;
+  background: #2f7cf6;
+  line-height: 0;
+}
+.hilo-judge-diff-add svg {
+  display: block;
+}
+.hilo-judge-diff-row:hover .hilo-judge-diff-add,
+.hilo-judge-review button.hilo-judge-diff-add:focus-visible {
+  display: inline-flex;
+}
+.hilo-judge-review button.hilo-judge-diff-add:hover {
+  background: #1f6be0;
+}
+/* Why a file could not be verified: no checker for its language, a missing tool, syntax only. */
+.hilo-judge-file-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 6px 12px 6px 34px;
+  border-bottom: 1px solid var(--color-divider);
+  background: color-mix(in srgb, #eab308 10%, transparent);
+  font: 12px / 18px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+.hilo-judge-file-note {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+.hilo-judge-file-note-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 999px;
+  color: #422006;
+  background: #eab308;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+.hilo-judge-file-note-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.hilo-judge-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: sticky;
+  left: calc(var(--diff-num-width) + 4px);
+  box-sizing: border-box;
+  width: calc(100cqi - var(--diff-num-width) - 16px);
+  margin: 6px 12px 8px calc(var(--diff-num-width) + 4px);
+  padding: 8px 10px 8px 12px;
+  border: 1px solid #2f7cf6;
+  border-radius: 8px;
+  background: var(--color-main);
+  font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+.hilo-judge-comment-label {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.hilo-judge-comment-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.hilo-judge-comment-input {
+  flex: 1;
+  min-width: 0;
+  max-height: 160px;
+  padding: 2px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  color: var(--color-text-primary);
+  background: transparent;
+  font: inherit;
+  line-height: 20px;
+}
+.hilo-judge-review button.hilo-judge-comment-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  color: #fff;
+  background: #2f7cf6;
+}
+.hilo-judge-review button.hilo-judge-comment-send:disabled {
+  color: var(--color-text-muted);
+  background: var(--color-button);
+  opacity: 1;
+}
+.hilo-judge-file[data-state="accepted"] .hilo-judge-file-reject {
+  visibility: hidden;
+}
+/* A note added to the next chat message, kept under its line until it goes out. */
+.hilo-judge-comment[data-state="added"] {
+  gap: 6px;
+  border-color: var(--color-divider);
+}
+.hilo-judge-comment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hilo-judge-comment-head .hilo-judge-comment-label {
+  flex: 1;
+}
+.hilo-judge-review button.hilo-judge-comment-remove {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  color: var(--color-text-secondary);
+}
+.hilo-judge-comment-text {
+  margin: 0;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Reached from its card in the chat: a short highlight so the eye lands on it. */
+.hilo-judge-comment.is-revealed {
+  animation: hilo-judge-note-reveal 1.2s ease-out;
+}
+@keyframes hilo-judge-note-reveal {
+  0%,
+  35% {
+    border-color: #2f7cf6;
+    box-shadow: 0 0 0 3px rgba(47, 124, 246, 0.25);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hilo-judge-comment.is-revealed {
+    animation: none;
+  }
+}
+/* When several chats have changes: each chat's files under its name. */
+.hilo-judge-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px 6px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.hilo-judge-group-heading[hidden] {
+  display: none;
+}
+.hilo-judge-group-icon {
+  display: inline-flex;
+}
+.hilo-judge-group-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hilo-judge-group + .hilo-judge-group {
+  margin-top: 6px;
 }

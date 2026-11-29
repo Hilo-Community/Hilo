@@ -24,6 +24,7 @@ describe("Tauri Judge host (LOT-015)", () => {
 
     await host.accept("r1", "src/a.ts", "src/a.ts", 3);
     await host.reject("r1");
+    await host.rejectFile("r1", "src/a.ts");
     await host.adjust("r1", "keep the name");
     await host.documentStates("src/a.ts", 3);
     expect(calls).toEqual([
@@ -32,6 +33,7 @@ describe("Tauri Judge host (LOT-015)", () => {
         { reviewId: "r1", path: "src/a.ts", documentId: "src/a.ts", sessionGeneration: 3 },
       ],
       ["judge_reject_command", { reviewId: "r1" }],
+      ["judge_reject_file_command", { reviewId: "r1", path: "src/a.ts" }],
       ["judge_adjust_command", { reviewId: "r1", note: "keep the name" }],
       ["judge_document_states_command", { documentId: "src/a.ts", sessionGeneration: 3 }],
     ]);

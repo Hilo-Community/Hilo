@@ -85,6 +85,7 @@ pub fn run() {
             commands::judge::judge_review_command,
             commands::judge::judge_accept_command,
             commands::judge::judge_reject_command,
+            commands::judge::judge_reject_file_command,
             commands::judge::judge_adjust_command,
             commands::judge::judge_document_states_command,
             commands::agent::agent_start_command,

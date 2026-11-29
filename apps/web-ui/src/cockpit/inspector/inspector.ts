@@ -1,4 +1,5 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
+import type { JudgeReviewPanel } from "../../judge/review-panel.js";
 import { UiPreferences, browserStorage } from "../../state/ui-preferences.js";
 import type { CockpitFileTreeNode, CockpitStoreBundle } from "../../stores/index.js";
 import { fileTreeIconColor, fileTreeIconSvg } from "../../theme/file-tree-icons.js";
@@ -8,6 +9,11 @@ import { askUnsavedChoice } from "../dialogs/unsaved-dialog.js";
 import { type HeaderTabSpec, HeaderTabs } from "../panels/header-tabs.js";
 import { TREE_SHOW_ICON } from "../panels/panel-icons.js";
 import { FileTreePanel } from "./file-tree-panel.js";
+
+/** The key of the Changes tab: never a file path (paths cannot hold a NUL). */
+export const REVIEW_TAB_KEY = "\u0000hilo-review";
+const REVIEW_TAB_ICON =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M8 5v4M6 7h4M6 11h4"/></svg>';
 
 export interface InspectorOptions {
   readonly stores: CockpitStoreBundle;
@@ -24,8 +30,6 @@ export interface InspectorOptions {
   readonly onTreeScroll: (scrollTopPx: number, viewportHeightPx: number) => void;
   /** Called when files stop or start having unsaved changes without an edit (discard, project switch). */
   readonly onUnsavedChange?: () => void;
-  /** The user went to a file while a Judge review was shown: the review is put away. */
-  readonly onReviewLeft?: () => void;
 }
 
 /**
@@ -43,7 +47,11 @@ export class Inspector {
   private readonly reviewHost: HTMLElement;
   /** Judge progress and "ready for review" notices, above the editor. */
   readonly judgeBanner: HTMLElement;
-  private reviewShown = false;
+  private review: JudgeReviewPanel | null = null;
+  /** The Changes tab is in the strip (closing it puts the review away until it is asked for). */
+  private reviewTabOpen = false;
+  /** The Changes tab is the selected one: the review is shown and the editor hidden. */
+  private reviewActive = false;
   private readonly empty: HTMLElement;
   private readonly tabs: HeaderTabs;
   private editorScrollbar: ThinScrollbar | null = null;
@@ -136,6 +144,7 @@ export class Inspector {
           }
         : {}),
       onOpenFile: (node) => {
+        if (this.review?.selectFile(node.path)) return;
         this.leaveReview();
         void this.openFile(node.path, (message) => this.tree.reportError(message));
       },
@@ -171,10 +180,17 @@ export class Inspector {
       closeLabel: uiText.closeTab,
       unsavedLabel: UI_STRINGS.editor.unsaved,
       onSelect: (path) => {
+        if (path === REVIEW_TAB_KEY) {
+          this.syncReviewFile();
+          return;
+        }
         this.leaveReview();
         void this.openFile(path);
       },
-      onClose: (path) => this.requestCloseTab(path),
+      onClose: (path) => {
+        if (path === REVIEW_TAB_KEY) this.dismissReview();
+        else this.requestCloseTab(path);
+      },
     });
   }
 
@@ -191,10 +207,11 @@ export class Inspector {
   }
 
   private applyTreeHidden(): void {
-    const treeHidden = this.isTreeHidden();
+    const treeHidden = !this.isShowingReview() && this.isTreeHidden();
     this.body.dataset.treeHidden = String(treeHidden);
     const action = this.tree.actionButton;
     if (action) {
+      action.hidden = this.isShowingReview();
       const label = treeHidden ? UI_STRINGS.files.pinTree : UI_STRINGS.files.hideTree;
       action.setAttribute("aria-label", label);
       action.title = label;
@@ -236,46 +253,81 @@ export class Inspector {
     this.element.dataset.unsavedChanges = String(!noFile && z4.hasUnsavedChanges);
     this.element.dataset.recoveredFromWal = String(z4.recoveredFromWal);
     this.renderTabs(noFile ? null : z4.activeDocumentId);
+    this.applyTreeHidden();
 
     const wasHidden = this.editorHost.style.display === "none";
     this.previewHost.style.display = "none";
-    this.editorHost.style.display = noFile || this.reviewShown ? "none" : "block";
-    this.reviewHost.hidden = !this.reviewShown;
-    this.empty.hidden = !noFile || this.reviewShown;
+    // The review is its own view: the editor is hidden (never unmounted) while it is shown.
+    const reviewing = this.isShowingReview();
+    this.editorHost.style.display = noFile || reviewing ? "none" : "block";
+    this.reviewHost.hidden = !reviewing;
+    this.empty.hidden = !noFile || reviewing;
     if (!noFile && wasHidden) this.options.editorView.getEditorView().requestMeasure();
     this.updateTree();
   }
 
-  /** Shows a Judge review in place of the editor, which stays mounted (hidden). */
-  showReview(content: HTMLElement): void {
+  /**
+   * Opens a Judge review in its own Changes tab and selects it. The editor stays mounted (hidden)
+   * and the file tabs keep showing the editor.
+   */
+  showReview(content: HTMLElement, panel: JudgeReviewPanel): void {
     this.reviewHost.replaceChildren(content);
-    this.reviewShown = true;
+    this.review = panel;
     this.options.stores.toggleInspector(true);
+    this.syncReviewFile();
+  }
+
+  /** Selects the Changes tab (reopening it): a file of the review was picked, or Accept ran. */
+  syncReviewFile(): void {
+    if (!this.review) return;
+    this.reviewTabOpen = true;
+    this.reviewActive = true;
     this.update();
   }
 
-  /** Back to the editor. */
+  /** Leaves the review for the editor, showing `path` there; a marked file brings it back. */
+  revealFile(path: string): void {
+    this.leaveReview();
+    void this.openFile(path);
+  }
+
+  /** Another tab was selected: the Changes tab stays in the strip. */
+  private leaveReview(): void {
+    if (!this.reviewActive) return;
+    this.reviewActive = false;
+    this.update();
+  }
+
+  /** Closes the Changes tab; a marked file in the tree or "Open review" brings it back. */
+  dismissReview(): void {
+    this.reviewTabOpen = false;
+    this.reviewActive = false;
+    this.update();
+  }
+
+  /** Clears a review that is finished or belongs to the previous project. */
   closeReview(): void {
+    if (!this.review) return;
     this.reviewHost.replaceChildren();
-    this.reviewShown = false;
+    this.review = null;
+    this.reviewTabOpen = false;
+    this.reviewActive = false;
     this.update();
   }
 
   isShowingReview(): boolean {
-    return this.reviewShown;
-  }
-
-  private leaveReview(): void {
-    if (!this.reviewShown) return;
-    this.closeReview();
-    this.options.onReviewLeft?.();
+    return this.review !== null && this.reviewTabOpen && this.reviewActive;
   }
 
   updateTree(): void {
     const { stores } = this.options;
     // No selected row while no file is shown.
-    const active = this.closedDocId === null ? stores.zone4.getState().activeDocumentId : "";
-    this.tree.update(stores.zone2.getState().fileTree, active);
+    const active = this.isShowingReview()
+      ? (this.review?.selectedPath ?? "")
+      : this.closedDocId === null
+        ? stores.zone4.getState().activeDocumentId
+        : "";
+    this.tree.update(stores.zone2.getState().fileTree, active, this.review?.fileChanges);
   }
 
   /** Called after every edit/save: refreshes the unsaved dot of the tabs. */
@@ -332,6 +384,11 @@ export class Inspector {
     const saved = this.tabsByScope.get(this.scopeKey());
     this.openTabs = saved?.tabs ?? [];
     if (projectChanged) {
+      if (this.review) {
+        this.reviewHost.replaceChildren();
+        this.review = null;
+        this.applyTreeHidden();
+      }
       this.loadedPaths = new Set();
       // Put back the edits this project had when it was left, so returning never reloads from disk.
       for (const [path, content] of this.unsavedByProject.get(projectPath) ?? []) {
@@ -423,19 +480,33 @@ export class Inspector {
 
   private renderTabs(activePath: string | null): void {
     const { stores } = this.options;
-    this.tabs.update(
-      this.openTabs.map((path): HeaderTabSpec => {
-        const name = path.split("/").pop() || path;
-        return {
-          key: path,
-          label: name,
-          title: path,
-          icon: { svg: fileTreeIconSvg(name), className: fileTreeIconColor(name) },
-          selected: path === activePath,
-          unsaved: stores.isDocumentUnsaved(path),
-        };
-      }),
-    );
+    const reviewing = this.isShowingReview();
+    const files = this.openTabs.map((path): HeaderTabSpec => {
+      const name = path.split("/").pop() || path;
+      return {
+        key: path,
+        label: name,
+        title: path,
+        icon: { svg: fileTreeIconSvg(name), className: fileTreeIconColor(name) },
+        selected: !reviewing && path === activePath,
+        unsaved: stores.isDocumentUnsaved(path),
+      };
+    });
+    const review = this.review;
+    const changes: HeaderTabSpec[] =
+      review && this.reviewTabOpen
+        ? [
+            {
+              key: REVIEW_TAB_KEY,
+              label: UI_STRINGS.editor.changesTab,
+              title: uiText.changesTabTitle(review.fileChanges.size),
+              icon: { svg: REVIEW_TAB_ICON, className: "hilo-review-tab-icon" },
+              selected: reviewing,
+              data: { reviewTab: "true", validationState: review.review.verdict },
+            },
+          ]
+        : [];
+    this.tabs.update([...changes, ...files]);
   }
 
   /** Closes a tab; one with unsaved changes first asks whether to save, discard or keep it. */

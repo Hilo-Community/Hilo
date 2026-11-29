@@ -92,6 +92,7 @@ export const UI_STRINGS = {
   },
   editor: {
     noFile: "No file open",
+    changesTab: "Changes",
     unsaved: "Unsaved changes",
     saveFailed: "Save failed",
     unsavedTitle: "Unsaved changes",
@@ -205,6 +206,8 @@ export const UI_STRINGS = {
     plain: "text",
   },
   agent: {
+    removeAttachment: (label: string) => `Remove ${label} from the message`,
+    openAttachment: (label: string) => `Show the note on ${label}`,
     connect: "Connect",
     retry: "Retry",
     prompt: "Agent prompt",
@@ -339,6 +342,8 @@ export const UI_STRINGS = {
 } as const;
 
 export const uiText = {
+  changesTabTitle: (files: number) =>
+    files === 1 ? "Changes to review: 1 file" : `Changes to review: ${files} files`,
   activityButton: (label: string, shortcut: string) => `${label} (${shortcut})`,
   chatCell: (title: string, state: string) => `${title} (${state})`,
   chatCellHeader: (icon: string, title: string, model: string, state: string) =>

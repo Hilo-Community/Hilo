@@ -1,9 +1,16 @@
 import type { DiagnosticSource, HiloValidationState } from "@hilo/protocol-types";
 
 /** The Judge's verification steps, in the order they run (`LOT-015`). */
-export type JudgeStepKind = "ImpactedTests" | "Lint" | "TypeCheck" | "Preview" | "FullSuite";
+export type JudgeStepKind =
+  | "ImpactedTests"
+  | "Lint"
+  | "TypeCheck"
+  | "Preview"
+  | "FullSuite"
+  | "Compile"
+  | "Syntax";
 
-export type ReviewStatus = "Pending" | "Accepted" | "Rejected" | "Adjusting";
+export type ReviewStatus = "Pending" | "Accepted" | "Rejected" | "Adjusting" | "Superseded";
 
 export interface ReviewFile {
   readonly path: string;
@@ -32,6 +39,9 @@ export interface ReviewDiagnostic {
 /** A judged change waiting for the user (the Host's `ReviewSummary`). */
 export interface JudgeReview {
   readonly reviewId: string;
+  readonly workspaceRoot?: string;
+  /** The chat whose agent proposed the change (one pending change per file and chat). */
+  readonly chatId?: string | null;
   readonly agentId: number;
   readonly verdict: HiloValidationState;
   readonly attempts: number;
@@ -114,6 +124,8 @@ export interface JudgeHost {
     sessionGeneration: number,
   ): Promise<AcceptResponse>;
   reject(reviewId: string): Promise<void>;
+  /** Drops one file from a change; the Host closes a change left with nothing to decide. */
+  rejectFile(reviewId: string, path: string): Promise<void>;
   adjust(reviewId: string, note: string): Promise<void>;
   documentStates(
     documentId: string,

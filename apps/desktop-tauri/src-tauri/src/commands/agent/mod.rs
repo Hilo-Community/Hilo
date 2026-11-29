@@ -404,6 +404,7 @@ mod tests {
             root: root.canonicalize().unwrap(),
             bridge: Arc::new(Mutex::new(bridge)),
             mcp: Mutex::new(None),
+            pending: None,
             _task: None,
         }
     }

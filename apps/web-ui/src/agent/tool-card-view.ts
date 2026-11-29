@@ -390,6 +390,7 @@ export function diffView(
   lines: DiffLine[],
   path: string,
   source?: Pick<FileDiff, "oldText" | "newText">,
+  showBothNumbers = false,
 ): HTMLElement {
   const pre = el(doc, "pre", "hilo-agent-diff");
   pre.tabIndex = 0;
@@ -400,33 +401,80 @@ export function diffView(
   const before = source ? highlightedDiffSource(source.oldText, path) : [];
   const after = source ? highlightedDiffSource(source.newText, path) : [];
   if (!lines.length) pre.textContent = UI_STRINGS.agent.noChange;
+  const appendLine = (
+    row: HTMLElement,
+    kind: " " | "+" | "-",
+    text: string,
+    old: number,
+    next: number,
+  ) => {
+    const number = (value: string) => {
+      const node = el(doc, "span", "hilo-agent-line-number", value);
+      node.setAttribute("aria-hidden", "true");
+      return node;
+    };
+    if (showBothNumbers) {
+      row.append(number(kind === "+" ? "" : String(old)), number(kind === "-" ? "" : String(next)));
+    } else {
+      row.append(
+        number(String(kind === "-" ? old : next)),
+        el(doc, "span", "hilo-agent-diff-prefix", kind),
+      );
+    }
+    const code = el(doc, "span", "hilo-agent-diff-text");
+    const parts = kind === "-" ? before[old - 1] : after[next - 1];
+    if (parts?.length) {
+      for (const part of parts) code.append(el(doc, "span", part.classes, part.text));
+    } else code.textContent = text;
+    row.append(code, doc.createTextNode("\n"));
+  };
+  const context = showBothNumbers ? source?.newText.split("\n") : undefined;
   for (const line of lines) {
     const row = el(doc, "span", "hilo-agent-diff-line");
     row.dataset.kind = line.kind;
     if (line.kind === "…") {
+      const label = uiText.unchangedLines(line.skipped);
+      if (context) {
+        const firstOld = oldLine;
+        const firstNew = newLine;
+        const toggle = el(doc, "button", "hilo-agent-diff-gap", label);
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", "false");
+        const expanded: HTMLElement[] = [];
+        toggle.addEventListener("click", () => {
+          if (expanded.length === line.skipped) {
+            for (const item of expanded.splice(0)) item.remove();
+            toggle.setAttribute("aria-expanded", "false");
+            toggle.textContent = label;
+            return;
+          }
+          const start = expanded.length;
+          const insertAfter = expanded.at(-1) ?? row;
+          const fragment = doc.createDocumentFragment();
+          for (let i = start; i < Math.min(start + 100, line.skipped); i += 1) {
+            const item = el(doc, "span", "hilo-agent-diff-line");
+            item.dataset.kind = " ";
+            appendLine(item, " ", context[firstNew + i - 1] ?? "", firstOld + i, firstNew + i);
+            expanded.push(item);
+            fragment.append(item);
+          }
+          insertAfter.after(fragment);
+          const remaining = line.skipped - expanded.length;
+          toggle.textContent = remaining
+            ? uiText.unchangedLines(remaining)
+            : UI_STRINGS.agent.showLess;
+          toggle.setAttribute("aria-expanded", "true");
+        });
+        row.append(toggle);
+      } else row.append(el(doc, "span", "hilo-agent-diff-gap", label));
       oldLine += line.skipped;
       newLine += line.skipped;
-      row.append(el(doc, "span", "hilo-agent-diff-gap", uiText.unchangedLines(line.skipped)));
+      row.append(doc.createTextNode("\n"));
     } else {
-      // One number per row: a removed line has its old number, any other its new one.
-      const number = el(
-        doc,
-        "span",
-        "hilo-agent-line-number",
-        String(line.kind === "-" ? oldLine : newLine),
-      );
-      number.setAttribute("aria-hidden", "true");
-      const prefix = el(doc, "span", "hilo-agent-diff-prefix", line.kind);
-      const code = el(doc, "span", "hilo-agent-diff-text");
-      const parts = line.kind === "-" ? before[oldLine - 1] : after[newLine - 1];
-      if (parts?.length) {
-        for (const part of parts) code.append(el(doc, "span", part.classes, part.text));
-      } else code.textContent = line.text;
+      appendLine(row, line.kind, line.text, oldLine, newLine);
       if (line.kind !== "+") oldLine++;
       if (line.kind !== "-") newLine++;
-      row.append(number, prefix, code);
     }
-    row.append(doc.createTextNode("\n"));
     pre.append(row);
   }
   return pre;

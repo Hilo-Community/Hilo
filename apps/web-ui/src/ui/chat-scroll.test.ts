@@ -44,11 +44,13 @@ function conversation(frames: (() => void)[] | null = null) {
   };
   return {
     scroll,
+    scroller,
     room,
     top: () => top,
     /** The content is now `to` px high (an answer growing, or something folding). */
-    grow(to: number) {
+    grow(to: number, clampBeforeUpdate = false) {
       content = to;
+      if (clampBeforeUpdate) scroller.scrollTop = top;
       scroll.update();
     },
     send(at: number) {
@@ -86,6 +88,45 @@ function conversation(frames: (() => void)[] | null = null) {
 }
 
 describe("a conversation while an answer is written", () => {
+  it.each(["button", "summary"] as const)(
+    "keeps the scroll position when a %s expands and folds",
+    (tag) => {
+      const chat = conversation();
+      chat.grow(1300);
+      const header = document.createElement(tag);
+      const icon = document.createElement("span");
+      header.append(icon);
+      if (tag === "button") {
+        header.setAttribute("aria-expanded", "false");
+        chat.scroller.append(header);
+      } else {
+        const details = document.createElement("details");
+        details.append(header);
+        chat.scroller.append(details);
+      }
+
+      header.addEventListener("click", () => chat.grow(1600), { once: true });
+      icon.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      chat.grow(1750);
+      chat.settle();
+      expect(chat.top()).toBe(800);
+
+      header.addEventListener("click", () => chat.grow(1450), { once: true });
+      header.click();
+      chat.grow(1300);
+      chat.settle();
+      expect(chat.top()).toBe(800);
+
+      chat.wheel(650);
+      chat.wheel(800);
+      chat.settle();
+      chat.grow(1500);
+      expect(chat.top()).toBe(1000);
+      chat.scroll.destroy();
+      chat.scroller.parentElement?.remove();
+    },
+  );
+
   it("holds a sent message at the top with just enough room, then follows the end without a jump", () => {
     const chat = conversation();
     chat.send(300);
@@ -106,6 +147,51 @@ describe("a conversation while an answer is written", () => {
     // From there the view follows the end: T = E = H − V.
     chat.grow(1000);
     expect(chat.top()).toBe(500);
+  });
+
+  it("follows a stream down without reversing when rendered content reflows", () => {
+    const frames: (() => void)[] = [];
+    const chat = conversation(frames);
+    const advanceFrames = () => {
+      for (let i = 0; i < 40 && frames.length; i += 1) {
+        for (const run of frames.splice(0)) run();
+      }
+    };
+    chat.grow(1500);
+    chat.scroll.setStreaming(true);
+    chat.grow(1524, true);
+    for (const run of frames.splice(0)) run();
+    const beforeShrink = chat.top();
+    expect(beforeShrink).toBeGreaterThan(1000);
+
+    chat.grow(1390, true);
+    advanceFrames();
+    expect(chat.top()).toBe(beforeShrink);
+    chat.grow(1570, true);
+    advanceFrames();
+    expect(chat.top()).toBe(1070);
+
+    chat.grow(1490, true);
+    advanceFrames();
+    expect(chat.top()).toBe(1070);
+    chat.scroll.setStreaming(false);
+    advanceFrames();
+    expect(chat.top()).toBe(990);
+    expect(chat.room()).toBe(0);
+    chat.scroll.destroy();
+    chat.scroller.parentElement?.remove();
+  });
+
+  it("keeps the sent message pinned through a streaming shrink before the answer fills the view", () => {
+    const chat = conversation();
+    chat.send(300);
+    chat.scroll.setStreaming(true);
+    chat.grow(350, true);
+    expect(chat.top()).toBe(288);
+    chat.grow(650, true);
+    expect(chat.top()).toBe(288);
+    chat.scroll.destroy();
+    chat.scroller.parentElement?.remove();
   });
 
   it("never fights the reader's scrolling while the answer grows", () => {

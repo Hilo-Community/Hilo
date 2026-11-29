@@ -89,6 +89,8 @@ pub fn agent_feedback(outcome: &JudgeOutcome, attempt: u32, retries_left: u32) -
             StepKind::TypeCheck => "TypeScript",
             StepKind::Preview => "Component preview (runtime)",
             StepKind::FullSuite => "Full test suite",
+            StepKind::Compile => "Compiler",
+            StepKind::Syntax => "Syntax check",
         };
         if step.passed {
             text.push_str(&format!("- {name}: passed\n"));

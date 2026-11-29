@@ -61,6 +61,7 @@ export class FileTreePanel {
   private collapsed = new Set<string>();
   private directories = new Set<string>();
   private filter = "";
+  private reviewChanges: ExplorerTreeOptions["reviewChanges"];
   private nodes: readonly CockpitFileTreeNode[] = [];
   private activePath = "";
   private scrollTopPx = 0;
@@ -155,7 +156,11 @@ export class FileTreePanel {
     this.render();
   }
 
-  update(nodes: readonly CockpitFileTreeNode[], activePath: string): void {
+  update(
+    nodes: readonly CockpitFileTreeNode[],
+    activePath: string,
+    reviewChanges?: ExplorerTreeOptions["reviewChanges"],
+  ): void {
     if (nodes !== this.nodes) {
       const directories = new Set(
         nodes.filter((node) => node.isDirectory).map((node) => node.path),
@@ -168,6 +173,7 @@ export class FileTreePanel {
     }
     this.nodes = nodes;
     this.activePath = activePath;
+    this.reviewChanges = reviewChanges;
     this.render();
   }
 
@@ -251,6 +257,7 @@ export class FileTreePanel {
     const nodes = filtering ? matched : visibleExplorerNodes(matched, this.collapsed);
     const options: ExplorerTreeOptions = {
       activePath: this.activePath,
+      ...(this.reviewChanges ? { reviewChanges: this.reviewChanges } : {}),
       collapsed: filtering ? new Set<string>() : this.collapsed,
       onOpenFile: (node) => this.options.onOpenFile(node),
       onToggleDirectory: (node) => {

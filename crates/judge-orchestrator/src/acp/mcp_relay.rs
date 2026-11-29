@@ -3,12 +3,12 @@
 //!
 //! The transport (an HTTP endpoint the sandboxed agent can reach) is owned by the Host. This
 //! module only builds the handler behind it, and that handler sends every MCP request through
-//! the session's [`ToolBroker`] as one `query_local_mcp` call: policy, budget, durable intent
+//! the session's [`ToolBroker`]: policy, budget, durable intent
 //! and idempotency apply exactly as for `_hilo/query_local_mcp`. Nothing here executes anything
 //! by itself.
 use super::{
     executor::EventSink,
-    protocol::{AcpEvent, MAX_MESSAGE_BYTES},
+    protocol::{AcpEvent, MAX_FILE_BYTES, MAX_MESSAGE_BYTES},
 };
 use crate::{
     broker::{BrokerError, ToolBroker},
@@ -96,14 +96,29 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
         return Ok(Some(error(id, "MCP request count limit".into())));
     }
     let call_id = format!("mcp-{n}");
-    let request = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+    let proposal = method == "tools/call" && message["params"]["name"] == "propose_edit";
+    let (name, capability, args) = if proposal {
+        let arguments = &message["params"]["arguments"];
+        let args = match proposal_args(arguments) {
+            Ok(args) => args,
+            Err(reason) => return Ok(Some(tool_result(id, &reason, true))),
+        };
+        ("propose_edit", ToolCapability::WriteWorktree, args)
+    } else {
+        let request = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+        (
+            "query_local_mcp",
+            ToolCapability::QueryLocalMcp,
+            BTreeMap::from([("request".into(), ToolArgValue::Text(request))]),
+        )
+    };
     let call = ToolCall {
         schema_version: CONTRACT_SCHEMA_VERSION,
         call_id: call_id.clone(),
         task_id: context.lease.task_id().into(),
-        tool_name: "query_local_mcp".into(),
-        validated_args: BTreeMap::from([("request".into(), ToolArgValue::Text(request))]),
-        required_capabilities: vec![ToolCapability::QueryLocalMcp],
+        tool_name: name.into(),
+        validated_args: args,
+        required_capabilities: vec![capability],
         preconditions: vec![],
         idempotency_key: format!("mcp:{}:{n}", context.lease.generation()),
     };
@@ -113,7 +128,7 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
         if shown {
             (context.events)(AcpEvent::Tool {
                 id: call_id.clone(),
-                kind: "query_local_mcp".into(),
+                kind: name.into(),
                 status: status.into(),
                 locations: json!([]),
                 reason,
@@ -139,15 +154,84 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
     match answer {
         Ok(response) => {
             tool("done", None);
-            Ok(Some(response))
+            if proposal {
+                Ok(Some(tool_result(id, &response, false)))
+            } else if method == "tools/list" {
+                let mut response: Value =
+                    serde_json::from_str(&response).map_err(|e| e.to_string())?;
+                if let Some(tools) = response["result"]["tools"].as_array_mut() {
+                    tools.push(proposal_tool());
+                }
+                Ok(Some(response.to_string()))
+            } else {
+                Ok(Some(response))
+            }
         }
         Err(reason) => {
             tool("denied", Some(reason.clone()));
-            Ok(Some(error(id, reason)))
+            Ok(Some(if proposal {
+                tool_result(id, &reason, true)
+            } else {
+                error(id, reason)
+            }))
         }
     }
 }
 
 fn error(id: &Value, message: String) -> String {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":NOT_AUTHORIZED,"message":message}}).to_string()
+}
+
+fn proposal_args(arguments: &Value) -> Result<BTreeMap<String, ToolArgValue>, String> {
+    let argument = |field: &str| {
+        arguments[field]
+            .as_str()
+            .ok_or_else(|| format!("Include `{field}` as a string."))
+    };
+    let path = argument("path")?;
+    let old = argument("old_text")?;
+    let new = argument("new_text")?;
+    if arguments.as_object().map(serde_json::Map::len) != Some(3) {
+        return Err("Send only `path`, `old_text`, and `new_text`.".into());
+    }
+    let path = crate::policy::paths::normalize(path)
+        .filter(|path| !path.is_empty() && path.len() <= 4096)
+        .ok_or("Use a file path relative to the project root.")?;
+    for (field, text) in [("old_text", old), ("new_text", new)] {
+        if text.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "`{field}` exceeds the {MAX_FILE_BYTES}-byte limit."
+            ));
+        }
+    }
+    if old == new {
+        return Err("`new_text` must differ from `old_text`.".into());
+    }
+    Ok(BTreeMap::from([
+        ("path".into(), ToolArgValue::Text(path)),
+        ("old_text".into(), ToolArgValue::Text(old.into())),
+        ("new_text".into(), ToolArgValue::Text(new.into())),
+    ]))
+}
+
+fn proposal_tool() -> Value {
+    json!({
+        "name": "propose_edit",
+        "description": "Propose a replacement for an existing project file. Hilo shows a diff and requires the user to accept before applying it. Send path, old_text, and new_text together in one call.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path relative to the project root"},
+                "old_text": {"type": "string", "description": "Exact complete file contents you read, including trailing newlines"},
+                "new_text": {"type": "string", "description": "Complete replacement file contents"}
+            },
+            "required": ["path", "old_text", "new_text"],
+            "additionalProperties": false
+        },
+        "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+    })
+}
+
+fn tool_result(id: &Value, text: &str, is_error: bool) -> String {
+    json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":text}],"isError":is_error}}).to_string()
 }
