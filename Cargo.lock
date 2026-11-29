@@ -3964,6 +3964,8 @@ dependencies = [
 name = "judge-orchestrator"
 version = "0.1.0"
 dependencies = [
+ "agent-gateway",
+ "agent-registry",
  "bincode",
  "blake3",
  "constant_time_eq",

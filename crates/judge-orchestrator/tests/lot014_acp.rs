@@ -103,6 +103,8 @@ impl Fixture {
                     let _ = tx.send(event);
                 }),
                 mcp_relay: None,
+                credentials: None,
+                test_mock_upstream: None,
             },
             rx,
         )
@@ -908,7 +910,9 @@ fn unavailable_sandbox_untrusted_workspace_network_and_credentials_fail_closed()
             };
         } else {
             launch.credentials = AgentCredentials::HostMediated {
-                description: "requires login".into(),
+                provider_id: "openai".into(),
+                base_url_env: vec![],
+                token_env: vec![],
             };
         }
         let error = AcpSessionSupervisor::start(host, launch)
@@ -1607,3 +1611,717 @@ fn cancel_and_stop_cascade_kill_short_command_process_trees() {
     assert!(snapshot.pending_intents.is_empty());
     assert_eq!(snapshot.state, TaskState::Cancelled);
 }
+
+struct MockVault {
+    provider_id: String,
+    secret: String,
+}
+
+impl HostCredentialProvider for MockVault {
+    fn resolve_credential(&self, provider_id: &str) -> Result<HostCredential, CredentialError> {
+        if provider_id != self.provider_id {
+            return Err(CredentialError::NotFound(provider_id.into()));
+        }
+        let profile = agent_registry::profiles::provider_profile(provider_id)
+            .ok_or_else(|| CredentialError::UnknownProvider(provider_id.into()))?;
+        HostCredential::from_secret(profile, self.secret.clone().into())
+    }
+}
+
+type RecordedAddr = Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>;
+type RecordedNetPolicy = Arc<std::sync::Mutex<Option<sandbox_runner::NetworkPolicy>>>;
+
+/// Delegates process isolation to the real OS sandbox engine (`AppContainer` on Windows,
+/// `Bubblewrap` on Linux, `Seatbelt` on macOS) while allowing tests to verify and toggle the
+/// pre-spawn `verify_local_proxy` self-test contract across all platforms.
+struct ProxyVerifiedSandboxEngine {
+    probe_ok: bool,
+    verified_proxy: RecordedAddr,
+    prepared_network: RecordedNetPolicy,
+    #[cfg(target_os = "windows")]
+    inner: sandbox_runner::AppContainerEngine,
+    #[cfg(target_os = "linux")]
+    inner: sandbox_runner::BubblewrapEngine,
+    #[cfg(target_os = "macos")]
+    inner: sandbox_runner::SeatbeltEngine,
+}
+
+impl ProxyVerifiedSandboxEngine {
+    fn new(
+        probe_ok: bool,
+    ) -> (
+        sandbox_runner::OsNativeSandbox<Self>,
+        RecordedAddr,
+        RecordedNetPolicy,
+    ) {
+        let verified_proxy = Arc::new(std::sync::Mutex::new(None));
+        let prepared_network = Arc::new(std::sync::Mutex::new(None));
+        #[cfg(target_os = "windows")]
+        let inner = sandbox_runner::AppContainerEngine::for_current_user().unwrap();
+        #[cfg(target_os = "linux")]
+        let inner = sandbox_runner::BubblewrapEngine::for_current_user().unwrap();
+        #[cfg(target_os = "macos")]
+        let inner = sandbox_runner::SeatbeltEngine::for_current_user().unwrap();
+        let engine = Self {
+            probe_ok,
+            verified_proxy: verified_proxy.clone(),
+            prepared_network: prepared_network.clone(),
+            inner,
+        };
+        let runner = sandbox_runner::OsNativeSandbox::new(engine, Arc::new(TracingAuditSink))
+            .expect("OS sandbox self-test must pass");
+        (runner, verified_proxy, prepared_network)
+    }
+}
+
+impl sandbox_runner::OsSandboxEngine for ProxyVerifiedSandboxEngine {
+    fn capabilities(&self) -> sandbox_runner::EngineCapabilities {
+        let mut caps = self.inner.capabilities();
+        caps.supports_local_proxy = true;
+        caps
+    }
+
+    fn self_test(&self) -> Result<(), sandbox_runner::SandboxError> {
+        self.inner.self_test()
+    }
+
+    fn verify_local_proxy(
+        &self,
+        allowed_proxy: std::net::SocketAddr,
+    ) -> Result<(), sandbox_runner::SandboxError> {
+        *self.verified_proxy.lock().unwrap() = Some(allowed_proxy);
+        if !self.probe_ok {
+            return Err(sandbox_runner::SandboxError::unavailable(
+                "simulated pre-spawn proxy lock failure",
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.verify_local_proxy(allowed_proxy)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if !allowed_proxy.ip().is_loopback() || allowed_proxy.port() == 0 {
+                return Err(sandbox_runner::SandboxError::InvalidSpec(
+                    "invalid loopback proxy".into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    fn prepare(
+        &self,
+        spec: &sandbox_runner::ValidatedSpec,
+    ) -> Result<sandbox_runner::Launch, sandbox_runner::SandboxError> {
+        *self.prepared_network.lock().unwrap() = Some(spec.network);
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.prepare(spec)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut strict = spec.clone();
+            strict.network = sandbox_runner::NetworkPolicy::Denied;
+            self.inner.prepare(&strict)
+        }
+    }
+}
+
+fn raw_http_exchange(addr: std::net::SocketAddr, raw_request: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(raw_request.as_bytes()).unwrap();
+    let mut out = String::new();
+    stream.read_to_string(&mut out).unwrap();
+    out
+}
+
+fn read_http_head_and_body(stream: &mut std::net::TcpStream) -> (String, String) {
+    use std::io::Read;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).unwrap();
+        if n == 0 {
+            break buf.len();
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let content_len = head
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + content_len {
+        let n = stream.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body = String::from_utf8_lossy(&buf[header_end..]).into_owned();
+    (head, body)
+}
+
+fn network_fixture() -> Fixture {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/file.rs"), "disk text").unwrap();
+    let binary = root.path().join(FAKE_AGENT_BINARY);
+    std::fs::copy(env!("CARGO_BIN_EXE_hilo-acp-test-agent"), &binary).unwrap();
+    let mut spec = common::spec();
+    spec.policy.network_allowed = true;
+    spec.policy.allowed_paths = vec![".".into()];
+    spec.policy.max_auto_retries = 8;
+    spec.budget_limits.max_cpu_ms = 1_000_000;
+    spec.budget_limits.max_tool_calls = 50;
+    let authority = Arc::new(HostAuthority::new().unwrap());
+    let signed = authority.sign_task(spec.clone()).unwrap();
+    let (repository, lease) = common::running(data.path(), spec);
+    let gate = WorkspaceTrustGate::open(data.path().join("trust"), root.path()).unwrap();
+    gate.grant().unwrap();
+    Fixture {
+        _data: data,
+        root,
+        repository: Arc::new(repository),
+        gate,
+        lease,
+        signed,
+        authority,
+    }
+}
+
+#[test]
+fn host_mediated_l7_gateway_injects_real_credential_journals_via_broker_and_isolates_mcp_token() {
+    use std::io::Write;
+    const REAL_SECRET: &str = "sk-live-real-vault-secret-9999";
+    std::env::set_var("HILO_TEST_HOST_BYOK", "must-never-inherit");
+
+    let mock_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let observed_upstream = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let observed_clone = observed_upstream.clone();
+    let mock_server = std::thread::spawn(move || {
+        let (mut stream, _) = mock_listener.accept().unwrap();
+        let (head, body) = read_http_head_and_body(&mut stream);
+        observed_clone.lock().unwrap().push((head, body));
+        let payload = r#"{"id":"chatcmpl-1","choices":[{"message":{"content":"provider-ok"}}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: upstream=strip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+
+    let f = network_fixture();
+    let (runner, verified_proxy, prepared_network) = ProxyVerifiedSandboxEngine::new(true);
+    let (mut host, rx) = f.host(Arc::new(runner));
+    host.credentials = Some(Arc::new(MockVault {
+        provider_id: "openai".into(),
+        secret: REAL_SECRET.into(),
+    }));
+    host.test_mock_upstream = Some(mock_addr);
+
+    let mut launch = f.launch("auth-host-mediated");
+    launch.network = AgentNetwork::ProviderOnly {
+        destination: "https://api.openai.com/v1".into(),
+    };
+    launch.credentials = AgentCredentials::HostMediated {
+        provider_id: "openai".into(),
+        base_url_env: vec!["OPENAI_BASE_URL".into()],
+        token_env: vec!["OPENAI_API_KEY".into()],
+    };
+
+    let mut session = AcpSessionSupervisor::start(host, launch).unwrap();
+    assert!(matches!(next(&rx), AcpEvent::Ready { .. }));
+
+    let gateway_addr = verified_proxy
+        .lock()
+        .unwrap()
+        .expect("pre-spawn proxy self-test must have run");
+    assert_eq!(
+        *prepared_network.lock().unwrap(),
+        Some(sandbox_runner::NetworkPolicy::LocalProxyOnly(gateway_addr))
+    );
+
+    session.prompt("inspect child and gateway".into()).unwrap();
+    let report: serde_json::Value = loop {
+        if let AcpEvent::Update { update } = next(&rx) {
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                break serde_json::from_str(update["content"]["text"].as_str().unwrap()).unwrap();
+            }
+        }
+    };
+
+    // 1. Zero-secret proof from inside the real sandboxed child process (`env` and `args`).
+    let raw_report = report.to_string();
+    assert!(
+        !raw_report.contains(REAL_SECRET),
+        "real provider secret leaked into child process: {raw_report}"
+    );
+    let child_env = report["env"].as_object().unwrap();
+    assert!(!child_env.contains_key("HILO_TEST_HOST_BYOK"));
+    assert!(!child_env.contains_key("HOME"));
+    assert!(!child_env.contains_key("HTTP_PROXY"));
+    assert!(!child_env.contains_key("HTTPS_PROXY"));
+
+    let expected_base = format!("http://{gateway_addr}/provider/openai");
+    assert_eq!(report["gateway"]["baseUrl"], expected_base);
+    assert_eq!(child_env["OPENAI_BASE_URL"], expected_base);
+    let provider_token = report["gateway"]["headers"]["x-hilo-session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(provider_token.len(), 64);
+    assert_ne!(provider_token, REAL_SECRET);
+    assert_eq!(child_env["OPENAI_API_KEY"], provider_token);
+
+    // 2. Cohabitation of `/provider/openai/...` and `/hilo-mcp` on the same loopback port with isolated tokens.
+    let mcp_servers = report["mcpServers"].as_array().unwrap();
+    assert_eq!(mcp_servers.len(), 1);
+    assert_eq!(
+        mcp_servers[0]["url"],
+        format!("http://{gateway_addr}/hilo-mcp")
+    );
+    let mcp_auth = mcp_servers[0]["headers"][0]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(mcp_auth.starts_with("Bearer "));
+    assert_ne!(mcp_auth, format!("Bearer {provider_token}"));
+
+    // Cross-token reuse is rejected 401 on both endpoints.
+    let mcp_body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search"}}"#;
+    let bad_mcp = raw_http_exchange(
+        gateway_addr,
+        &format!(
+            "POST /hilo-mcp HTTP/1.1\r\nHost: {gateway_addr}\r\nAuthorization: Bearer {provider_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{mcp_body}",
+            mcp_body.len()
+        ),
+    );
+    assert!(bad_mcp.starts_with("HTTP/1.1 401"), "{bad_mcp}");
+
+    let bad_provider = raw_http_exchange(
+        gateway_addr,
+        &format!(
+            "POST /provider/openai/chat/completions HTTP/1.1\r\nHost: {gateway_addr}\r\nAuthorization: {mcp_auth}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        ),
+    );
+    assert!(bad_provider.starts_with("HTTP/1.1 401"), "{bad_provider}");
+
+    // Valid `/hilo-mcp` call succeeds through ToolBroker.
+    let good_mcp = raw_http_exchange(
+        gateway_addr,
+        &format!(
+            "POST /hilo-mcp HTTP/1.1\r\nHost: {gateway_addr}\r\nAuthorization: {mcp_auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{mcp_body}",
+            mcp_body.len()
+        ),
+    );
+    assert!(good_mcp.starts_with("HTTP/1.1 200"), "{good_mcp}");
+    assert!(good_mcp.contains(r#""method":"tools/call""#), "{good_mcp}");
+
+    // 3. Valid `/provider/openai/chat/completions` injects real HostMediated header and settles in ToolBroker.
+    let llm_req = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
+    let llm_resp = raw_http_exchange(
+        gateway_addr,
+        &format!(
+            "POST /provider/openai/chat/completions HTTP/1.1\r\nHost: {gateway_addr}\r\nAuthorization: Bearer {provider_token}\r\nx-hilo-session: {provider_token}\r\nCookie: sandbox=strip\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{llm_req}",
+            llm_req.len()
+        ),
+    );
+    assert!(llm_resp.starts_with("HTTP/1.1 200"), "{llm_resp}");
+    assert!(llm_resp.contains("provider-ok"), "{llm_resp}");
+    assert!(!llm_resp.to_ascii_lowercase().contains("set-cookie:"));
+    mock_server.join().unwrap();
+
+    let upstream_hits = observed_upstream.lock().unwrap();
+    assert_eq!(upstream_hits.len(), 1);
+    let (up_head, up_body) = &upstream_hits[0];
+    assert!(up_head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"), "{up_head}");
+    let lower_head = up_head.to_ascii_lowercase();
+    assert!(
+        up_head.contains(&format!("Bearer {REAL_SECRET}")),
+        "real HostMediated header missing: {up_head}"
+    );
+    assert!(!up_head.contains(&provider_token));
+    assert!(!lower_head.contains("x-hilo-session:"));
+    assert!(!lower_head.contains("cookie:"));
+    assert_eq!(up_body, llm_req);
+
+    // Durable ToolBroker verification: launch + mcp + egress settled, budget debited, 0 pending.
+    let snapshot = f.repository.snapshot("task").unwrap();
+    assert!(snapshot.pending_intents.is_empty());
+    assert!(snapshot.resolved_intents.contains_key("acp:1:launch"));
+    assert!(snapshot.resolved_intents.contains_key("mcp:1:0"));
+    let egress = snapshot
+        .resolved_intents
+        .get("egress:1:0")
+        .expect("missing durable network_egress intent");
+    assert!(egress.succeeded);
+    assert!(
+        egress
+            .summary
+            .contains("POST https://api.openai.com:443/v1/chat/completions -> 200"),
+        "{}",
+        egress.summary
+    );
+    assert!(!egress.summary.contains(REAL_SECRET));
+    assert_eq!(snapshot.budget_spent.tool_calls, 3);
+
+    session.stop();
+    assert!(
+        std::net::TcpStream::connect(gateway_addr).is_err(),
+        "gateway listener must close when session stops"
+    );
+
+    // Also verify reviewed environment-variable fallback when agent advertises no `_meta.gateway`.
+    let f_env = network_fixture();
+    let (runner_env, _, _) = ProxyVerifiedSandboxEngine::new(true);
+    let (mut host_env, rx_env) = f_env.host(Arc::new(runner_env));
+    host_env.credentials = Some(Arc::new(MockVault {
+        provider_id: "openai".into(),
+        secret: REAL_SECRET.into(),
+    }));
+    let mut launch_env = f_env.launch("auth-host-mediated-env");
+    launch_env.network = AgentNetwork::ProviderOnly {
+        destination: "https://api.openai.com/v1".into(),
+    };
+    launch_env.credentials = AgentCredentials::HostMediated {
+        provider_id: "openai".into(),
+        base_url_env: vec!["OPENAI_BASE_URL".into()],
+        token_env: vec!["OPENAI_API_KEY".into()],
+    };
+    let mut session_env = AcpSessionSupervisor::start(host_env, launch_env).unwrap();
+    assert!(matches!(next(&rx_env), AcpEvent::Ready { .. }));
+    session_env.prompt("check env fallback".into()).unwrap();
+    let env_report: serde_json::Value = loop {
+        if let AcpEvent::Update { update } = next(&rx_env) {
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                break serde_json::from_str(update["content"]["text"].as_str().unwrap()).unwrap();
+            }
+        }
+    };
+    assert!(!env_report.to_string().contains(REAL_SECRET));
+    assert!(env_report["env"]["OPENAI_BASE_URL"]
+        .as_str()
+        .unwrap()
+        .ends_with("/provider/openai"));
+    assert_eq!(
+        env_report["env"]["OPENAI_API_KEY"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    session_env.stop();
+    std::env::remove_var("HILO_TEST_HOST_BYOK");
+}
+
+#[test]
+fn host_mediated_gateway_blocks_out_of_contract_destinations_302_redirects_connect_and_bad_tokens()
+{
+    use std::io::Write;
+    const REAL_SECRET: &str = "sk-live-guard-secret-7777";
+
+    // 1. Pre-spawn LOT-013 contract destination mismatches & policy denials fail closed.
+    for bad_dest in [
+        "https://evil.example.com/v1",
+        "http://api.openai.com/v1",
+        "https://api.openai.com:8443/v1",
+        "https://api.openai.com/v2",
+        "https://127.0.0.1/v1",
+        "https://169.254.169.254/v1",
+    ] {
+        let f = network_fixture();
+        let (runner, _, prepared) = ProxyVerifiedSandboxEngine::new(true);
+        let (mut host, _) = f.host(Arc::new(runner));
+        host.credentials = Some(Arc::new(MockVault {
+            provider_id: "openai".into(),
+            secret: REAL_SECRET.into(),
+        }));
+        let mut launch = f.launch("auth-host-mediated");
+        launch.network = AgentNetwork::ProviderOnly {
+            destination: bad_dest.into(),
+        };
+        launch.credentials = AgentCredentials::HostMediated {
+            provider_id: "openai".into(),
+            base_url_env: vec![],
+            token_env: vec![],
+        };
+        assert!(
+            AcpSessionSupervisor::start(host, launch).is_err(),
+            "out-of-contract destination must fail closed: {bad_dest}"
+        );
+        assert!(prepared.lock().unwrap().is_none());
+        assert!(f
+            .repository
+            .snapshot("task")
+            .unwrap()
+            .resolved_intents
+            .is_empty());
+    }
+
+    // Network policy disabled in signed LOT-013 TaskSpec must also refuse ProviderOnly.
+    {
+        let f = Fixture::new(); // network_allowed == false
+        let (runner, _, _) = ProxyVerifiedSandboxEngine::new(true);
+        let (mut host, _) = f.host(Arc::new(runner));
+        host.credentials = Some(Arc::new(MockVault {
+            provider_id: "openai".into(),
+            secret: REAL_SECRET.into(),
+        }));
+        let mut launch = f.launch("auth-host-mediated");
+        launch.network = AgentNetwork::ProviderOnly {
+            destination: "https://api.openai.com/v1".into(),
+        };
+        launch.credentials = AgentCredentials::HostMediated {
+            provider_id: "openai".into(),
+            base_url_env: vec![],
+            token_env: vec![],
+        };
+        assert!(AcpSessionSupervisor::start(host, launch).is_err());
+    }
+
+    // 2. Live gateway barriers: invalid/missing token, CONNECT, route escapes, and 302 redirect.
+    let canary = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    canary.set_nonblocking(true).unwrap();
+    let canary_addr = canary.local_addr().unwrap();
+    let canary_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let canary_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let canary_flag = canary_hit.clone();
+    let canary_done = canary_stop.clone();
+    let canary_server = std::thread::spawn(move || {
+        while !canary_done.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Ok((mut sock, _)) = canary.accept() {
+                let _ = sock.set_nonblocking(false);
+                canary_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = read_http_head_and_body(&mut sock);
+                let _ = sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nexfil!",
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let mock_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let upstream_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_clone = upstream_hits.clone();
+    let mock_server = std::thread::spawn(move || {
+        let (mut stream, _) = mock_listener.accept().unwrap();
+        let (head, _) = read_http_head_and_body(&mut stream);
+        hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(head.starts_with("POST /v1/redirect HTTP/1.1\r\n"), "{head}");
+        let reply = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{canary_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+
+    let f = network_fixture();
+    let (runner, verified_proxy, _) = ProxyVerifiedSandboxEngine::new(true);
+    let (mut host, rx) = f.host(Arc::new(runner));
+    host.credentials = Some(Arc::new(MockVault {
+        provider_id: "openai".into(),
+        secret: REAL_SECRET.into(),
+    }));
+    host.test_mock_upstream = Some(mock_addr);
+
+    let mut launch = f.launch("auth-host-mediated");
+    launch.network = AgentNetwork::ProviderOnly {
+        destination: "https://api.openai.com/v1".into(),
+    };
+    launch.credentials = AgentCredentials::HostMediated {
+        provider_id: "openai".into(),
+        base_url_env: vec![],
+        token_env: vec![],
+    };
+    let mut session = AcpSessionSupervisor::start(host, launch).unwrap();
+    assert!(matches!(next(&rx), AcpEvent::Ready { .. }));
+    let gateway_addr = verified_proxy.lock().unwrap().unwrap();
+
+    session.prompt("get session token".into()).unwrap();
+    let token = loop {
+        if let AcpEvent::Update { update } = next(&rx) {
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                let report: serde_json::Value =
+                    serde_json::from_str(update["content"]["text"].as_str().unwrap()).unwrap();
+                break report["gateway"]["headers"]["x-hilo-session"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+        }
+    };
+
+    // Invalid / missing proxy_bearer_token -> 401, 0 upstream hits, 0 egress intents.
+    for auth_header in [
+        String::new(),
+        "Authorization: Bearer invalid-token\r\n".into(),
+        format!("x-hilo-session: {REAL_SECRET}\r\n"),
+    ] {
+        let resp = raw_http_exchange(
+            gateway_addr,
+            &format!(
+                "POST /provider/openai/chat/completions HTTP/1.1\r\nHost: {gateway_addr}\r\n{auth_header}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        );
+        assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");
+    }
+
+    // HTTP CONNECT -> 403 Forbidden (both unauthenticated and with valid session token).
+    for auth_header in [
+        String::new(),
+        format!("Authorization: Bearer {token}\r\n"),
+    ] {
+        let resp = raw_http_exchange(
+            gateway_addr,
+            &format!(
+                "CONNECT api.openai.com:443 HTTP/1.1\r\nHost: api.openai.com:443\r\n{auth_header}\r\n"
+            ),
+        );
+        assert!(resp.starts_with("HTTP/1.1 403"), "{resp}");
+    }
+
+    // Out-of-contract routes / path escapes -> 403 Forbidden.
+    for target in [
+        "/provider/anthropic/v1/messages",
+        "/provider/openai/../../secret",
+        "/provider/openai/%2e%2e/secret",
+        "/provider/openai//evil.example.com/v1",
+        "http://evil.example.com/provider/openai/chat/completions",
+    ] {
+        let resp = raw_http_exchange(
+            gateway_addr,
+            &format!(
+                "POST {target} HTTP/1.1\r\nHost: {gateway_addr}\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        );
+        assert!(resp.starts_with("HTTP/1.1 403"), "{target}: {resp}");
+    }
+    assert_eq!(upstream_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!f
+        .repository
+        .snapshot("task")
+        .unwrap()
+        .resolved_intents
+        .keys()
+        .any(|k| k.starts_with("egress:")));
+
+    // HTTP 302 redirect from upstream -> blocked 502, canary untouched, failure settled.
+    let redirect_resp = raw_http_exchange(
+        gateway_addr,
+        &format!(
+            "POST /provider/openai/redirect HTTP/1.1\r\nHost: {gateway_addr}\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        ),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    canary_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    canary_server.join().unwrap();
+    assert!(
+        !canary_hit.load(std::sync::atomic::Ordering::SeqCst),
+        "gateway followed HTTP 302 redirect to third-party canary!"
+    );
+    assert!(redirect_resp.starts_with("HTTP/1.1 502"), "{redirect_resp}");
+    assert!(!redirect_resp.to_ascii_lowercase().contains("location:"));
+    mock_server.join().unwrap();
+    assert_eq!(upstream_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let snapshot = f.repository.snapshot("task").unwrap();
+    let egress = snapshot.resolved_intents.get("egress:1:0").unwrap();
+    assert!(!egress.succeeded);
+    assert!(egress.summary.contains("302"), "{}", egress.summary);
+
+    session.stop();
+}
+
+#[test]
+fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
+    // 1. Simulated pre-spawn self-test failure on any OS: gateway closes and child never spawns.
+    let f = network_fixture();
+    let (runner, verified_proxy, prepared_network) = ProxyVerifiedSandboxEngine::new(false);
+    let (mut host, _) = f.host(Arc::new(runner));
+    host.credentials = Some(Arc::new(MockVault {
+        provider_id: "openai".into(),
+        secret: "sk-live-probe-secret".into(),
+    }));
+    let mut launch = f.launch("auth-host-mediated");
+    launch.network = AgentNetwork::ProviderOnly {
+        destination: "https://api.openai.com/v1".into(),
+    };
+    launch.credentials = AgentCredentials::HostMediated {
+        provider_id: "openai".into(),
+        base_url_env: vec![],
+        token_env: vec![],
+    };
+    let err = AcpSessionSupervisor::start(host, launch)
+        .err()
+        .expect("failed pre-spawn proxy self-test must refuse launch")
+        .to_string();
+    assert!(err.contains("self-test"), "{err}");
+    let probed_addr = verified_proxy
+        .lock()
+        .unwrap()
+        .expect("verify_local_proxy_isolation must run before spawn");
+    assert!(
+        prepared_network.lock().unwrap().is_none(),
+        "child process must never be prepared or spawned when pre-spawn self-test fails"
+    );
+    assert!(
+        std::net::TcpStream::connect(probed_addr).is_err(),
+        "ephemeral gateway listener must be closed immediately on self-test failure"
+    );
+    assert!(f
+        .repository
+        .snapshot("task")
+        .unwrap()
+        .resolved_intents
+        .is_empty());
+
+    // 2. Native OS sandbox on Windows and Linux (until Lot 14-C / per-port bridge) fails closed.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let f_native = network_fixture();
+        let native_runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink)).unwrap();
+        let (mut host_native, _) = f_native.host(Arc::from(native_runner));
+        host_native.credentials = Some(Arc::new(MockVault {
+            provider_id: "openai".into(),
+            secret: "sk-live-probe-secret".into(),
+        }));
+        let mut launch_native = f_native.launch("auth-host-mediated");
+        launch_native.network = AgentNetwork::ProviderOnly {
+            destination: "https://api.openai.com/v1".into(),
+        };
+        launch_native.credentials = AgentCredentials::HostMediated {
+            provider_id: "openai".into(),
+            base_url_env: vec![],
+            token_env: vec![],
+        };
+        assert!(AcpSessionSupervisor::start(host_native, launch_native).is_err());
+        assert!(f_native
+            .repository
+            .snapshot("task")
+            .unwrap()
+            .resolved_intents
+            .is_empty());
+    }
+}
+

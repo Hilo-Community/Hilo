@@ -58,13 +58,13 @@ pub fn public_address(address: IpAddr) -> bool {
     }
 }
 
-pub(crate) async fn resolve(host: &str) -> io::Result<Vec<SocketAddr>> {
-    if !valid_host(host) {
-        return Err(io::Error::other("invalid upstream hostname"));
+pub(crate) async fn resolve_port(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    if port == 0 || !valid_host(host) {
+        return Err(io::Error::other("invalid upstream hostname or port"));
     }
     let addresses: Vec<_> = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio::net::lookup_host((host, 443)),
+        tokio::net::lookup_host((host, port)),
     )
     .await
     .map_err(|_| io::Error::other("DNS timeout"))??

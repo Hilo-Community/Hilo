@@ -443,6 +443,68 @@ fn authentication_fixture(mode: &str) {
         }
         return;
     }
+    if mode == "auth-host-mediated" || mode == "auth-host-mediated-env" {
+        let auth_methods = if mode == "auth-host-mediated" {
+            json!([{"id":"openai-gw","name":"OpenAI Gateway","_meta":{"gateway":{"protocol":"openai"}}}])
+        } else {
+            json!([])
+        };
+        emit(json!({
+            "jsonrpc":"2.0",
+            "id":initialize["id"],
+            "result":{
+                "protocolVersion":1,
+                "agentCapabilities":{"mcpCapabilities":{"http":true}},
+                "authMethods":auth_methods
+            }
+        }));
+        let gateway_meta = if mode == "auth-host-mediated" {
+            let authenticate = next();
+            assert_eq!(authenticate["method"], "authenticate");
+            assert_eq!(authenticate["params"]["methodId"], "openai-gw");
+            let meta = authenticate["params"]["_meta"]["gateway"].clone();
+            emit(json!({"jsonrpc":"2.0","id":authenticate["id"],"result":{}}));
+            meta
+        } else {
+            json!(null)
+        };
+        let session = next();
+        assert_eq!(session["method"], "session/new");
+        let mcp_servers = session["params"]["mcpServers"].clone();
+        emit(json!({"jsonrpc":"2.0","id":session["id"],"result":{"sessionId":"mediated"}}));
+        while let Some(Ok(line)) = lines.next() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["method"] == "session/cancel" {
+                break;
+            }
+            if request["method"] == "session/prompt" {
+                let env_vars: std::collections::BTreeMap<String, String> =
+                    std::env::vars().collect();
+                let cli_args: Vec<String> = std::env::args().collect();
+                let report = json!({
+                    "gateway": gateway_meta,
+                    "mcpServers": mcp_servers,
+                    "env": env_vars,
+                    "args": cli_args,
+                });
+                emit(json!({
+                    "jsonrpc":"2.0",
+                    "method":"session/update",
+                    "params":{
+                        "sessionId":"mediated",
+                        "update":{
+                            "sessionUpdate":"agent_message_chunk",
+                            "content":{"type":"text","text":report.to_string()}
+                        }
+                    }
+                }));
+                emit(
+                    json!({"jsonrpc":"2.0","id":request["id"],"result":{"stopReason":"end_turn"}}),
+                );
+            }
+        }
+        return;
+    }
     emit(
         json!({"jsonrpc":"2.0","id":initialize["id"],"result":{"protocolVersion":1,"authMethods":[
             {"id":"fixture-gateway","name":"Gateway","_meta":{"gateway":{"protocol":"fixture"}}},

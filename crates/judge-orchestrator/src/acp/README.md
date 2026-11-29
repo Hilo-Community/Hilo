@@ -46,14 +46,18 @@ The kernel prevents reading source directly to bypass a denied ACP request. Appr
 terminal commands can read the task snapshot but cannot write it. Agents loading their own code
 modules from the task worktree need a standalone/system-installed executable instead.
 
-`AgentNetwork::Offline` is supported. `ProviderOnly { destination }` always refuses before spawn:
-`LocalProxyOnly` restricts an OS endpoint but does not itself authenticate or filter provider
-destinations. No destination-filtering Host proxy exists yet. macOS cannot silently use its
-proxy capability to open provider egress; Linux and Windows cannot silently open the network.
-
-`AgentCredentials::Unauthenticated` is explicit. `HostMediated` refuses with an authentication
-error; no agent login, key or home mount is invented. Choosing a provider authentication mechanism
-is still the user's decision. Real provider agents are not claimed operational in this task.
+`AgentNetwork::Offline` and `AgentCredentials::Unauthenticated` are the strict defaults. When the
+Host configures `AgentNetwork::ProviderOnly { destination }` together with
+`AgentCredentials::HostMediated` and a `HostCredentialProvider`, `AcpSessionSupervisor` validates
+the exact `https://` public DNS origin against the reviewed `ProviderProfile`, starts a unified L7
+reverse-proxy (`crates/agent-gateway`) on `127.0.0.1:<ephemeral>` serving both
+`/provider/<provider_id>/...` and `POST /hilo-mcp` behind separate constant-time CSPRNG
+`ProxyBearerToken`s, and requires `SandboxRunner::verify_local_proxy_isolation` to prove pre-spawn
+that outbound traffic is locked to that single loopback port (keeping Windows `ProviderOnly`
+fail-closed until Lot 14-C). Forward `HTTP CONNECT` proxying and `3xx` upstream redirects are
+unconditionally blocked. Every outbound provider request is authorized, budget-reserved and
+durably settled through `ToolBroker` (`network_egress`); real provider credentials stay in Host
+memory and never enter child environment variables or arguments.
 
 ## Brokered operations
 
@@ -186,5 +190,8 @@ was restored exactly (checked with `cmp`) before the final checks:
   terminal output; stop cutting a terminal result to fit a journaled summary.
 - Inject raw Markdown; allow unsafe UI locations; make the diff editable; remove the editor
   DOM during a panel repaint.
+- Disable exact `LOT-013` `destination` origin validation (M1); follow an outbound HTTP `302`
+  redirect (M2); leak the real `HostMediated` secret into `proxy_bearer_token` or the child
+  environment (M3); disable `proxy_bearer_token` verification on the loopback listener (M4).
 
 Optional vector/model inference tests are outside this scoped task.

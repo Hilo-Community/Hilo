@@ -6,7 +6,7 @@ mod sign_in;
 mod tools;
 
 use connection::{Connection, Incoming, IncomingPacket, SessionPacket, Transport};
-use launch::{sandbox_spec, spawn_agent, LaunchExecutor};
+use launch::{build_egress_broker_gate, sandbox_spec, spawn_agent, LaunchExecutor};
 
 use super::{
     auth::{self, AgentCredentials, AuthMethod, AuthenticationPlan},
@@ -42,11 +42,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AgentNetwork {
+    #[default]
     Offline,
-    ProviderOnly { destination: String },
-    Proxy { address: std::net::SocketAddr },
+    ProviderOnly {
+        destination: String,
+    },
 }
 
 pub struct AcpLaunch {
@@ -90,6 +92,11 @@ pub struct AcpHost {
     /// The Host's local MCP server as a standard HTTP MCP server, offered in `session/new` when
     /// the agent supports HTTP MCP. `None` when the session has no gateway the sandbox can reach.
     pub mcp_relay: Option<McpRelay>,
+    /// Host credential vault / OS keychain used exclusively for `AgentCredentials::HostMediated`.
+    pub credentials: Option<Arc<dyn agent_gateway::credentials::HostCredentialProvider>>,
+    /// Test-only loopback socket override for mock provider servers in integration tests.
+    #[doc(hidden)]
+    pub test_mock_upstream: Option<std::net::SocketAddr>,
 }
 
 enum Control {
@@ -116,6 +123,7 @@ pub struct AcpSessionSupervisor {
     thread: Option<JoinHandle<()>>,
     permissions: Arc<Mutex<BTreeMap<String, String>>>,
     elicitation_urls: Arc<Mutex<BTreeMap<String, String>>>,
+    gateway_metrics: Option<Arc<agent_gateway::GatewayMetrics>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -139,21 +147,128 @@ impl AcpSessionSupervisor {
 
     pub fn start_with_preferences(
         mut host: AcpHost,
-        launch: AcpLaunch,
+        mut launch: AcpLaunch,
         resume_session_id: Option<String>,
         preferred_options: Vec<AcpOptionPreference>,
     ) -> Result<Self, AcpError> {
         host.gate
             .authorize(GatedCapability::WorkspaceLocalBinary)
             .map_err(|e| AcpError::Launch(e.to_string()))?;
-        if matches!(launch.credentials, AgentCredentials::HostMediated { .. }) {
-            return Err(AcpError::Launch(
-                "Host-mediated authentication requires a session proxy".into(),
-            ));
-        }
-        if let AgentNetwork::ProviderOnly { destination } = launch.network {
-            return Err(AcpError::Launch(format!("provider-only egress to {destination} cannot be enforced: sandbox-runner accepts only Denied or LocalProxyOnly; a Host destination-filtering proxy is missing")));
-        }
+
+        let (proxy_address, gateway_metrics) = match (&launch.network, &launch.credentials) {
+            (
+                AgentNetwork::Offline,
+                AgentCredentials::Unauthenticated
+                | AgentCredentials::Gateway { .. }
+                | AgentCredentials::Account { .. },
+            ) => (None, None),
+            (
+                AgentNetwork::ProviderOnly { destination },
+                AgentCredentials::HostMediated {
+                    provider_id,
+                    base_url_env,
+                    token_env,
+                },
+            ) => {
+                if !host.signed.spec.policy.network_allowed {
+                    return Err(AcpError::Launch(
+                        "LOT-013 task policy denies network egress".into(),
+                    ));
+                }
+                let provider = agent_registry::profiles::provider_profile(provider_id).ok_or_else(
+                    || AcpError::Launch(format!("unknown provider profile {provider_id}")),
+                )?;
+                let validated_dest =
+                    agent_gateway::ValidatedDestination::from_contract(destination, provider)
+                        .map_err(AcpError::Launch)?;
+                let cred_provider = host.credentials.clone().ok_or_else(|| {
+                    AcpError::Launch(
+                        "Host-mediated authentication requires a HostCredentialProvider".into(),
+                    )
+                })?;
+                if base_url_env.is_empty() != token_env.is_empty()
+                    || base_url_env.len() > 8
+                    || token_env.len() > 8
+                    || base_url_env
+                        .iter()
+                        .chain(token_env.iter())
+                        .any(|var| !auth::valid_gateway_env_name(var))
+                {
+                    return Err(AcpError::Launch(
+                        "invalid gateway environment variable manifest".into(),
+                    ));
+                }
+                let broker_gate = build_egress_broker_gate(
+                    host.repository.clone(),
+                    host.authority.clone(),
+                    host.lease.clone(),
+                    host.signed.clone(),
+                    host.clock.clone(),
+                );
+                let mut config =
+                    agent_gateway::L7ProviderConfig::new(validated_dest, cred_provider, broker_gate);
+                if let Some(mock_addr) = host.test_mock_upstream {
+                    config = config
+                        .with_loopback_mock_for_testing(mock_addr)
+                        .map_err(|e| AcpError::Launch(e.to_string()))?;
+                }
+                let gateway = agent_gateway::AgentGateway::start(config)
+                    .map_err(|e| AcpError::Launch(e.to_string()))?;
+                let address = gateway.endpoint().address;
+                // Mandatory pre-spawn kernel network lock self-test (Invariant #4).
+                // On failure, `gateway` drops immediately here before any process is spawned.
+                host.runner
+                    .verify_local_proxy_isolation(address)
+                    .map_err(|e| {
+                        AcpError::Launch(format!(
+                            "pre-spawn sandbox network self-test failed: {e}"
+                        ))
+                    })?;
+
+                if host.mcp_relay.is_none() {
+                    let slot = gateway.mcp_relay();
+                    host.mcp_relay = Some(McpRelay {
+                        url: slot.url().to_owned(),
+                        authorization: slot.authorization(),
+                        install: Box::new(move |handler| slot.install(handler)),
+                    });
+                }
+
+                let base_url = gateway.endpoint().provider_base_url();
+                let session_token = gateway.endpoint().session_token().to_owned();
+                let env_fallback = !base_url_env.is_empty();
+                for var in base_url_env.clone() {
+                    launch.environment.insert(var.into(), base_url.clone().into());
+                }
+                for var in token_env.clone() {
+                    launch
+                        .environment
+                        .insert(var.into(), session_token.clone().into());
+                }
+                launch.credentials = AgentCredentials::Gateway {
+                    protocol: provider.protocol.clone(),
+                    base_url,
+                    headers: BTreeMap::from([("x-hilo-session".into(), session_token)]),
+                    provider_name: provider.name.clone(),
+                    environment_fallback: env_fallback,
+                };
+                let metrics = gateway.metrics();
+                host.session_resources.push(Box::new(gateway));
+                (Some(address), Some(metrics))
+            }
+            (AgentNetwork::ProviderOnly { destination }, _) => {
+                return Err(AcpError::Launch(format!(
+                    "provider-only egress to {destination} requires HostMediated credentials"
+                )));
+            }
+            (_, AgentCredentials::HostMediated { .. }) => {
+                return Err(AcpError::Launch(
+                    "Host-mediated authentication requires ProviderOnly network and a session proxy"
+                        .into(),
+                ));
+            }
+        };
+
         let root = host
             .worktree_root
             .canonicalize()
@@ -173,7 +288,7 @@ impl AcpSessionSupervisor {
             .program
             .canonicalize()
             .map_err(|e| AcpError::Launch(e.to_string()))?;
-        let base_spec = sandbox_spec(&host, &launch, root, &program)?;
+        let base_spec = sandbox_spec(&host, &launch, root, &program, proxy_address)?;
         let spawned = spawn_agent(&host, &base_spec, "launch")?;
         *executor.agent.lock().expect("agent lock") = Some(spawned.child.clone());
         let (controls, control_rx) = mpsc::sync_channel(MAX_PENDING_REQUESTS);
@@ -214,6 +329,7 @@ impl AcpSessionSupervisor {
             thread: Some(thread),
             permissions,
             elicitation_urls,
+            gateway_metrics,
         })
     }
 
@@ -344,6 +460,9 @@ impl AcpSessionSupervisor {
     }
     pub fn process_ids(&self) -> Vec<u32> {
         self.executor.process_ids()
+    }
+    pub fn gateway_metrics(&self) -> Option<agent_gateway::GatewaySnapshot> {
+        self.gateway_metrics.as_ref().map(|m| m.snapshot())
     }
 }
 impl Drop for AcpSessionSupervisor {

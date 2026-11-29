@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 path-util.workspace = true
+agent-registry.workspace = true
+agent-gateway.workspace = true
 host-core.workspace = true
 context-engine.workspace = true
 sandbox-runner.workspace = true

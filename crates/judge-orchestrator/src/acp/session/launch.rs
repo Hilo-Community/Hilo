@@ -99,6 +99,99 @@ impl ToolExecutor for LaunchExecutor {
     }
 }
 
+/// Runs one outbound L7 provider transfer inside `ToolBroker::execute` (`network_egress`).
+struct SingleEgressExecutor {
+    step: Mutex<Option<agent_gateway::EgressStep>>,
+}
+
+impl ToolExecutor for SingleEgressExecutor {
+    fn estimate(&self, _spec: &TaskSpec, _call: &ToolCall) -> Result<BudgetUsage, ExecutionError> {
+        Ok(BudgetUsage {
+            tool_calls: 1,
+            ..BudgetUsage::default()
+        })
+    }
+
+    fn execute(
+        &self,
+        _spec: &TaskSpec,
+        call: &ToolCall,
+        _reserved: BudgetUsage,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        let step = self
+            .step
+            .lock()
+            .expect("egress step lock")
+            .take()
+            .ok_or_else(|| ExecutionError::NotStarted("missing egress step".into()))?;
+        let outcome = step().map_err(ExecutionError::Invalid)?;
+        if outcome.not_started {
+            return Err(ExecutionError::NotStarted(outcome.summary));
+        }
+        let succeeded = outcome.succeeded;
+        Ok(ExecutionReport {
+            outcome: IntentOutcome {
+                succeeded,
+                summary: outcome.summary,
+            },
+            actual: BudgetUsage {
+                tool_calls: 1,
+                ..BudgetUsage::default()
+            },
+            failure_signature: (!succeeded).then(|| format!("egress:{}:blocked", call.call_id)),
+        })
+    }
+}
+
+pub(super) fn build_egress_broker_gate(
+    repository: Arc<TaskStateRepository>,
+    authority: Arc<HostAuthority>,
+    lease: Lease,
+    signed: SignedTaskSpec,
+    clock: Arc<dyn Fn() -> Millis + Send + Sync>,
+) -> agent_gateway::EgressBrokerGate {
+    let sequence = std::sync::atomic::AtomicU64::new(0);
+    Arc::new(move |ctx, step| {
+        let seq = sequence.fetch_add(1, Ordering::SeqCst);
+        let call_id = format!("egress-{seq}");
+        let call = ToolCall {
+            schema_version: CONTRACT_SCHEMA_VERSION,
+            call_id,
+            task_id: lease.task_id().into(),
+            tool_name: "network_egress".into(),
+            validated_args: BTreeMap::from([(
+                "request".into(),
+                ToolArgValue::Text(format!("{} {}", ctx.method, ctx.sanitized_target)),
+            )]),
+            required_capabilities: vec![ToolCapability::NetworkEgress],
+            preconditions: vec![],
+            idempotency_key: format!("egress:{}:{seq}", lease.generation()),
+        };
+        let executor = Arc::new(SingleEgressExecutor {
+            step: Mutex::new(Some(step)),
+        });
+        let broker = ToolBroker::new(
+            repository.clone(),
+            PolicyEngine::new(authority.clone()),
+            executor,
+            clock.clone(),
+        );
+        match broker.execute(&lease, &signed, &call, &[], (clock)()) {
+            Ok(_) => Ok(()),
+            Err(BrokerError::Execution(ExecutionError::NotStarted(_))) => Ok(()),
+            Err(BrokerError::Policy(decision)) => {
+                Err(agent_gateway::EgressDenial::Policy(format!("{decision:?}")))
+            }
+            Err(BrokerError::Budget(err)) => {
+                Err(agent_gateway::EgressDenial::BudgetExhausted(err.to_string()))
+            }
+            Err(other) => Err(agent_gateway::EgressDenial::BrokerFailure(
+                other.to_string(),
+            )),
+        }
+    })
+}
+
 /// The sandbox the agent runs in: the task snapshot read-only, its forbidden paths unreadable,
 /// the Host's private home writable, and the network the Host chose.
 pub(super) fn sandbox_spec(
@@ -106,6 +199,7 @@ pub(super) fn sandbox_spec(
     launch: &AcpLaunch,
     root: PathBuf,
     program: &Path,
+    proxy_address: Option<std::net::SocketAddr>,
 ) -> Result<SandboxSpec, AcpError> {
     let mut spec = SandboxSpec::new(root, program);
     spec.worktree_read_only = true;
@@ -136,7 +230,7 @@ pub(super) fn sandbox_spec(
     spec.preference_domains = launch.preference_domains.clone();
     spec.loopback_listen_ports = launch.loopback_listen_ports.clone();
     spec.env = launch.environment.clone();
-    if let AgentNetwork::Proxy { address } = launch.network {
+    if let Some(address) = proxy_address {
         spec.network = sandbox_runner::NetworkPolicy::LocalProxyOnly(address);
     }
     spec.limits = launch.limits;

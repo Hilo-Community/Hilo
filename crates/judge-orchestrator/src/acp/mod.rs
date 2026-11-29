@@ -7,6 +7,9 @@ mod protocol;
 mod session;
 mod toolchain;
 
+pub use agent_gateway::credentials::{
+    CredentialError, HostCredential, HostCredentialProvider, KeyringCredentialProvider,
+};
 pub use auth::{AgentCredentials, AuthMethod};
 pub use executor::{AgentToolExecutor, WorkspaceText};
 pub use mcp_relay::{McpHandler, McpRelay};

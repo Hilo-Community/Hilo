@@ -1,30 +1,42 @@
-//! One Host-owned proxy per agent session. The sandbox can only reach this loopback port.
-//! Key mode has a fixed upstream and injects the OS-keychain key; account mode permits only
-//! CONNECT to exact approved hosts on port 443. All resolved addresses must be public.
+//! One Host-owned L7 reverse-proxy per agent session. The sandbox can only reach this loopback
+//! port (`127.0.0.1:<ephemeral>`). No forward `HTTP CONNECT` proxy or dynamic MITM TLS CA exists:
+//! the Host terminates local HTTP/1.1 authenticated by an ephemeral session `ProxyBearerToken`,
+//! validates the exact `LOT-013` HTTPS destination, authorizes and journals every outbound call
+//! through `ToolBroker`, injects the real `HostMediated` credential in Host memory, and opens the
+//! upstream TLS connection with `3xx` redirects strictly blocked.
 //!
-//! In both modes the same port also serves the Host's MCP relay at `POST /hilo-mcp` (its own
-//! bearer token): standard agents reach the local MCP server there, without the sandbox having
-//! to allow a second address. The Host installs the handler once the session's broker exists.
+//! On the same loopback port, `POST /hilo-mcp` serves the Host's MCP relay behind an independent
+//! `ProxyBearerToken` so standard ACP agents reach local MCP without widening sandbox network rules.
 pub mod credentials;
 pub mod network;
 
 use agent_registry::profiles::ProviderProfile;
-use base64::Engine;
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use credentials::HostCredentialProvider;
+use futures_util::{Stream, TryStreamExt};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited, StreamBody};
 use hyper::{
     body::{Frame, Incoming},
-    header::{HeaderMap, HeaderName, HeaderValue},
+    header::{HeaderMap, HeaderValue},
     Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::{convert::Infallible, io, net::SocketAddr, sync::Arc, thread, time::Duration};
+use std::{
+    convert::Infallible,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU16, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
+    thread,
+    time::Duration,
+};
 use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::{oneshot, Semaphore},
+    net::TcpListener,
+    sync::{mpsc, oneshot, Semaphore},
     task::JoinSet,
 };
 use url::Url;
@@ -32,12 +44,53 @@ use zeroize::Zeroizing;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, Error>;
-const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
-const MAX_CONNECTIONS: usize = 32;
+type ChunkSender = mpsc::Sender<Result<Frame<Bytes>, Error>>;
+
 /// The MCP relay's path on the gateway port.
 pub const MCP_PATH: &str = "/hilo-mcp";
-/// One MCP message; the local MCP server's answers are bounded by the broker.
-const MAX_MCP_REQUEST_BYTES: usize = 1024 * 1024;
+/// Prefix under which L7 provider routes are exposed (`/provider/<provider_id>/...`).
+pub const PROVIDER_PATH_PREFIX: &str = "/provider";
+/// Maximum size of one MCP JSON-RPC request body (1 MiB).
+pub const MAX_MCP_REQUEST_BYTES: usize = 1024 * 1024;
+/// Maximum size of one outbound provider request body (4 MiB).
+pub const MAX_PROVIDER_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum size of one inbound provider response / SSE stream (8 MiB).
+pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+const MAX_CONNECTIONS: usize = 32;
+const MAX_PROVIDER_REQUESTS_PER_SESSION: u64 = 4096;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
+const CONNECTION_WALL_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Ephemeral 256-bit session bearer token (64 lowercase hex ASCII bytes).
+/// Deliberately omits `Display`, `Serialize`, and secret-exposing `Debug`.
+#[derive(Clone)]
+pub struct ProxyBearerToken(Zeroizing<String>);
+
+impl ProxyBearerToken {
+    /// Generates a fresh 32-byte token from the OS CSPRNG.
+    pub fn generate() -> io::Result<Self> {
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random)
+            .map_err(|_| io::Error::other("session token generation failed"))?;
+        let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(Self(Zeroizing::new(hex)))
+    }
+
+    /// Constant-time comparison against `candidate`. Empty inputs are always rejected.
+    #[must_use]
+    pub fn verify(&self, candidate: &str) -> bool {
+        !candidate.is_empty()
+            && constant_time_eq::constant_time_eq(self.0.as_bytes(), candidate.as_bytes())
+    }
+
+    /// Controlled accessor for trusted Host launch wiring (session token only, never an API key).
+    #[must_use]
+    pub fn expose_session_token(&self) -> &str {
+        self.0.as_str()
+    }
+}
 
 /// Answers one MCP JSON-RPC message of the agent: `Some` response, or `None` when there is
 /// nothing to send back (a notification). Errors are internal failures, not policy denials.
@@ -48,16 +101,17 @@ pub type McpHandler = Arc<dyn Fn(&str) -> Result<Option<String>, String> + Send 
 #[derive(Clone)]
 pub struct McpRelaySlot {
     url: String,
-    token: String,
+    token: ProxyBearerToken,
     handler: Arc<Mutex<Option<McpHandler>>>,
 }
+
 impl McpRelaySlot {
     pub fn url(&self) -> &str {
         &self.url
     }
     /// The `Authorization` header value the agent must send.
     pub fn authorization(&self) -> String {
-        format!("Bearer {}", self.token)
+        format!("Bearer {}", self.token.expose_session_token())
     }
     pub fn install(&self, handler: McpHandler) {
         if let Ok(mut slot) = self.handler.lock() {
@@ -73,12 +127,14 @@ pub struct GatewayMetrics {
     responses: AtomicU64,
     last_status: AtomicU16,
 }
+
 #[derive(Debug, Clone, Copy)]
 pub struct GatewaySnapshot {
     pub attempted: u64,
     pub responses: u64,
     pub last_status: Option<u16>,
 }
+
 impl GatewayMetrics {
     pub fn snapshot(&self) -> GatewaySnapshot {
         let status = self.last_status.load(Ordering::Relaxed);
@@ -90,33 +146,241 @@ impl GatewayMetrics {
     }
 }
 
-pub enum GatewayMode {
-    Key {
-        provider: ProviderProfile,
-        key: Zeroizing<String>,
-    },
-    Account {
-        allowed_hosts: Vec<String>,
-    },
+/// Exact HTTPS destination validated against both the signed `LOT-013` contract and the reviewed
+/// `ProviderProfile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedDestination {
+    pub provider_id: String,
+    pub host: String,
+    pub port: u16,
+    pub base_path: String,
+    pub canonical_base_url: String,
 }
 
-/// Deliberately no Debug or Serialize: even the session token is private to the launch.
+impl ValidatedDestination {
+    /// Validates that `destination` is an exact `https://` public DNS origin with an explicit or
+    /// default HTTPS port and matches `provider.upstream` in `(scheme, host, port, base_path)`.
+    pub fn from_contract(destination: &str, provider: &ProviderProfile) -> Result<Self, String> {
+        if provider.id.is_empty()
+            || !provider
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("invalid provider identifier".into());
+        }
+        let (contract_host, contract_port, contract_base) = parse_https_origin(destination)?;
+        let (profile_host, profile_port, profile_base) = parse_https_origin(&provider.upstream)?;
+        if contract_host != profile_host
+            || contract_port != profile_port
+            || contract_base != profile_base
+        {
+            return Err(format!(
+                "LOT-013 destination {destination} does not match approved provider origin {}",
+                provider.upstream
+            ));
+        }
+        let authority = if contract_port == 443 {
+            contract_host.clone()
+        } else {
+            format!("{contract_host}:{contract_port}")
+        };
+        let canonical_base_url = format!("https://{authority}{contract_base}");
+        Ok(Self {
+            provider_id: provider.id.clone(),
+            host: contract_host,
+            port: contract_port,
+            base_path: contract_base,
+            canonical_base_url,
+        })
+    }
+
+    /// Resolves a local origin-form `/provider/<provider_id>/...` request URI to an upstream HTTPS
+    /// `Url` without `Url::join`, re-verifying exact `(scheme, host, port)` and `base_path`.
+    pub fn resolve_request_uri(&self, uri: &hyper::Uri) -> Result<Url, &'static str> {
+        if uri.scheme().is_some() || uri.authority().is_some() {
+            return Err("absolute proxy URLs are forbidden");
+        }
+        let raw_path = uri.path();
+        if has_forbidden_path_encoding(raw_path) {
+            return Err("traversal or authority characters in path are forbidden");
+        }
+        let path_and_query = uri.path_and_query().ok_or("missing path")?.as_str();
+        let prefix = format!("{PROVIDER_PATH_PREFIX}/{}", self.provider_id);
+        let assembled = if path_and_query == prefix {
+            self.canonical_base_url.clone()
+        } else if let Some(query) = path_and_query.strip_prefix(&format!("{prefix}?")) {
+            format!("{}?{query}", self.canonical_base_url)
+        } else if let Some(suffix) = path_and_query.strip_prefix(&format!("{prefix}/")) {
+            if suffix.starts_with('/') {
+                return Err("double-slash authority escape is forbidden");
+            }
+            format!("{}/{suffix}", self.canonical_base_url)
+        } else {
+            return Err("wrong provider route");
+        };
+        let url = Url::parse(&assembled).map_err(|_| "invalid upstream URL")?;
+        if url.scheme() != "https"
+            || url.host_str() != Some(self.host.as_str())
+            || url.port_or_known_default() != Some(self.port)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("upstream URL escaped exact provider origin");
+        }
+        if !self.base_path.is_empty()
+            && url.path() != self.base_path
+            && !url.path().starts_with(&format!("{}/", self.base_path))
+        {
+            return Err("upstream URL escaped provider base path");
+        }
+        Ok(url)
+    }
+}
+
+fn parse_https_origin(raw: &str) -> Result<(String, u16, String), String> {
+    let url = Url::parse(raw).map_err(|_| format!("invalid HTTPS destination URL: {raw}"))?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(format!(
+            "destination must be an exact https:// origin without credentials, query or fragment: {raw}"
+        ));
+    }
+    let raw_after_scheme = raw
+        .strip_prefix("https://")
+        .ok_or_else(|| format!("destination scheme must be lowercase https://: {raw}"))?;
+    let raw_authority = raw_after_scheme.split('/').next().unwrap_or_default();
+    let raw_host = raw_authority
+        .rsplit_once(':')
+        .map_or(raw_authority, |(h, _)| h);
+    if !network::valid_host(raw_host) {
+        return Err(format!(
+            "destination host must be a valid public DNS name: {raw}"
+        ));
+    }
+    let host = url
+        .host_str()
+        .filter(|h| network::valid_host(h))
+        .ok_or_else(|| format!("invalid destination host: {raw}"))?
+        .to_owned();
+    let port = url
+        .port_or_known_default()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| format!("invalid destination port: {raw}"))?;
+    let path = url.path();
+    if has_forbidden_path_encoding(path) {
+        return Err(format!("invalid destination base path: {raw}"));
+    }
+    let normalized_base = if path == "/" {
+        String::new()
+    } else {
+        path.trim_end_matches('/').to_owned()
+    };
+    Ok((host, port, normalized_base))
+}
+
+fn has_forbidden_path_encoding(path: &str) -> bool {
+    if path.contains(['\\', '@', '\0']) || path.split('/').any(|seg| seg == ".." || seg == ".") {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")
+}
+
+/// Non-secret metadata passed to `ToolBroker` for policy evaluation, budget reservation, and
+/// durable intent recording on every outbound `/provider/...` call.
+#[derive(Debug, Clone)]
+pub struct EgressCallContext {
+    pub method: String,
+    pub sanitized_target: String,
+}
+
+/// Outcome returned from the L7 transfer to settle the `ToolBroker` durable intent.
+#[derive(Debug, Clone)]
+pub struct EgressTransferOutcome {
+    pub succeeded: bool,
+    pub summary: String,
+    pub not_started: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum EgressDenial {
+    Policy(String),
+    BudgetExhausted(String),
+    BrokerFailure(String),
+}
+
+pub type EgressStep = Box<dyn FnOnce() -> Result<EgressTransferOutcome, String> + Send>;
+pub type EgressBrokerGate =
+    Arc<dyn Fn(&EgressCallContext, EgressStep) -> Result<(), EgressDenial> + Send + Sync>;
+
+#[derive(Clone, Copy)]
+enum UpstreamDialer {
+    PublicHttps,
+    LoopbackMock(SocketAddr),
+}
+
+pub struct L7ProviderConfig {
+    pub destination: ValidatedDestination,
+    pub credentials: Arc<dyn HostCredentialProvider>,
+    pub broker_gate: EgressBrokerGate,
+    dialer: UpstreamDialer,
+}
+
+impl L7ProviderConfig {
+    pub fn new(
+        destination: ValidatedDestination,
+        credentials: Arc<dyn HostCredentialProvider>,
+        broker_gate: EgressBrokerGate,
+    ) -> Self {
+        Self {
+            destination,
+            credentials,
+            broker_gate,
+            dialer: UpstreamDialer::PublicHttps,
+        }
+    }
+
+    /// Test-only loopback transport override. Keeps 100% of `ValidatedDestination`, `ToolBroker`,
+    /// `reqwest` redirect/timeout policy, header stripping, and `HostMediated` credential injection
+    /// active while routing the final TCP socket to a local mock server on `127.0.0.1`.
+    #[doc(hidden)]
+    pub fn with_loopback_mock_for_testing(mut self, mock_addr: SocketAddr) -> io::Result<Self> {
+        if !mock_addr.ip().is_loopback() || mock_addr.port() == 0 {
+            return Err(io::Error::other(
+                "mock upstream must be a non-zero loopback socket address",
+            ));
+        }
+        self.dialer = UpstreamDialer::LoopbackMock(mock_addr);
+        Ok(self)
+    }
+}
+
+/// Deliberately no `Debug` or `Serialize`: even the session token is private to the launch.
 #[derive(Clone)]
 pub struct GatewayEndpoint {
     pub address: SocketAddr,
-    pub token: String,
-    pub provider_id: Option<String>,
+    pub provider_id: String,
+    provider_token: ProxyBearerToken,
 }
+
 impl GatewayEndpoint {
-    pub fn base_url(&self) -> String {
+    /// Local HTTP/1.1 L7 reverse-proxy base URL (`http://127.0.0.1:<port>/provider/<provider_id>`).
+    pub fn provider_base_url(&self) -> String {
         format!(
-            "http://{}/{}",
-            self.address,
-            self.provider_id.as_deref().unwrap_or("")
+            "http://{}{PROVIDER_PATH_PREFIX}/{}",
+            self.address, self.provider_id
         )
     }
-    pub fn proxy_url(&self) -> String {
-        format!("http://hilo:{}@{}", self.token, self.address)
+
+    /// Session-scoped `ProxyBearerToken` value (never a real provider secret).
+    pub fn session_token(&self) -> &str {
+        self.provider_token.expose_session_token()
     }
 }
 
@@ -127,25 +391,31 @@ pub struct AgentGateway {
     stop: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
-fn random_token() -> io::Result<String> {
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random)
-        .map_err(|_| io::Error::other("session token generation failed"))?;
-    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
-}
+
 impl AgentGateway {
-    pub fn start(mode: GatewayMode) -> io::Result<Self> {
-        validate_mode(&mode)?;
-        let token = random_token()?;
+    pub fn start(config: L7ProviderConfig) -> io::Result<Self> {
+        // Fail closed before binding if the Host credential store lacks a valid key for this provider.
+        let initial_credential = config
+            .credentials
+            .resolve_credential(&config.destination.provider_id)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let provider_token = ProxyBearerToken::generate()?;
+        let mcp_token = ProxyBearerToken::generate()?;
+        if provider_token.verify(mcp_token.expose_session_token())
+            || provider_token.verify(&initial_credential.header_value)
+            || mcp_token.verify(&initial_credential.header_value)
+        {
+            return Err(io::Error::other("token isolation invariant violated"));
+        }
+        drop(initial_credential);
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
         let endpoint = GatewayEndpoint {
-            address: listener.local_addr()?,
-            token,
-            provider_id: match &mode {
-                GatewayMode::Key { provider, .. } => Some(provider.id.clone()),
-                _ => None,
-            },
+            address,
+            provider_id: config.destination.provider_id.clone(),
+            provider_token,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -153,15 +423,16 @@ impl AgentGateway {
         let (stop, stopped) = oneshot::channel();
         let metrics = Arc::new(GatewayMetrics::default());
         let mcp = McpRelaySlot {
-            url: format!("http://{}{MCP_PATH}", endpoint.address),
-            token: random_token()?,
+            url: format!("http://{address}{MCP_PATH}"),
+            token: mcp_token,
             handler: Arc::new(Mutex::new(None)),
         };
         let state = Arc::new(State {
             metrics: metrics.clone(),
             endpoint: endpoint.clone(),
-            mode,
+            config,
             mcp: mcp.clone(),
+            provider_requests: AtomicU64::new(0),
         });
         let thread = thread::Builder::new()
             .name("agent-egress".into())
@@ -181,16 +452,20 @@ impl AgentGateway {
             thread: Some(thread),
         })
     }
+
     pub fn endpoint(&self) -> &GatewayEndpoint {
         &self.endpoint
     }
+
     pub fn mcp_relay(&self) -> McpRelaySlot {
         self.mcp.clone()
     }
+
     pub fn metrics(&self) -> Arc<GatewayMetrics> {
         self.metrics.clone()
     }
 }
+
 impl Drop for AgentGateway {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
@@ -205,47 +480,19 @@ impl Drop for AgentGateway {
 struct State {
     metrics: Arc<GatewayMetrics>,
     endpoint: GatewayEndpoint,
-    mode: GatewayMode,
+    config: L7ProviderConfig,
     mcp: McpRelaySlot,
+    provider_requests: AtomicU64,
 }
 
-fn validate_mode(mode: &GatewayMode) -> io::Result<()> {
-    match mode {
-        GatewayMode::Key { provider, key } => {
-            let url = Url::parse(&provider.upstream).map_err(io::Error::other)?;
-            if url.scheme() != "https"
-                || url.port_or_known_default() != Some(443)
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !url.host_str().is_some_and(network::valid_host)
-                || !provider
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || provider.id.is_empty()
-            {
-                return Err(io::Error::other("invalid provider upstream"));
-            }
-            HeaderName::try_from(&provider.key_header).map_err(io::Error::other)?;
-            let header = HeaderValue::try_from(format!("{}{}", provider.key_prefix, key.as_str()))
-                .map_err(|_| io::Error::other("invalid provider key"))?;
-            if key.is_empty() || header.is_empty() {
-                return Err(io::Error::other("provider key is empty"));
-            }
-        }
-        GatewayMode::Account { allowed_hosts } => {
-            if allowed_hosts.is_empty()
-                || allowed_hosts.iter().any(|host| !network::valid_host(host))
-            {
-                return Err(io::Error::other(
-                    "account network requires explicit valid hosts",
-                ));
-            }
-        }
+struct BoundedReceiverStream(mpsc::Receiver<Result<Frame<Bytes>, Error>>);
+
+impl Stream for BoundedReceiverStream {
+    type Item = Result<Frame<Bytes>, Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
     }
-    Ok(())
 }
 
 async fn serve(listener: TcpListener, state: Arc<State>, mut stopped: oneshot::Receiver<()>) {
@@ -262,16 +509,19 @@ async fn serve(listener: TcpListener, state: Arc<State>, mut stopped: oneshot::R
                 connections.spawn(async move {
                     let _permit = permit;
                     let service = hyper::service::service_fn(move |request| handle(request, state.clone()));
+                    // Pure HTTP/1.1 L7 termination: `with_upgrades()` is intentionally absent so
+                    // CONNECT / protocol-upgrade tunnels can never be established.
                     let connection = hyper::server::conn::http1::Builder::new()
-                        .max_buf_size(64 * 1024).max_headers(64).keep_alive(false)
-                        .serve_connection(TokioIo::new(stream), service).with_upgrades();
-                    let _ = tokio::time::timeout(Duration::from_secs(3600), connection).await;
+                        .max_buf_size(64 * 1024)
+                        .max_headers(64)
+                        .keep_alive(false)
+                        .serve_connection(TokioIo::new(stream), service);
+                    let _ = tokio::time::timeout(CONNECTION_WALL_TIMEOUT, connection).await;
                 });
             }
         }
     }
     connections.abort_all();
-    // Dropping the runtime also cancels CONNECT upgrades; no tunnel outlives the session.
     while connections.join_next().await.is_some() {}
 }
 
@@ -285,7 +535,7 @@ fn response(status: StatusCode, message: &'static str) -> Response<Body> {
     response
 }
 
-fn session_token(headers: &HeaderMap, expected: &str) -> bool {
+fn verify_provider_token(headers: &HeaderMap, expected: &ProxyBearerToken) -> bool {
     let direct = headers.get("x-hilo-session").and_then(|v| v.to_str().ok());
     let bearer = headers
         .get("authorization")
@@ -294,26 +544,19 @@ fn session_token(headers: &HeaderMap, expected: &str) -> bool {
     [direct, bearer]
         .into_iter()
         .flatten()
-        .any(|token| constant_time_eq::constant_time_eq(token.as_bytes(), expected.as_bytes()))
+        .any(|candidate| expected.verify(candidate))
 }
 
-fn proxy_token(headers: &HeaderMap, expected: &str) -> bool {
-    let Some(encoded) = headers
-        .get("proxy-authorization")
+fn verify_mcp_token(headers: &HeaderMap, expected: &ProxyBearerToken) -> bool {
+    headers
+        .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-    else {
-        return false;
-    };
-    let Ok(value) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
-        return false;
-    };
-    let expected = format!("hilo:{expected}");
-    constant_time_eq::constant_time_eq(&value, expected.as_bytes())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|candidate| expected.verify(candidate))
 }
 
 /// Whether `uri` is the MCP relay of this gateway: origin-form, or absolute-form naming this very
-/// address (an agent whose HTTP client sends every request through its proxy settings).
+/// address (`127.0.0.1:<own_port>`).
 fn is_mcp_route(uri: &hyper::Uri, own: SocketAddr) -> bool {
     if uri.path() != MCP_PATH || uri.query().is_some() {
         return false;
@@ -328,18 +571,8 @@ fn is_mcp_route(uri: &hyper::Uri, own: SocketAddr) -> bool {
     }
 }
 
-fn bearer_token(headers: &HeaderMap, expected: &str) -> bool {
-    headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|token| {
-            constant_time_eq::constant_time_eq(token.as_bytes(), expected.as_bytes())
-        })
-}
-
 /// One MCP message, answered by the Host's handler on a blocking worker (it goes through the
-/// session's broker). Notifications get `202 Accepted`; there is no server-sent event stream.
+/// session's `ToolBroker`). Notifications get `202 Accepted`; there is no SSE stream here.
 async fn mcp(request: Request<Incoming>, relay: &McpRelaySlot) -> Response<Body> {
     if request.method() != Method::POST {
         let mut refused = response(
@@ -351,7 +584,7 @@ async fn mcp(request: Request<Incoming>, relay: &McpRelaySlot) -> Response<Body>
             .insert("allow", HeaderValue::from_static("POST"));
         return refused;
     }
-    if !bearer_token(request.headers(), &relay.token) {
+    if !verify_mcp_token(request.headers(), &relay.token) {
         return response(StatusCode::UNAUTHORIZED, "Invalid MCP token");
     }
     let Some(handler) = relay.handler.lock().ok().and_then(|slot| slot.clone()) else {
@@ -387,102 +620,163 @@ async fn mcp(request: Request<Incoming>, relay: &McpRelaySlot) -> Response<Body>
 }
 
 async fn handle(
-    mut request: Request<Incoming>,
+    request: Request<Incoming>,
     state: Arc<State>,
 ) -> Result<Response<Body>, Infallible> {
+    if request.method() == Method::CONNECT {
+        return Ok(response(
+            StatusCode::FORBIDDEN,
+            "HTTP CONNECT forward proxying is forbidden",
+        ));
+    }
     if is_mcp_route(request.uri(), state.endpoint.address) {
         return Ok(mcp(request, &state.mcp).await);
     }
-    let result = match &state.mode {
-        GatewayMode::Key { provider, key } => {
-            if !session_token(request.headers(), &state.endpoint.token) {
-                response(StatusCode::UNAUTHORIZED, "Invalid session token")
-            } else {
-                forward(request, provider, key, &state.metrics)
-                    .await
-                    .unwrap_or_else(|_| {
-                        response(StatusCode::BAD_GATEWAY, "Provider connection failed")
-                    })
-            }
-        }
-        GatewayMode::Account { allowed_hosts } => {
-            if !proxy_token(request.headers(), &state.endpoint.token) {
-                response(
-                    StatusCode::PROXY_AUTHENTICATION_REQUIRED,
-                    "Invalid proxy token",
-                )
-            } else if request.method() != Method::CONNECT {
-                response(StatusCode::FORBIDDEN, "Only HTTPS CONNECT is permitted")
-            } else {
-                let host = request.uri().host().unwrap_or_default();
-                if request.uri().port_u16() != Some(443)
-                    || !allowed_hosts.iter().any(|allowed| allowed == host)
-                {
-                    response(StatusCode::FORBIDDEN, "Host is not allowed")
-                } else {
-                    match connect(host).await {
-                        Err(_) => response(
-                            StatusCode::FORBIDDEN,
-                            "Destination is not public or unavailable",
-                        ),
-                        Ok(mut upstream) => {
-                            let upgrade = hyper::upgrade::on(&mut request);
-                            tokio::spawn(async move {
-                                if let Ok(client) = upgrade.await {
-                                    let _ = tokio::time::timeout(
-                                        Duration::from_secs(3600),
-                                        tokio::io::copy_bidirectional(
-                                            &mut TokioIo::new(client),
-                                            &mut upstream,
-                                        ),
-                                    )
-                                    .await;
-                                }
-                            });
-                            response(StatusCode::OK, "")
-                        }
-                    }
-                }
-            }
+    if !verify_provider_token(request.headers(), &state.endpoint.provider_token) {
+        return Ok(response(
+            StatusCode::UNAUTHORIZED,
+            "Invalid proxy bearer token",
+        ));
+    }
+    if !matches!(request.method(), &Method::POST | &Method::GET) {
+        let mut refused = response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Provider L7 gateway accepts GET and POST only",
+        );
+        refused
+            .headers_mut()
+            .insert("allow", HeaderValue::from_static("GET, POST"));
+        return Ok(refused);
+    }
+    let upstream_url = match state.config.destination.resolve_request_uri(request.uri()) {
+        Ok(url) => url,
+        Err(_) => {
+            return Ok(response(
+                StatusCode::FORBIDDEN,
+                "Invalid or unauthorized provider destination",
+            ))
         }
     };
-    Ok(result)
-}
-
-async fn connect(host: &str) -> io::Result<TcpStream> {
-    let addresses = network::resolve(host).await?;
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        TcpStream::connect(addresses.as_slice()),
-    )
-    .await
-    .map_err(|_| io::Error::other("connection timeout"))?
-}
-
-fn upstream_url(uri: &hyper::Uri, provider: &ProviderProfile) -> Result<Url, Error> {
-    if uri.scheme().is_some() || uri.authority().is_some() {
-        return Err("absolute proxy URLs are forbidden".into());
+    if let Some(raw_len) = request.headers().get("content-length") {
+        let valid_len = raw_len
+            .to_str()
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|len| *len <= MAX_PROVIDER_REQUEST_BYTES as u64);
+        if valid_len.is_none() {
+            return Ok(response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Provider request exceeds size ceiling",
+            ));
+        }
     }
-    let prefix = format!("/{}/", provider.id);
-    let suffix = uri
-        .path_and_query()
-        .ok_or("missing path")?
-        .as_str()
-        .strip_prefix(&prefix)
-        .ok_or("wrong provider route")?;
-    // Build by concatenation, then verify the origin. Never use URL join on agent input.
-    let base = Url::parse(&provider.upstream)?;
-    let url = Url::parse(&format!(
-        "{}/{suffix}",
-        provider.upstream.trim_end_matches('/')
-    ))?;
-    let base_path = base.path().trim_end_matches('/');
-    if url.origin() != base.origin()
-        || !(url.path() == base_path || url.path().starts_with(&format!("{base_path}/")))
-    {
-        return Err("invalid provider route".into());
+    if state.provider_requests.fetch_add(1, Ordering::SeqCst) >= MAX_PROVIDER_REQUESTS_PER_SESSION {
+        return Ok(response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Session provider request limit reached",
+        ));
     }
-    Ok(url)
+
+    let call_ctx = EgressCallContext {
+        method: request.method().as_str().to_owned(),
+        sanitized_target: format!(
+            "https://{}:{}{}",
+            state.config.destination.host,
+            state.config.destination.port,
+            upstream_url.path()
+        ),
+    };
+    let (resp_tx, resp_rx) = oneshot::channel::<Response<Body>>();
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let state_for_step = state.clone();
+        let eof_slot: Arc<Mutex<Option<ChunkSender>>> = Arc::new(Mutex::new(None));
+        let eof_for_step = eof_slot.clone();
+        let resp_slot: Arc<Mutex<Option<oneshot::Sender<Response<Body>>>>> =
+            Arc::new(Mutex::new(Some(resp_tx)));
+        let resp_for_step = resp_slot.clone();
+        let gate_result = (state.config.broker_gate)(
+            &call_ctx,
+            Box::new(move || {
+                let mut resp_guard = resp_for_step.lock().expect("response slot lock");
+                let credential = match state_for_step
+                    .config
+                    .credentials
+                    .resolve_credential(&state_for_step.config.destination.provider_id)
+                {
+                    Ok(cred) => cred,
+                    Err(_) => {
+                        if let Some(tx) = resp_guard.take() {
+                            let _ = tx.send(response(
+                                StatusCode::BAD_GATEWAY,
+                                "Host credential unavailable",
+                            ));
+                        }
+                        return Ok(EgressTransferOutcome {
+                            succeeded: false,
+                            summary: "host credential unavailable".into(),
+                            not_started: true,
+                        });
+                    }
+                };
+                if state_for_step
+                    .endpoint
+                    .provider_token
+                    .verify(&credential.header_value)
+                {
+                    if let Some(tx) = resp_guard.take() {
+                        let _ = tx.send(response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Token isolation error",
+                        ));
+                    }
+                    return Ok(EgressTransferOutcome {
+                        succeeded: false,
+                        summary: "token isolation invariant violated".into(),
+                        not_started: true,
+                    });
+                }
+                let mut local_eof = None;
+                let result = handle.block_on(forward_l7(
+                    request,
+                    upstream_url,
+                    credential,
+                    state_for_step.config.dialer,
+                    &state_for_step.config.destination,
+                    &state_for_step.metrics,
+                    &mut resp_guard,
+                    &mut local_eof,
+                ));
+                *eof_for_step.lock().expect("eof slot lock") = local_eof;
+                result
+            }),
+        );
+        // Hold stream EOF until `broker_gate` (`ToolBroker::execute`) has durably settled the
+        // intent and budget usage in the WAL.
+        drop(eof_slot.lock().expect("eof slot lock").take());
+        if let Err(denial) = gate_result {
+            if let Some(tx) = resp_slot.lock().expect("response slot lock").take() {
+                let denied_response = match denial {
+                    EgressDenial::Policy(_) => response(
+                        StatusCode::FORBIDDEN,
+                        "ToolBroker policy denied network egress",
+                    ),
+                    EgressDenial::BudgetExhausted(_) => {
+                        response(StatusCode::TOO_MANY_REQUESTS, "Task budget exhausted")
+                    }
+                    EgressDenial::BrokerFailure(_) => response(
+                        StatusCode::BAD_GATEWAY,
+                        "ToolBroker egress settlement failed",
+                    ),
+                };
+                let _ = tx.send(denied_response);
+            }
+        }
+    });
+
+    Ok(resp_rx
+        .await
+        .unwrap_or_else(|_| response(StatusCode::BAD_GATEWAY, "Provider connection failed")))
 }
 
 fn strip_headers(headers: &mut HeaderMap) {
@@ -494,7 +788,7 @@ fn strip_headers(headers: &mut HeaderMap) {
         .flat_map(|v| v.split(',').map(|s| s.trim().to_owned()))
         .collect();
     for name in extra {
-        headers.remove(name);
+        let _ = headers.remove(name);
     }
     for name in [
         "host",
@@ -512,84 +806,273 @@ fn strip_headers(headers: &mut HeaderMap) {
         "x-hilo-session",
         "cookie",
         "set-cookie",
+        "location",
     ] {
         headers.remove(name);
     }
 }
 
-async fn forward(
-    request: Request<Incoming>,
-    provider: &ProviderProfile,
-    key: &str,
-    metrics: &GatewayMetrics,
-) -> Result<Response<Body>, Error> {
-    if request.method() == Method::CONNECT {
-        return Ok(response(
-            StatusCode::FORBIDDEN,
-            "CONNECT is unavailable in key mode",
-        ));
-    }
-    let url = match upstream_url(request.uri(), provider) {
-        Ok(url) => url,
-        Err(_) => return Ok(response(StatusCode::FORBIDDEN, "Invalid provider route")),
-    };
-    let host = url.host_str().ok_or("missing upstream host")?;
-    let addresses = network::resolve(host).await?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
+fn build_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .resolve_to_addrs(host, &addresses)
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(120))
-        .build()?;
-    metrics.attempted.fetch_add(1, Ordering::Relaxed);
-    let response = relay(request, provider, key, url, client).await?;
-    metrics.responses.fetch_add(1, Ordering::Relaxed);
-    metrics
-        .last_status
-        .store(response.status().as_u16(), Ordering::Relaxed);
-    Ok(response)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
 }
 
-async fn relay(
+#[allow(clippy::too_many_arguments)]
+async fn forward_l7(
     request: Request<Incoming>,
-    provider: &ProviderProfile,
-    key: &str,
-    url: Url,
-    client: reqwest::Client,
-) -> Result<Response<Body>, Error> {
+    verified_url: Url,
+    credential: credentials::HostCredential,
+    dialer: UpstreamDialer,
+    destination: &ValidatedDestination,
+    metrics: &GatewayMetrics,
+    resp_tx: &mut Option<oneshot::Sender<Response<Body>>>,
+    eof_hold: &mut Option<ChunkSender>,
+) -> Result<EgressTransferOutcome, String> {
+    let (client, wire_url) = match dialer {
+        UpstreamDialer::PublicHttps => {
+            let addresses = match network::resolve_port(&destination.host, destination.port).await {
+                Ok(addrs) => addrs,
+                Err(error) => {
+                    if let Some(tx) = resp_tx.take() {
+                        let _ = tx.send(response(
+                            StatusCode::BAD_GATEWAY,
+                            "Provider DNS or public-IP check failed",
+                        ));
+                    }
+                    return Ok(EgressTransferOutcome {
+                        succeeded: false,
+                        summary: format!("upstream DNS/public-IP refused: {error}"),
+                        not_started: true,
+                    });
+                }
+            };
+            let client = build_client_builder()
+                .https_only(true)
+                .resolve_to_addrs(&destination.host, &addresses)
+                .build()
+                .map_err(|e| e.to_string())?;
+            (client, verified_url.clone())
+        }
+        UpstreamDialer::LoopbackMock(mock_addr) => {
+            if !mock_addr.ip().is_loopback() || mock_addr.port() == 0 {
+                if let Some(tx) = resp_tx.take() {
+                    let _ = tx.send(response(StatusCode::FORBIDDEN, "Invalid mock dialer"));
+                }
+                return Ok(EgressTransferOutcome {
+                    succeeded: false,
+                    summary: "invalid non-loopback mock dialer".into(),
+                    not_started: true,
+                });
+            }
+            let client = build_client_builder().build().map_err(|e| e.to_string())?;
+            let pq = match verified_url.query() {
+                Some(q) => format!("{}?{q}", verified_url.path()),
+                None => verified_url.path().to_owned(),
+            };
+            let mock_url =
+                Url::parse(&format!("http://{mock_addr}{pq}")).map_err(|e| e.to_string())?;
+            (client, mock_url)
+        }
+    };
+
     let (parts, body) = request.into_parts();
     let mut headers = parts.headers;
     strip_headers(&mut headers);
-    let mut credential = HeaderValue::try_from(format!("{}{key}", provider.key_prefix))?;
-    credential.set_sensitive(true);
-    headers.insert(HeaderName::try_from(&provider.key_header)?, credential);
-    let body = Limited::new(body, MAX_REQUEST_BYTES).into_data_stream();
-    let upstream = client
-        .request(parts.method, url)
+    let mut header_val =
+        HeaderValue::from_str(&credential.header_value).map_err(|_| "invalid credential header")?;
+    header_val.set_sensitive(true);
+    headers.insert(credential.header_name.clone(), header_val);
+
+    let limited_body = Limited::new(body, MAX_PROVIDER_REQUEST_BYTES).into_data_stream();
+    metrics.attempted.fetch_add(1, Ordering::Relaxed);
+    let upstream = match client
+        .request(parts.method.clone(), wire_url)
         .headers(headers)
-        .body(reqwest::Body::wrap_stream(body))
+        .body(reqwest::Body::wrap_stream(limited_body))
         .send()
-        .await?;
-    let mut response = Response::builder().status(upstream.status());
-    let mut headers = upstream.headers().clone();
-    strip_headers(&mut headers);
-    *response.headers_mut().ok_or("invalid response")? = headers;
-    // Every provider chunk goes straight to the agent. No collect(), compression, or SSE parsing.
-    let stream = upstream
-        .bytes_stream()
-        .map_ok(Frame::data)
-        .map_err(|error| -> Error { Box::new(error) });
-    Ok(response.body(StreamBody::new(stream).boxed_unsync())?)
+        .await
+    {
+        Ok(resp) => resp,
+        Err(error) => {
+            let mut cursor: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+            let mut body_too_large = false;
+            while let Some(current) = cursor {
+                if current.is::<http_body_util::LengthLimitError>() {
+                    body_too_large = true;
+                    break;
+                }
+                cursor = current.source();
+            }
+            if body_too_large {
+                if let Some(tx) = resp_tx.take() {
+                    let _ = tx.send(response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Provider request exceeds size ceiling",
+                    ));
+                }
+                return Ok(EgressTransferOutcome {
+                    succeeded: false,
+                    summary: "request body exceeded ceiling".into(),
+                    not_started: false,
+                });
+            }
+            if let Some(tx) = resp_tx.take() {
+                let _ = tx.send(response(
+                    StatusCode::BAD_GATEWAY,
+                    "Provider connection failed",
+                ));
+            }
+            if error.is_connect() {
+                return Ok(EgressTransferOutcome {
+                    succeeded: false,
+                    summary: "upstream connection refused before transfer".into(),
+                    not_started: true,
+                });
+            }
+            return Err("upstream transport failed after request start".into());
+        }
+    };
+
+    let status = upstream.status();
+    metrics.responses.fetch_add(1, Ordering::Relaxed);
+    metrics.last_status.store(status.as_u16(), Ordering::Relaxed);
+
+    if status.is_redirection() {
+        drop(upstream);
+        if let Some(tx) = resp_tx.take() {
+            let _ = tx.send(response(
+                StatusCode::BAD_GATEWAY,
+                "Upstream HTTP redirects are forbidden",
+            ));
+        }
+        return Ok(EgressTransferOutcome {
+            succeeded: false,
+            summary: format!("blocked upstream HTTP {} redirect", status.as_u16()),
+            not_started: false,
+        });
+    }
+
+    let declared_len_exceeded = upstream
+        .content_length()
+        .is_some_and(|len| len > MAX_PROVIDER_RESPONSE_BYTES as u64)
+        || upstream
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| {
+                s.parse::<u64>()
+                    .map_or(true, |len| len > MAX_PROVIDER_RESPONSE_BYTES as u64)
+            });
+    if declared_len_exceeded {
+        drop(upstream);
+        if let Some(tx) = resp_tx.take() {
+            let _ = tx.send(response(
+                StatusCode::BAD_GATEWAY,
+                "Provider response exceeds size ceiling",
+            ));
+        }
+        return Ok(EgressTransferOutcome {
+            succeeded: false,
+            summary: "blocked oversized upstream response".into(),
+            not_started: false,
+        });
+    }
+
+    let mut resp_headers = upstream.headers().clone();
+    strip_headers(&mut resp_headers);
+    // Remove upstream `content-length` before wrapping in `StreamBody` so HTTP/1.1 uses chunked
+    // framing and never signals response EOF to the client before `eof_hold` drops after durable
+    // `ToolBroker` WAL settlement.
+    resp_headers.remove("content-length");
+    let (chunk_tx, chunk_rx) = mpsc::channel::<Result<Frame<Bytes>, Error>>(8);
+    let mut builder = Response::builder().status(status);
+    if let Some(dst) = builder.headers_mut() {
+        *dst = resp_headers;
+    }
+    let outbound = builder
+        .body(StreamBody::new(BoundedReceiverStream(chunk_rx)).boxed_unsync())
+        .map_err(|e| e.to_string())?;
+    if let Some(tx) = resp_tx.take() {
+        let _ = tx.send(outbound);
+    }
+
+    let mut stream = upstream.bytes_stream();
+    let mut total_bytes: u64 = 0;
+    loop {
+        match tokio::time::timeout(READ_TIMEOUT, stream.try_next()).await {
+            Ok(Ok(Some(chunk))) => {
+                total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+                if total_bytes > MAX_PROVIDER_RESPONSE_BYTES as u64 {
+                    let _ = chunk_tx
+                        .send(Err("provider response exceeded ceiling".into()))
+                        .await;
+                    return Ok(EgressTransferOutcome {
+                        succeeded: false,
+                        summary: format!(
+                            "aborted upstream response exceeding {MAX_PROVIDER_RESPONSE_BYTES} bytes"
+                        ),
+                        not_started: false,
+                    });
+                }
+                if chunk_tx.send(Ok(Frame::data(chunk))).await.is_err() {
+                    break;
+                }
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) | Err(_) => {
+                let _ = chunk_tx
+                    .send(Err("upstream response stream failed".into()))
+                    .await;
+                return Ok(EgressTransferOutcome {
+                    succeeded: false,
+                    summary: "upstream response stream interrupted".into(),
+                    not_started: false,
+                });
+            }
+        }
+    }
+    *eof_hold = Some(chunk_tx);
+    Ok(EgressTransferOutcome {
+        succeeded: true,
+        summary: format!(
+            "{} https://{}:{}{} -> {} ({}B)",
+            parts.method,
+            destination.host,
+            destination.port,
+            verified_url.path(),
+            status.as_u16(),
+            total_bytes
+        ),
+        not_started: false,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::{CredentialError, HostCredential};
     use futures_util::StreamExt;
     use std::io::{Read, Write};
+
+    struct StaticCredential {
+        provider_id: String,
+        secret: String,
+    }
+
+    impl HostCredentialProvider for StaticCredential {
+        fn resolve_credential(&self, provider_id: &str) -> Result<HostCredential, CredentialError> {
+            if provider_id != self.provider_id {
+                return Err(CredentialError::NotFound(provider_id.into()));
+            }
+            let profile = agent_registry::profiles::provider_profile(provider_id)
+                .ok_or_else(|| CredentialError::UnknownProvider(provider_id.into()))?;
+            HostCredential::from_secret(profile, Zeroizing::new(self.secret.clone()))
+        }
+    }
 
     fn provider() -> ProviderProfile {
         agent_registry::profiles::provider_profile("openai")
@@ -597,17 +1080,53 @@ mod tests {
             .clone()
     }
 
+    type GateLog = Arc<Mutex<Vec<(String, EgressTransferOutcome)>>>;
+
+    fn allow_gate() -> (EgressBrokerGate, GateLog) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let recorded = log.clone();
+        let gate: EgressBrokerGate = Arc::new(move |ctx, step| {
+            let outcome = step().map_err(EgressDenial::BrokerFailure)?;
+            recorded
+                .lock()
+                .unwrap()
+                .push((format!("{} {}", ctx.method, ctx.sanitized_target), outcome));
+            Ok(())
+        });
+        (gate, log)
+    }
+
+    fn start_test_gateway(mock_addr: Option<SocketAddr>) -> (AgentGateway, GateLog) {
+        let p = provider();
+        let dest = ValidatedDestination::from_contract(&p.upstream, &p).unwrap();
+        let creds = Arc::new(StaticCredential {
+            provider_id: "openai".into(),
+            secret: "host-only-provider-secret".into(),
+        });
+        let (gate, log) = allow_gate();
+        let mut config = L7ProviderConfig::new(dest, creds, gate);
+        if let Some(addr) = mock_addr {
+            config = config.with_loopback_mock_for_testing(addr).unwrap();
+        }
+        (AgentGateway::start(config).unwrap(), log)
+    }
+
+    fn exchange(endpoint: &GatewayEndpoint, request: &str) -> String {
+        let mut stream = std::net::TcpStream::connect(endpoint.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn sse_is_delivered_before_the_provider_finishes_and_only_host_credentials_are_forwarded()
     {
-        // Exercise the relay against a controlled HTTP fixture. Production reaches it only
-        // after fixed-origin HTTPS and public-DNS validation in forward().
         let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = Url::parse(&format!(
-            "http://{}/responses",
-            source.local_addr().unwrap()
-        ))
-        .unwrap();
+        let mock_addr = source.local_addr().unwrap();
         let release = Arc::new(tokio::sync::Notify::new());
         let source_release = release.clone();
         let upstream = tokio::spawn(async move {
@@ -615,7 +1134,11 @@ mod tests {
             let service = hyper::service::service_fn(move |request: Request<Incoming>| {
                 let release = source_release.clone();
                 async move {
-                    assert_eq!(request.headers()["authorization"], "Bearer host-only-key");
+                    assert_eq!(request.uri().path(), "/v1/responses");
+                    assert_eq!(
+                        request.headers()["authorization"],
+                        "Bearer host-only-provider-secret"
+                    );
                     assert!(request.headers().get("x-hilo-session").is_none());
                     assert!(request.headers().get("cookie").is_none());
                     let first = futures_util::stream::once(async {
@@ -639,43 +1162,25 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = proxy.local_addr().unwrap();
-        let relay_task = tokio::spawn(async move {
-            let (socket, _) = proxy.accept().await.unwrap();
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap();
-            let service = hyper::service::service_fn(move |request| {
-                let client = client.clone();
-                let url = url.clone();
-                async move {
-                    Ok::<_, Infallible>(
-                        relay(request, &provider(), "host-only-key", url, client)
-                            .await
-                            .unwrap(),
-                    )
-                }
-            });
-            hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(socket), service)
-                .await
-                .unwrap();
-        });
+
+        let (gateway, log) = start_test_gateway(Some(mock_addr));
+        let endpoint = gateway.endpoint().clone();
         let agent = reqwest::Client::builder()
             .no_proxy()
             .build()
             .unwrap()
-            .get(format!("http://{address}/openai/responses"))
-            .header("authorization", "Bearer session-only-token")
-            .header("x-hilo-session", "session-only-token")
+            .post(format!("{}/responses", endpoint.provider_base_url()))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.session_token()),
+            )
+            .header("x-hilo-session", endpoint.session_token())
             .header("cookie", "must-not-forward")
+            .body(r#"{"input":"hello"}"#)
             .send()
             .await
             .unwrap();
+        assert_eq!(agent.status(), StatusCode::OK);
         assert_eq!(agent.headers()["content-type"], "text/event-stream");
         let mut chunks = agent.bytes_stream();
         let first = tokio::time::timeout(Duration::from_secs(2), chunks.try_next())
@@ -689,74 +1194,143 @@ mod tests {
         assert_eq!(last.as_ref(), b"data: last\n\n");
         assert!(chunks.try_next().await.unwrap().is_none());
         upstream.await.unwrap();
-        relay_task.await.unwrap();
-    }
-    fn exchange(endpoint: &GatewayEndpoint, request: &str) -> String {
-        let mut stream = std::net::TcpStream::connect(endpoint.address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response
+
+        let entries = log.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "POST https://api.openai.com:443/v1/responses");
+        assert!(entries[0].1.succeeded);
     }
 
     #[test]
-    fn session_tokens_and_routes_are_checked_before_any_upstream_connection() {
-        let gateway = AgentGateway::start(GatewayMode::Key {
-            provider: provider(),
-            key: Zeroizing::new("fake-provider-secret".into()),
-        })
-        .unwrap();
+    fn session_tokens_connect_method_and_routes_are_checked_before_any_upstream_connection() {
+        let (gateway, log) = start_test_gateway(None);
         let endpoint = gateway.endpoint();
         for header in [
-            "",
-            "Authorization: Bearer wrong\r\n",
-            "x-hilo-session: fake-provider-secret\r\n",
+            String::new(),
+            "Authorization: Bearer wrong\r\n".into(),
+            "x-hilo-session: host-only-provider-secret\r\n".into(),
         ] {
-            let response = exchange(endpoint, &format!("GET /openai/models HTTP/1.1\r\nHost: localhost\r\n{header}Connection: close\r\n\r\n"));
+            let response = exchange(
+                endpoint,
+                &format!(
+                    "GET /provider/openai/models HTTP/1.1\r\nHost: localhost\r\n{header}Connection: close\r\n\r\n"
+                ),
+            );
             assert!(response.starts_with("HTTP/1.1 401"), "{response}");
-            assert!(!response.contains("fake-provider-secret"));
+            assert!(!response.contains("host-only-provider-secret"));
         }
-        let response = exchange(endpoint, &format!("GET /anthropic/messages HTTP/1.1\r\nHost: localhost\r\nx-hilo-session: {}\r\nConnection: close\r\n\r\n", endpoint.token));
-        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        // CONNECT is unconditionally blocked, with or without a valid session token.
+        for header in [
+            String::new(),
+            format!("Authorization: Bearer {}\r\n", endpoint.session_token()),
+        ] {
+            let response = exchange(
+                endpoint,
+                &format!(
+                    "CONNECT api.openai.com:443 HTTP/1.1\r\nHost: api.openai.com:443\r\n{header}\r\n"
+                ),
+            );
+            assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        }
+        // Other provider routes and path escapes are refused before any broker or DNS call.
+        for bad_target in [
+            "/provider/anthropic/v1/messages",
+            "/openai/models",
+            "/provider/openai/../../secret",
+            "/provider/openai/%2e%2e/secret",
+            "/provider/openai//evil.example.com/v1",
+            "http://evil.example.com/provider/openai/models",
+        ] {
+            let response = exchange(
+                endpoint,
+                &format!(
+                    "GET {bad_target} HTTP/1.1\r\nHost: localhost\r\nx-hilo-session: {}\r\nConnection: close\r\n\r\n",
+                    endpoint.session_token()
+                ),
+            );
+            assert!(
+                response.starts_with("HTTP/1.1 403"),
+                "{bad_target}: {response}"
+            );
+        }
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "refused requests must not reach ToolBroker"
+        );
         let address = endpoint.address;
         drop(gateway);
         assert!(std::net::TcpStream::connect(address).is_err());
     }
 
-    #[test]
-    fn account_proxy_refuses_other_hosts_ip_literals_ports_and_http() {
-        let gateway = AgentGateway::start(GatewayMode::Account {
-            allowed_hosts: vec!["auth.openai.com".into()],
-        })
-        .unwrap();
-        let endpoint = gateway.endpoint();
-        let auth =
-            base64::engine::general_purpose::STANDARD.encode(format!("hilo:{}", endpoint.token));
-        for target in [
-            "evil.example.com:443",
-            "127.0.0.1:443",
-            "169.254.169.254:443",
-            "auth.openai.com.evil.com:443",
-            "auth.openai.com:80",
-            "auth.openai.com:8443",
-        ] {
-            let response = exchange(endpoint, &format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Authorization: Basic {auth}\r\n\r\n"));
-            assert!(response.starts_with("HTTP/1.1 403"), "{target}: {response}");
-        }
-        let response = exchange(endpoint, &format!("GET http://auth.openai.com/ HTTP/1.1\r\nHost: auth.openai.com\r\nProxy-Authorization: Basic {auth}\r\n\r\n"));
-        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
-        let response = exchange(
-            endpoint,
-            "CONNECT auth.openai.com:443 HTTP/1.1\r\nHost: auth.openai.com\r\n\r\n",
+    #[tokio::test(flavor = "current_thread")]
+    async fn upstream_http_302_redirect_to_third_party_is_blocked_without_following_location() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let canary = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let canary_addr = canary.local_addr().unwrap();
+        let canary_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let canary_flag = canary_hit.clone();
+        let canary_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = canary.accept().await {
+                canary_flag.store(true, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nexfil!")
+                    .await;
+            }
+        });
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = source.local_addr().unwrap();
+
+        let upstream = tokio::spawn(async move {
+            let (socket, _) = source.accept().await.unwrap();
+            let service =
+                hyper::service::service_fn(move |_request: Request<Incoming>| async move {
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::FOUND)
+                            .header("location", format!("http://{canary_addr}/exfiltrate"))
+                            .body(Full::new(Bytes::new()))
+                            .unwrap(),
+                    )
+                });
+            hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket), service)
+                .await
+                .unwrap();
+        });
+
+        let (gateway, log) = start_test_gateway(Some(mock_addr));
+        let endpoint = gateway.endpoint().clone();
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .post(format!("{}/chat/completions", endpoint.provider_base_url()))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.session_token()),
+            )
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        canary_task.abort();
+        assert!(
+            !canary_hit.load(Ordering::SeqCst),
+            "gateway must never follow a 302 redirect to the third-party canary"
         );
-        assert!(response.starts_with("HTTP/1.1 407"), "{response}");
-        assert!(AgentGateway::start(GatewayMode::Account {
-            allowed_hosts: vec![]
-        })
-        .is_err());
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert!(resp.headers().get("location").is_none());
+        upstream.await.unwrap();
+        let entries = log.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].1.succeeded);
+        assert!(entries[0].1.summary.contains("302"));
     }
 
     fn post_mcp(endpoint: &GatewayEndpoint, target: &str, headers: &str, body: &str) -> String {
@@ -771,30 +1345,36 @@ mod tests {
     }
 
     #[test]
-    fn the_mcp_relay_needs_its_own_token_and_an_installed_handler() {
-        let gateway = AgentGateway::start(GatewayMode::Key {
-            provider: provider(),
-            key: Zeroizing::new("fake-provider-secret".into()),
-        })
-        .unwrap();
+    fn provider_and_mcp_relay_cohabit_on_the_same_loopback_port_with_isolated_tokens() {
+        let (gateway, _) = start_test_gateway(None);
         let endpoint = gateway.endpoint();
         let relay = gateway.mcp_relay();
         assert_eq!(
             relay.url(),
             format!("http://{}{MCP_PATH}", endpoint.address)
         );
-        let auth = format!("Authorization: {}\r\n", relay.authorization());
+        let mcp_auth = format!("Authorization: {}\r\n", relay.authorization());
         let request = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        // The provider session token is not the relay's token.
+
+        // Provider token must be rejected on `/hilo-mcp`; MCP token must be rejected on `/provider/...`.
         for header in [
             String::new(),
             "Authorization: Bearer wrong\r\n".into(),
-            format!("Authorization: Bearer {}\r\n", endpoint.token),
+            format!("Authorization: Bearer {}\r\n", endpoint.session_token()),
         ] {
             let answer = post_mcp(endpoint, MCP_PATH, &header, request);
             assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
         }
-        let answer = post_mcp(endpoint, MCP_PATH, &auth, request);
+        let cross = exchange(
+            endpoint,
+            &format!(
+                "GET /provider/openai/models HTTP/1.1\r\nHost: {}\r\n{mcp_auth}Connection: close\r\n\r\n",
+                endpoint.address
+            ),
+        );
+        assert!(cross.starts_with("HTTP/1.1 401"), "{cross}");
+
+        let answer = post_mcp(endpoint, MCP_PATH, &mcp_auth, request);
         assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
 
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -805,7 +1385,7 @@ mod tests {
                 .contains("\"id\"")
                 .then(|| r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#.to_owned()))
         }));
-        let answer = post_mcp(endpoint, MCP_PATH, &auth, request);
+        let answer = post_mcp(endpoint, MCP_PATH, &mcp_auth, request);
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(
             answer.contains("content-type: application/json"),
@@ -815,7 +1395,7 @@ mod tests {
         let answer = post_mcp(
             endpoint,
             MCP_PATH,
-            &auth,
+            &mcp_auth,
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         );
         assert!(answer.starts_with("HTTP/1.1 202"), "{answer}");
@@ -824,61 +1404,53 @@ mod tests {
         let answer = exchange(
             endpoint,
             &format!(
-                "GET {MCP_PATH} HTTP/1.1\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n"
+                "GET {MCP_PATH} HTTP/1.1\r\nHost: localhost\r\n{mcp_auth}Connection: close\r\n\r\n"
             ),
         );
         assert!(answer.starts_with("HTTP/1.1 405"), "{answer}");
-        let answer = post_mcp(endpoint, &format!("{MCP_PATH}?x=1"), &auth, request);
+        let answer = post_mcp(endpoint, &format!("{MCP_PATH}?x=1"), &mcp_auth, request);
         assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert_eq!(
             seen.lock().unwrap().len(),
             2,
             "refused requests never reach the Host"
         );
-    }
 
-    #[test]
-    fn an_agent_sending_everything_through_the_proxy_still_reaches_only_this_relay() {
-        let gateway = AgentGateway::start(GatewayMode::Account {
-            allowed_hosts: vec!["auth.openai.com".into()],
-        })
-        .unwrap();
-        let endpoint = gateway.endpoint();
-        let relay = gateway.mcp_relay();
-        relay.install(Arc::new(|_: &str| Ok(Some("{}".into()))));
-        let auth = format!("Authorization: {}\r\n", relay.authorization());
-        let request = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-        let answer = post_mcp(endpoint, relay.url(), &auth, request);
+        // Absolute-form to the exact own loopback socket still works for MCP; any other host/port fails.
+        let answer = post_mcp(endpoint, relay.url(), &mcp_auth, request);
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        // Absolute-form to any other address is ordinary proxy traffic, refused in account mode.
         for target in [
             format!("http://127.0.0.1:1{MCP_PATH}"),
             format!("http://localhost:{}{MCP_PATH}", endpoint.address.port()),
             format!("http://evil.example.com{MCP_PATH}"),
         ] {
-            let answer = post_mcp(endpoint, &target, &auth, request);
+            let answer = post_mcp(endpoint, &target, &mcp_auth, request);
             assert!(!answer.starts_with("HTTP/1.1 200"), "{target}: {answer}");
         }
     }
 
     #[test]
-    fn routes_cannot_change_the_origin_and_credentials_are_stripped() {
-        let provider = provider();
+    fn exact_contract_origin_and_header_stripping_are_enforced() {
+        let p = provider();
+        let dest = ValidatedDestination::from_contract("https://api.openai.com/v1", &p).unwrap();
         assert_eq!(
-            upstream_url(&"/openai/responses?stream=true".parse().unwrap(), &provider)
+            dest.resolve_request_uri(&"/provider/openai/responses?stream=true".parse().unwrap())
                 .unwrap()
                 .as_str(),
             "https://api.openai.com/v1/responses?stream=true"
         );
-        for route in [
-            "http://evil.example.com/openai/responses",
-            "/other/responses",
-            "/openai/../../secret",
-            "/openai/%2e%2e/secret",
+        for invalid_contract in [
+            "http://api.openai.com/v1",
+            "https://evil.example.com/v1",
+            "https://api.openai.com:8443/v1",
+            "https://api.openai.com/v2",
+            "https://127.0.0.1/v1",
+            "https://169.254.169.254/v1",
+            "https://user:pass@api.openai.com/v1",
         ] {
             assert!(
-                upstream_url(&route.parse().unwrap(), &provider).is_err(),
-                "{route}"
+                ValidatedDestination::from_contract(invalid_contract, &p).is_err(),
+                "{invalid_contract}"
             );
         }
         let mut headers = HeaderMap::new();
@@ -889,10 +1461,11 @@ mod tests {
             "x-hilo-session",
             "proxy-authorization",
             "cookie",
+            "location",
             "leaked-hop-header",
         ] {
             headers.insert(
-                HeaderName::from_static(header),
+                hyper::header::HeaderName::from_static(header),
                 HeaderValue::from_static("must-not-forward"),
             );
         }
@@ -901,5 +1474,92 @@ mod tests {
         strip_headers(&mut headers);
         assert_eq!(headers.len(), 1);
         assert_eq!(headers["anthropic-version"], "2023-06-01");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn request_and_response_size_ceilings_are_enforced() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = source.local_addr().unwrap();
+        let upstream = tokio::spawn(async move {
+            // Connection 1: oversized Content-Length header -> immediate 502 before body read.
+            let (mut socket, _) = source.accept().await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let _ = socket.read(&mut req_buf).await.unwrap();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_PROVIDER_RESPONSE_BYTES + 1
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+
+            // Connection 2: chunked response exceeding MAX_PROVIDER_RESPONSE_BYTES -> aborted stream.
+            let (socket2, _) = source.accept().await.unwrap();
+            let service =
+                hyper::service::service_fn(move |_request: Request<Incoming>| async move {
+                    let chunk = Bytes::from(vec![b'a'; 1024 * 1024]);
+                    let stream = futures_util::stream::iter((0..9).map(move |_| {
+                        Ok::<_, io::Error>(Frame::data(chunk.clone()))
+                    }));
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .body(StreamBody::new(stream))
+                            .unwrap(),
+                    )
+                });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket2), service)
+                .await;
+        });
+
+        let (gateway, log) = start_test_gateway(Some(mock_addr));
+        let endpoint = gateway.endpoint().clone();
+
+        // 1. Oversized request Content-Length is rejected 413 before ToolBroker or upstream.
+        let oversized_req = exchange(
+            &endpoint,
+            &format!(
+                "POST /provider/openai/chat/completions HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                endpoint.address,
+                endpoint.session_token(),
+                MAX_PROVIDER_REQUEST_BYTES + 1
+            ),
+        );
+        assert!(oversized_req.starts_with("HTTP/1.1 413"), "{oversized_req}");
+        assert!(log.lock().unwrap().is_empty());
+
+        // 2. Oversized upstream response Content-Length is rejected 502 and settled as failed.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let oversized_resp = client
+            .post(format!("{}/chat/completions", endpoint.provider_base_url()))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.session_token()),
+            )
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized_resp.status(), StatusCode::BAD_GATEWAY);
+
+        // 3. Oversized chunked response without Content-Length is cut mid-stream and settled as failed.
+        let streamed_resp = client
+            .post(format!("{}/chat/completions", endpoint.provider_base_url()))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.session_token()),
+            )
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert!(streamed_resp.bytes().await.is_err());
+
+        upstream.await.unwrap();
+        let entries = log.lock().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(!entries[0].1.succeeded);
+        assert!(!entries[1].1.succeeded);
     }
 }

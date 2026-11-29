@@ -8,8 +8,16 @@ use std::collections::BTreeMap;
 pub enum AgentCredentials {
     #[default]
     Unauthenticated,
-    /// Retained as an explicit error for callers that have not supplied a proxy.
-    HostMediated { description: String },
+    /// Host-mediated L7 authentication: the Host resolves the real secret through
+    /// `HostCredentialProvider` and injects only the local loopback URL and ephemeral
+    /// `ProxyBearerToken` into the session.
+    HostMediated {
+        provider_id: String,
+        /// Reviewed env variable names from `AgentProfile::base_url_variables`.
+        base_url_env: Vec<String>,
+        /// Reviewed env variable names from `AgentProfile::token_variables`.
+        token_env: Vec<String>,
+    },
     Gateway {
         protocol: String,
         base_url: String,
@@ -24,6 +32,43 @@ pub enum AgentCredentials {
         preferred_methods: Vec<String>,
         browser_hosts: Vec<String>,
     },
+}
+
+pub(crate) fn valid_gateway_env_name(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !key.starts_with("LD_")
+        && !key.starts_with("DYLD_")
+        && !key.contains("PROXY")
+        && !key.contains("CERT")
+        && ![
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ENV",
+            "BASH_ENV",
+            "ZDOTDIR",
+            "SHELL",
+            "NODE_OPTIONS",
+            "NODE_PATH",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PERL5LIB",
+            "RUBYOPT",
+            "RUBYLIB",
+            "GIT_CONFIG",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_GLOBAL",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+        ]
+        .contains(&key)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

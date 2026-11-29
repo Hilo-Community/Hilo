@@ -413,26 +413,15 @@ pub(super) fn start_session(
         .strip_prefix(&root)
         .map_or_else(|_| program.clone(), |p| task.worktree.join(p));
     let mut spec = task_spec(&task.task_id, &root, task.checkpoint);
-    spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::Proxy { .. });
+    spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::ProviderOnly { .. });
     let (repository, lease, signed, authority) = start_task(&state, spec)?;
     let runner = sandbox_runner(&state)?;
     let text = workspace_text(&state, root, task.files)?;
-    // The agent can reach only the gateway's loopback port, so the local MCP server is served
-    // there, behind its own token; every request still goes through the session's broker.
-    let mcp_relay = runtime.gateway.as_ref().map(|gateway| {
-        let slot = gateway.mcp_relay();
-        McpRelay {
-            url: slot.url().to_owned(),
-            authorization: slot.authorization(),
-            install: Box::new(move |handler| slot.install(handler)),
-        }
-    });
+    // When `runtime.network` is `ProviderOnly`, `AcpSessionSupervisor` starts the unified L7
+    // `AgentGateway` on `127.0.0.1:<ephemeral>` and installs both `/provider/...` and `/hilo-mcp`
+    // behind separate session tokens, governed by `ToolBroker`.
     let host = AcpHost {
-        session_resources: runtime
-            .gateway
-            .into_iter()
-            .map(|gateway| Box::new(gateway) as Box<dyn Send>)
-            .collect(),
+        session_resources: Vec::new(),
         gate: gate.clone(),
         worktree_root: task.worktree,
         repository,
@@ -453,7 +442,9 @@ pub(super) fn start_session(
             login_hosts.clone(),
             events,
         )),
-        mcp_relay,
+        mcp_relay: None,
+        credentials: runtime.credential_provider,
+        test_mock_upstream: None,
     };
     let home_dir = runtime.home.clone();
     let launch = AcpLaunch {
