@@ -128,8 +128,11 @@ memory and never enter child environment variables or arguments.
    `127.0.0.1:<port>` gateway via `GetNamedPipeClientProcessId` + `GetExtendedTcpTable` and commit
    per-SID `BLOCK` + single-port `PERMIT` rules before `NetworkIsolationSetAppContainerConfig` and
    before `CreateProcessW`; if `hilo-netguard` is absent, `Offline` remains 100% functional while
-   `ProviderOnly` refuses fail-closed before `spawn`. Interactive ACP login (`ConPTY`) remains
-   reserved for Lot 14-E. There is no user-token fallback.
+   `ProviderOnly` refuses fail-closed before `spawn`. One-shot interactive CLI login (`LOT 14-E`)
+   runs strictly in a dedicated `ConPTY` + `AppContainer` + `JobObject` with an explicit
+   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 1-handle `\\.\NUL` whitelist (`spawn_conpty`), without
+   touching synchronous ACP stdio (`SandboxedChild`) or `terminal/create`. There is no user-token
+   fallback.
 6. Process-tree supervision: Linux uses `CLONE_NEWPID` (`bwrap --unshare-pid --die-with-parent`),
    Windows uses `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and macOS combines `killpg`
    with a pre-reap descendant walk (`ps -Ao pid=,ppid=`) plus a bounded pipe drain grace in
@@ -209,5 +212,8 @@ was restored exactly (checked with `cmp`) before the final checks:
   re-execute an `InFlight` `ToolBroker` intent on startup (M2); omit releasing the locked budget
   reservation on `RequiresReconciliation -> ReconciledAborted` (M3); bypass the workspace
   `WorkspaceTrustGate` check on a restored proposal (M4).
+- `LOT 14-E` (`crates/sandbox-runner/tests/lot014e_conpty.rs`): omit `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`
+  while keeping `bInheritHandles = 1` in `sandbox_windows::spawn_conpty` (`no_host_inheritable_handles_leak_into_conhost_or_appcontainer`
+  fails with `ERROR_SHARING_VIOLATION` on the leaked Host canary handle).
 
 Optional vector/model inference tests are outside this scoped task.

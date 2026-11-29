@@ -34,8 +34,8 @@ pub use reconcile::{OverdueRun, ReconciliationWatchdog, RunDeadlineStore};
 pub use runner::{native_sandbox, OsNativeSandbox, SandboxRunner};
 pub use seatbelt::SeatbeltEngine;
 pub use spec::{NetworkPolicy, ResourceLimits, SandboxSpec, ValidatedSpec, TMP_DIR_NAME};
-pub use supervisor::SandboxedTerminal;
 pub use supervisor::{ChildInput, ChildOutput, RunOutput, SandboxedChild, Termination};
+pub use supervisor::{SandboxedTerminal, TerminalExit};
 #[cfg(windows)]
 pub use windows::AppContainerEngine;
 

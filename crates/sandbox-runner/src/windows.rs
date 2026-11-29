@@ -259,6 +259,10 @@ impl OsSandboxEngine for AppContainerEngine {
         }
     }
 
+    fn supports_interactive_terminal(&self) -> bool {
+        cfg!(target_os = "windows")
+    }
+
     /// First undoes the runs of a Host that died before cleaning up (see
     /// `sandbox_windows::recover_stale_runs`), then proves the isolation.
     fn self_test(&self) -> Result<(), SandboxError> {

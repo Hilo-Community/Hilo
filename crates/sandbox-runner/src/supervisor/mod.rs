@@ -22,7 +22,7 @@ use std::time::Duration;
 
 pub(crate) use capture::run_to_completion;
 pub use capture::{RunOutput, Termination};
-pub use terminal::SandboxedTerminal;
+pub use terminal::{SandboxedTerminal, TerminalExit};
 pub(crate) use tmp::{new_run_id, TmpDir};
 
 use crate::engine::Launch;

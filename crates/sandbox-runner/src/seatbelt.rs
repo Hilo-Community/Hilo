@@ -310,6 +310,10 @@ impl OsSandboxEngine for SeatbeltEngine {
         }
     }
 
+    fn supports_interactive_terminal(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     fn self_test(&self) -> Result<(), SandboxError> {
         if !cfg!(target_os = "macos") {
             return Err(SandboxError::unavailable("Seatbelt exists only on macOS"));
@@ -331,7 +335,9 @@ impl OsSandboxEngine for SeatbeltEngine {
 
     fn verify_local_proxy(&self, allowed_proxy: std::net::SocketAddr) -> Result<(), SandboxError> {
         use crate::spec::SandboxSpec;
-        use crate::supervisor::{new_run_id, run_to_completion, SandboxedChild, Termination, TmpDir};
+        use crate::supervisor::{
+            new_run_id, run_to_completion, SandboxedChild, Termination, TmpDir,
+        };
 
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
@@ -408,17 +414,13 @@ impl OsSandboxEngine for SeatbeltEngine {
         }
         match outcome.termination {
             Termination::Exited { code: Some(0), .. } => Ok(()),
-            Termination::Exited {
-                code: Some(13), ..
-            } => Err(unavailable("/usr/bin/nc is missing inside the sandbox")),
-            Termination::Exited {
-                code: Some(14), ..
-            } => Err(unavailable(
+            Termination::Exited { code: Some(13), .. } => {
+                Err(unavailable("/usr/bin/nc is missing inside the sandbox"))
+            }
+            Termination::Exited { code: Some(14), .. } => Err(unavailable(
                 "sandboxed probe could not reach the allowed loopback proxy port",
             )),
-            Termination::Exited {
-                code: Some(26), ..
-            } => Err(unavailable(
+            Termination::Exited { code: Some(26), .. } => Err(unavailable(
                 "sandboxed probe reached an unauthorized loopback port",
             )),
             other => Err(unavailable(&format!(

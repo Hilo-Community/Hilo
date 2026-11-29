@@ -167,8 +167,7 @@ struct Prepared {
 
 impl<E: OsSandboxEngine> SandboxRunner for OsNativeSandbox<E> {
     fn supports_terminal(&self) -> bool {
-        cfg!(target_os = "macos")
-            && self.engine.capabilities().kind == crate::OsSandboxKind::MacOsSeatbelt
+        self.engine.supports_interactive_terminal()
     }
     fn spawn_terminal(
         &self,
@@ -192,7 +191,26 @@ impl<E: OsSandboxEngine> SandboxRunner for OsNativeSandbox<E> {
                 .map_err(|error| self.refuse(error))?;
             pty.spawn(launch, tmp, limits.wall_timeout, on_finish)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let Prepared {
+                launch,
+                tmp,
+                limits,
+                on_finish,
+            } = self
+                .prepare_with_terminal(spec, None)
+                .map_err(|error| self.refuse(error))?;
+            crate::supervisor::terminal::spawn_windows_terminal(
+                launch,
+                tmp,
+                limits.wall_timeout,
+                spec.program.display().to_string(),
+                Arc::clone(&self.audit),
+                on_finish,
+            )
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = spec;
             Err(SandboxError::unavailable(
@@ -217,9 +235,9 @@ impl<E: OsSandboxEngine> SandboxRunner for OsNativeSandbox<E> {
         }
         let caps = self.engine.capabilities();
         if !caps.supports_local_proxy {
-            return Err(self.refuse(SandboxError::NetworkPolicyNotEnforceable {
-                engine: caps.name,
-            }));
+            return Err(
+                self.refuse(SandboxError::NetworkPolicyNotEnforceable { engine: caps.name })
+            );
         }
         self.engine
             .verify_local_proxy(proxy_addr)
