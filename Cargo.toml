@@ -10,6 +10,7 @@ members = [
     "crates/judge-orchestrator",
     "crates/sandbox-runner",
     "crates/sandbox-windows",
+    "crates/hilo-netguard",
     "crates/cloud-service",
     "apps/desktop-tauri/src-tauri",
 ]
@@ -45,6 +46,7 @@ context-engine = { path = "crates/context-engine" }
 judge-orchestrator = { path = "crates/judge-orchestrator" }
 sandbox-runner = { path = "crates/sandbox-runner" }
 sandbox-windows = { path = "crates/sandbox-windows" }
+hilo-netguard = { path = "crates/hilo-netguard" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

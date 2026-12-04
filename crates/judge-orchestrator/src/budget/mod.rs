@@ -101,18 +101,6 @@ pub struct BudgetReservationGuard {
 }
 
 impl BudgetReservationGuard {
-    /// One durable frame closes the outbox and charges its spending, avoiding a crash gap.
-    pub(crate) fn settle(
-        self,
-        key: &str,
-        outcome: crate::IntentOutcome,
-        actual: BudgetUsage,
-        now: Millis,
-    ) -> Result<(), BudgetError> {
-        self.repository
-            .settle_budget(&self.lease, self.id, key, outcome, actual, now)
-    }
-
     /// Charges what the call actually used and releases the rest of the reservation.
     pub fn commit(self, actual: BudgetUsage, now: Millis) -> Result<(), BudgetError> {
         self.repository

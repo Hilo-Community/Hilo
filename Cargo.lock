@@ -3246,6 +3246,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hilo-netguard"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hkdf"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3964,6 +3972,8 @@ dependencies = [
 name = "judge-orchestrator"
 version = "0.1.0"
 dependencies = [
+ "agent-gateway",
+ "agent-registry",
  "bincode",
  "blake3",
  "constant_time_eq",
@@ -3972,6 +3982,7 @@ dependencies = [
  "host-core",
  "path-util",
  "sandbox-runner",
+ "sandbox-windows",
  "serde",
  "serde_json",
  "tempfile",
@@ -6300,6 +6311,7 @@ dependencies = [
 name = "sandbox-runner"
 version = "0.1.0"
 dependencies = [
+ "hilo-netguard",
  "path-util",
  "portable-pty",
  "rustix",
@@ -6316,6 +6328,7 @@ dependencies = [
 name = "sandbox-windows"
 version = "0.1.0"
 dependencies = [
+ "hilo-netguard",
  "windows-sys 0.61.2",
 ]
 

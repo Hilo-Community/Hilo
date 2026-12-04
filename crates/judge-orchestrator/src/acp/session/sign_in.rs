@@ -88,7 +88,7 @@ impl Session {
         let terminal = self.login_terminal.clone();
         let events = self.host.events.clone();
         let limit = self.base_spec.limits.max_output_bytes;
-        self.restart_readers.push(thread::spawn(move || {
+        self.readers.push(thread::spawn(move || {
             let mut bytes = 0u64;
             let mut buffer = [0u8; 4096];
             while let Ok(count) = output.read(&mut buffer) {
@@ -116,8 +116,9 @@ impl Session {
         }
         let spawned = spawn_agent(&self.host, &self.base_spec, "launch-after-login")?;
         self.connection = spawned.connection;
+        self.stderr_tail = spawned.stderr_tail;
         *self.executor.agent.lock().expect("agent lock") = Some(spawned.child);
-        self.restart_readers.extend(spawned.readers);
+        self.readers.extend(spawned.readers);
         self.seen.clear();
         Ok(())
     }

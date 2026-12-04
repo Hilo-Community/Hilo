@@ -38,6 +38,9 @@ pub struct InstalledAgent {
     pub name: String,
     pub version: String,
     pub distribution: String,
+    pub connection_state: crate::accounts::AcpConnectionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_detail: Option<String>,
 }
 
 impl From<&Installation> for InstalledAgent {
@@ -48,6 +51,8 @@ impl From<&Installation> for InstalledAgent {
             name: installation.name.clone(),
             version: installation.version.clone(),
             distribution: installation.distribution.clone(),
+            connection_state: crate::accounts::AcpConnectionState::Disconnected,
+            connection_detail: None,
         }
     }
 }

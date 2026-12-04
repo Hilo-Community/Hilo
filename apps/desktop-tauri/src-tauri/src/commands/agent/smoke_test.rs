@@ -63,7 +63,6 @@ fn installed_gateway_transport_smoke() {
             .push(path.parent().unwrap().to_path_buf());
     }
     let state = crate::state::test_state(data.path());
-    let metrics = runtime.gateway.as_ref().unwrap().metrics();
     let mut spec = task_spec("installed-smoke", &root, "fixture".into());
     spec.policy.network_allowed = true;
     let (repository, lease, signed, authority) = start_task(&state, spec).unwrap();
@@ -72,11 +71,7 @@ fn installed_gateway_transport_smoke() {
     let runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink)).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let host = AcpHost {
-        session_resources: runtime
-            .gateway
-            .into_iter()
-            .map(|gateway| Box::new(gateway) as Box<dyn Send>)
-            .collect(),
+        session_resources: Vec::new(),
         gate,
         worktree_root: root.clone(),
         repository,
@@ -85,13 +80,16 @@ fn installed_gateway_transport_smoke() {
         authority,
         runner: Arc::from(runner),
         text: Arc::new(HostText {
-            root,
+            root: root.clone(),
             bridge: state.bridge.clone(),
             mcp: Mutex::new(None),
             pending: None,
             _task: None,
         }),
         shared_read_only_paths: vec![],
+        toolchain: Arc::new(
+            ToolchainResolver::host_default(&root).expect("host default toolchain"),
+        ),
         clock: Arc::new(now),
         events: Arc::new(move |event| {
             let _ = tx.send(event);
@@ -99,6 +97,8 @@ fn installed_gateway_transport_smoke() {
         // The smoke test checks the launch only: it has no task store for the local MCP server.
         mcp_relay: None,
         prompt_context: None,
+        credentials: runtime.credential_provider,
+        test_mock_upstream: None,
     };
     let mut session = AcpSessionSupervisor::start(
         host,
@@ -152,7 +152,7 @@ fn installed_gateway_transport_smoke() {
             }
             AcpEvent::Stopped { reason, .. } => {
                 eprintln!("{agent_id}: {reason}");
-                let traffic = metrics.snapshot();
+                let traffic = session.gateway_metrics().unwrap();
                 eprintln!("{agent_id}: gateway evidence: {traffic:?}");
                 let reason = reason.to_lowercase();
                 assert!(
@@ -165,7 +165,7 @@ fn installed_gateway_transport_smoke() {
                 break;
             }
             AcpEvent::Update { update } if update["sessionUpdate"] == "turn_complete" => {
-                let traffic = metrics.snapshot();
+                let traffic = session.gateway_metrics().unwrap();
                 eprintln!(
                     "{agent_id}: turn completed; session-ready={ready}; gateway={traffic:?}; stopReason={}",
                     update["stopReason"]

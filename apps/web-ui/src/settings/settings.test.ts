@@ -350,12 +350,12 @@ describe("agent registry panel", () => {
     panel.destroy();
   });
 
-  it("offers only Unlink for the account, asking before it signs the agent out", async () => {
+  it("toggles Account configuration and Unlink confirmation on installed agent cards", async () => {
     const fake = fakeHost(listing([agent("a")], [installed("a")]));
     const account = {
       status: vi.fn(async () => ({
         preferences: { mode: "auto", provider: null, methodId: null, extraAllowedHosts: [] },
-        providers: [],
+        providers: [{ id: "github", name: "GitHub", keySaved: false }],
         authMethods: [],
         knownProfile: true,
       })),
@@ -366,10 +366,21 @@ describe("agent registry panel", () => {
     const panel = new AgentRegistryPanel(document, { ...fake.host, account });
     document.body.append(panel.element);
     await settle();
-    expect(buttons(panel.element, "Account A")).toHaveLength(0);
-    expect(panel.element.textContent).not.toContain("API key");
+
+    expect(buttons(panel.element, "Account A")).toHaveLength(1);
+    expect(buttons(panel.element, "Unlink A")).toHaveLength(1);
+
+    click(panel.element, "Account A");
+    await settle();
+    expect(buttons(panel.element, "Account A")[0]?.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.element.querySelector('input[aria-label="GitHub API key"]')).not.toBeNull();
+
+    // Opening Unlink closes Account and still asks for confirmation before signing out.
     click(panel.element, "Unlink A");
     await settle();
+    expect(buttons(panel.element, "Account A")[0]?.getAttribute("aria-expanded")).toBe("false");
+    expect(buttons(panel.element, "Unlink A")[0]?.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.element.querySelector('input[aria-label="GitHub API key"]')).toBeNull();
     expect(account.signOut).not.toHaveBeenCalled();
     const confirm = [
       ...panel.element.querySelectorAll<HTMLButtonElement>(".hilo-agent-account button"),

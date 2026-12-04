@@ -191,6 +191,19 @@ impl Transport {
             }) {
                 return Ok(Some((&load.owner, SessionPacket::HistoryReplay)));
             }
+            let is_startup_metadata = matches!(
+                params["update"]["sessionUpdate"].as_str(),
+                Some("config_option_update" | "available_commands_update" | "current_mode_update")
+            );
+            if is_startup_metadata {
+                let mut new_requests = self
+                    .outgoing
+                    .values()
+                    .filter(|pending| pending.method == "session/new");
+                if let (Some(new_req), None) = (new_requests.next(), new_requests.next()) {
+                    return Ok(Some((&new_req.owner, SessionPacket::HistoryReplay)));
+                }
+            }
         }
         Err(bad(&format!("wrong session for {method}")))
     }

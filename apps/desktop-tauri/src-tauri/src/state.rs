@@ -37,6 +37,8 @@ pub(crate) struct DesktopAppState {
     pub(crate) login_urls: Mutex<HashMap<u32, String>>,
     /// The ACP agent registry of the Settings screen, opened on first use.
     pub(crate) agent_registry: Mutex<Option<Arc<agent_registry::AgentRegistry>>>,
+    /// Shared durable task repository (`LOT-013` / `LOT 14-D`), opened on first use.
+    pub(crate) agent_tasks: Mutex<Option<Arc<judge_orchestrator::TaskStateRepository>>>,
     /// Verified OS sandbox runner, self-tested once on first use.
     pub(crate) sandbox_runner: Mutex<Option<Arc<dyn sandbox_runner::SandboxRunner>>>,
     /// Serializes account resets against session startup/home provisioning.
@@ -109,6 +111,7 @@ impl DesktopAppState {
             next_agent_id: AtomicU32::new(1),
             login_urls: Mutex::new(HashMap::new()),
             agent_registry: Mutex::new(None),
+            agent_tasks: Mutex::new(None),
             sandbox_runner: Mutex::new(None),
             agent_account_lock: Mutex::new(()),
             workspace_root: Mutex::new(None),
@@ -143,6 +146,30 @@ impl DesktopAppState {
     /// Where the user's trust decisions are kept (survives restarts).
     pub(crate) fn trust_store_path(&self) -> PathBuf {
         self.app_data_dir.join(WORKSPACE_TRUST_STORE_FILENAME)
+    }
+
+    /// Where bounded, encrypted/0600 dormant `ProposedEdit` batches live (`LOT 14-D`).
+    pub(crate) fn dormant_proposals_dir(&self) -> PathBuf {
+        self.app_data_dir.join("dormant-proposals")
+    }
+
+    /// Shared `TaskStateRepository` for ACP sessions and post-crash intent reconciliation.
+    pub(crate) fn task_repository(
+        &self,
+    ) -> Result<Arc<judge_orchestrator::TaskStateRepository>, String> {
+        let mut slot = self
+            .agent_tasks
+            .lock()
+            .map_err(|_| "agent task repository lock poisoned".to_string())?;
+        if let Some(repo) = slot.as_ref() {
+            return Ok(Arc::clone(repo));
+        }
+        let repo = Arc::new(
+            judge_orchestrator::TaskStateRepository::open(self.app_data_dir.join("agent-tasks"))
+                .map_err(|e| e.to_string())?,
+        );
+        *slot = Some(Arc::clone(&repo));
+        Ok(repo)
     }
 
     /// The shared local listener Claude Code's own status hooks call into, started on first use.

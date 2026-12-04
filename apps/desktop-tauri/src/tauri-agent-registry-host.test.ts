@@ -33,6 +33,8 @@ it("bridges local registry changes and Settings Open requests and releases liste
   expect(open).toHaveBeenCalledWith(agent);
   await host.open?.("codex-acp");
   expect(invoke).toHaveBeenCalledWith("agent_registry_open_command", { agentId: "codex-acp" });
+  await host.account?.startNetguard?.();
+  expect(invoke).toHaveBeenCalledWith("agent_netguard_start_command", undefined);
   stopChange?.();
   stopOpen?.();
   expect(events.stop).toHaveBeenCalledTimes(2);

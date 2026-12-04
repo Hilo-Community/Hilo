@@ -10,11 +10,15 @@ pub(crate) use summary::MAX_SUMMARY_BYTES;
 use crate::{
     budget::{BudgetError, BudgetLedger, BudgetUsage},
     policy::{call_digest, Decision, PolicyEngine, SignedApproval, SignedTaskSpec},
-    IntentOutcome, Lease, Millis, RepositoryError, TaskStateRepository,
+    DurableIntentRecord, IntentOutcome, Lease, Millis, ReconciliationResolution, RepositoryError,
+    TaskStateRepository,
 };
 use host_core::{TaskState, ToolCall};
 use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
+
+const RECONCILIATION_LEASE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum BrokerError {
@@ -32,6 +36,17 @@ pub enum BrokerError {
     IdempotencyConflict,
 }
 
+/// Parameters for explicitly reconciling an uncertain `ToolBroker` intent (`LOT 14-D`).
+#[derive(Debug, Clone)]
+pub struct ReconcileRequest<'a> {
+    pub task_id: &'a str,
+    pub actor: &'a str,
+    pub idempotency_key: &'a str,
+    pub resolution: ReconciliationResolution,
+    pub summary: String,
+    pub after_all_settled: Option<TaskState>,
+}
+
 pub struct ToolBroker {
     repository: Arc<TaskStateRepository>,
     policy: PolicyEngine,
@@ -47,20 +62,24 @@ impl ToolBroker {
         executor: Arc<dyn ToolExecutor>,
         clock: Arc<dyn Fn() -> Millis + Send + Sync>,
     ) -> Self {
-        Self {
+        let broker = Self {
             repository,
             policy,
             executor,
             clock,
-        }
+        };
+        // Invariant #1: intents found InFlight / RequiresReconciliation at startup stay strictly
+        // in reconciliation; the broker never re-executes them automatically.
+        let _ = broker.reconciliations();
+        broker
     }
 
     /// Runs one tool call for the task, at most once.
     ///
     /// Order: policy; idempotency (a settled call returns its stored outcome without spending);
-    /// budget reservation; durable intent; execution; one durable record of outcome and spending.
-    /// A failure after the intent leaves it pending for reconciliation, unless the executor
-    /// proves nothing ran ([`ExecutionError::NotStarted`]).
+    /// durable budget reservation + `InFlight` intent; execution; one durable record of outcome
+    /// and spending. A failure after the intent leaves it pending for reconciliation, unless the
+    /// executor proves nothing ran ([`ExecutionError::NotStarted`]).
     pub fn execute(
         &self,
         lease: &Lease,
@@ -85,7 +104,7 @@ impl ToolBroker {
             )));
         }
         // Before any spending: replaying a settled call must not reserve budget (and so can
-        // never pause the task). A key recorded meanwhile is caught by `record_intent` below.
+        // never pause the task). A key recorded meanwhile is caught by `begin_in_flight_intent`.
         let digest = call_digest(call)?;
         if snapshot
             .call_digests
@@ -106,9 +125,8 @@ impl ToolBroker {
             ..estimate
         };
         let ledger = BudgetLedger::new(self.repository.clone(), lease.clone());
-        let guard = ledger.reserve_before_call(estimate, now)?;
         self.repository
-            .record_intent(lease, &call.idempotency_key, &digest, now)?;
+            .begin_in_flight_intent(lease, call, &digest, estimate, now)?;
         let report = match self.executor.execute(&signed.spec, call, estimate) {
             Ok(report) => report,
             Err(ExecutionError::NotStarted(reason)) => {
@@ -118,7 +136,8 @@ impl ToolBroker {
                     summary: format!("not started: {reason}"),
                 };
                 let finished = now.max((self.clock)());
-                guard.settle(
+                self.repository.settle_in_flight_intent(
+                    lease,
                     &call.idempotency_key,
                     outcome,
                     BudgetUsage::default(),
@@ -126,7 +145,7 @@ impl ToolBroker {
                 )?;
                 return Err(ExecutionError::NotStarted(reason).into());
             }
-            // The action may have happened: its intent stays pending for reconciliation.
+            // The action may have happened: its intent and reserved budget stay locked for reconciliation.
             Err(error) => return Err(error.into()),
         };
         let finished = now.max((self.clock)());
@@ -135,7 +154,13 @@ impl ToolBroker {
             ..report.actual
         };
         let outcome = summary::bounded(report.outcome);
-        guard.settle(&call.idempotency_key, outcome.clone(), actual, finished)?;
+        self.repository.settle_in_flight_intent(
+            lease,
+            &call.idempotency_key,
+            outcome.clone(),
+            actual,
+            finished,
+        )?;
         if !outcome.succeeded {
             let signature = report
                 .failure_signature
@@ -157,5 +182,55 @@ impl ToolBroker {
     /// Recovery stays in the repository's human reconciliation flow; this broker never retries.
     pub fn state(&self, task_id: &str) -> Option<TaskState> {
         self.repository.snapshot(task_id).map(|s| s.state)
+    }
+
+    /// Every durable intent currently awaiting human reconciliation (`RequiresReconciliation`).
+    #[must_use]
+    pub fn reconciliations(&self) -> Vec<(String, DurableIntentRecord)> {
+        self.repository.pending_reconciliations()
+    }
+
+    /// Settles one `RequiresReconciliation` intent as `ReconciledCompleted` or `ReconciledAborted`,
+    /// atomically releasing its locked budget reservation and freeing the reconciliation lease.
+    /// When `request.after_all_settled` is `Some(next)` (e.g. `TaskState::Running` or
+    /// `TaskState::Cancelled`) and no other intent remains pending on `task_id`, transitions the
+    /// task before releasing the lease.
+    pub fn reconcile_intent(
+        &self,
+        request: ReconcileRequest<'_>,
+        now: Millis,
+    ) -> Result<IntentOutcome, BrokerError> {
+        let lease = self.repository.acquire_lease(
+            request.task_id,
+            request.actor,
+            RECONCILIATION_LEASE_TTL,
+            now,
+        )?;
+        let result = (|| -> Result<IntentOutcome, RepositoryError> {
+            let outcome = self.repository.reconcile_intent(
+                &lease,
+                request.idempotency_key,
+                request.resolution,
+                request.summary,
+                now,
+            )?;
+            let all_settled = self
+                .repository
+                .snapshot(request.task_id)
+                .is_some_and(|s| s.pending_intents.is_empty());
+            if all_settled {
+                if let Some(target_state) = request.after_all_settled {
+                    self.repository.transition(
+                        &lease,
+                        target_state,
+                        "reconciled uncertain external intents",
+                        now,
+                    )?;
+                }
+            }
+            Ok(outcome)
+        })();
+        let _ = self.repository.release_lease(&lease, now);
+        result.map_err(BrokerError::from)
     }
 }

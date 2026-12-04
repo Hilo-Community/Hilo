@@ -326,6 +326,10 @@ impl OsSandboxEngine for SeatbeltEngine {
         }
     }
 
+    fn supports_interactive_terminal(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     fn self_test(&self) -> Result<(), SandboxError> {
         if !cfg!(target_os = "macos") {
             return Err(SandboxError::unavailable("Seatbelt exists only on macOS"));
@@ -343,6 +347,102 @@ impl OsSandboxEngine for SeatbeltEngine {
             r#"/usr/bin/nc -z -w 1 127.0.0.1 "$PORT" > /dev/null 2>&1 && exit 26"#,
             |_| None,
         )
+    }
+
+    fn verify_local_proxy(&self, allowed_proxy: std::net::SocketAddr) -> Result<(), SandboxError> {
+        use crate::spec::SandboxSpec;
+        use crate::supervisor::{
+            new_run_id, run_to_completion, SandboxedChild, Termination, TmpDir,
+        };
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        if !cfg!(target_os = "macos") {
+            return Err(SandboxError::unavailable("Seatbelt exists only on macOS"));
+        }
+        if !self.sandbox_exec.is_file() {
+            return Err(SandboxError::unavailable(format!(
+                "{} is not available",
+                self.sandbox_exec.display()
+            )));
+        }
+        if allowed_proxy.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            || allowed_proxy.port() == 0
+        {
+            return Err(SandboxError::InvalidSpec(
+                "Seatbelt proxy self-test requires 127.0.0.1:<port>".into(),
+            ));
+        }
+
+        let unavailable = |reason: &str| {
+            SandboxError::unavailable(format!("Seatbelt local-proxy self-test failed: {reason}"))
+        };
+        let io_err = |err: std::io::Error| unavailable(&err.to_string());
+
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .map_err(io_err)?
+            .join(format!("hilo-proxy-probe-{}", new_run_id()));
+        std::fs::create_dir_all(&base).map_err(io_err)?;
+        let _cleanup = Cleanup(base.clone());
+
+        let forbidden = std::net::TcpListener::bind("127.0.0.1:0").map_err(io_err)?;
+        forbidden.set_nonblocking(true).map_err(io_err)?;
+        let forbidden_port = forbidden.local_addr().map_err(io_err)?.port();
+
+        let mut spec = SandboxSpec::new(&base, "/bin/sh");
+        spec.worktree_read_only = true;
+        spec.network = NetworkPolicy::LocalProxyOnly(allowed_proxy);
+        spec.limits.wall_timeout = Duration::from_secs(10);
+        spec.limits.max_output_bytes = 16 * 1024;
+        spec.args = vec![
+            "-c".into(),
+            "[ -x /usr/bin/nc ] || exit 13\n\
+             /usr/bin/nc -z -w 2 127.0.0.1 \"$1\" >/dev/null 2>&1 || exit 14\n\
+             /usr/bin/nc -z -w 1 127.0.0.1 \"$2\" >/dev/null 2>&1 && exit 26\n\
+             exit 0"
+                .into(),
+            "proxy-probe".into(),
+            allowed_proxy.port().to_string().into(),
+            forbidden_port.to_string().into(),
+        ];
+
+        let outcome = (|| {
+            let mut validated = spec.validate()?;
+            let tmp = TmpDir::create(&validated.worktree_root)?;
+            validated.tmp_dir = tmp.path().to_path_buf();
+            validated.run_id = new_run_id();
+            let launch = self.prepare(&validated)?;
+            let mut child = SandboxedChild::spawn_prepared(launch, tmp, None, false, None)?;
+            run_to_completion(&mut child, &spec.limits)
+        })()
+        .map_err(|e| unavailable(&e.to_string()))?;
+
+        if forbidden.accept().is_ok() {
+            return Err(unavailable(
+                "sandboxed probe connected to a forbidden loopback port",
+            ));
+        }
+        match outcome.termination {
+            Termination::Exited { code: Some(0), .. } => Ok(()),
+            Termination::Exited { code: Some(13), .. } => {
+                Err(unavailable("/usr/bin/nc is missing inside the sandbox"))
+            }
+            Termination::Exited { code: Some(14), .. } => Err(unavailable(
+                "sandboxed probe could not reach the allowed loopback proxy port",
+            )),
+            Termination::Exited { code: Some(26), .. } => Err(unavailable(
+                "sandboxed probe reached an unauthorized loopback port",
+            )),
+            other => Err(unavailable(&format!(
+                "proxy probe did not complete cleanly: {other:?}"
+            ))),
+        }
     }
 
     fn prepare(&self, spec: &ValidatedSpec) -> Result<Launch, SandboxError> {

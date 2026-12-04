@@ -1,7 +1,12 @@
 //! Unix supervision: the process leads its own group, signalled through `rustix`'s safe API, and
-//! an orphan watchdog kills the group if the Host disappears. A process that leaves the group
-//! (`setsid`) is not reached by this layer; the Linux engine adds a PID namespace for that.
+//! an orphan watchdog kills the group if the Host disappears. On Linux, `BubblewrapEngine` adds
+//! `--unshare-pid` (`CLONE_NEWPID`) + `--die-with-parent`, so even descendants calling `setsid()`
+//! die with the PID namespace. On macOS (no PID namespace), `kill_descendants_of` walks the
+//! process tree via `/bin/ps` before reaping to catch single-level `setsid()` children; a
+//! double-forked daemon whose intermediate parent already exited before `kill` reparents to
+//! PID 1 (`launchd`) and remains the documented macOS kernel boundary.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -16,6 +21,53 @@ pub(super) fn kill_process_group(group: u32) -> bool {
         .ok()
         .and_then(Pid::from_raw)
         .is_some_and(|group| kill_process_group(group, Signal::KILL).is_ok())
+}
+
+/// Best-effort descendant tree walk for Unix hosts without PID namespaces (notably macOS):
+/// collects every descendant PID of `root_pid` and sends `SIGKILL` directly, catching children
+/// that moved into a new session (`setsid`) while `root_pid` (or an intermediate ancestor) is
+/// still in the process table.
+fn kill_descendants_of(root_pid: u32) {
+    use rustix::process::{kill_process, Pid, Signal};
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-Ao", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let mut children_by_ppid: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(pid), Some(ppid)) = (
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+            parts.next().and_then(|s| s.parse::<u32>().ok()),
+        ) else {
+            continue;
+        };
+        children_by_ppid.entry(ppid).or_default().push(pid);
+    }
+    let mut stack = vec![root_pid];
+    let mut descendants = Vec::new();
+    while let Some(parent) = stack.pop() {
+        if let Some(kids) = children_by_ppid.get(&parent) {
+            for &kid in kids {
+                if kid != root_pid && !descendants.contains(&kid) {
+                    descendants.push(kid);
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    for pid in descendants {
+        if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
 }
 
 /// Kills a process group if the Host dies abruptly, when no destructor runs: a tiny `sh` blocks
@@ -83,8 +135,11 @@ impl Backend {
         self.child.wait()
     }
 
-    /// Kills the whole group and reaps the process.
+    /// Kills the whole group (and any `setsid` descendants still rooted at `child`) and reaps.
     pub(super) fn kill_and_reap(&mut self) {
+        // Walk descendants before killing/reaping the leader so `setsid` children are still
+        // reachable via their `ppid` chain.
+        kill_descendants_of(self.child.id());
         // Not reaped yet, so the pid (and group id) still belongs to our child.
         if !kill_process_group(self.child.id()) {
             let _ = self.child.kill();
@@ -92,8 +147,9 @@ impl Backend {
         let _ = self.child.wait();
     }
 
-    /// The process is gone: kills whatever it left running in its group, and stops watching.
+    /// The process is gone: kills whatever it left running in its group or subtree, and stops watching.
     pub(super) fn clean_up(&mut self) {
+        kill_descendants_of(self.child.id());
         kill_process_group(self.child.id());
         if let Some(watchdog) = self.watchdog.take() {
             watchdog.stop();

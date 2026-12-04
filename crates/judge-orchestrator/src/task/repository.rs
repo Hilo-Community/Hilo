@@ -9,7 +9,10 @@ use std::time::Duration;
 use host_core::{TaskSpec, TaskState};
 
 use super::journal::Journal;
-use super::record::{apply, new_snapshot, IntentOutcome, Record, TaskSnapshot};
+use super::record::{
+    apply, new_snapshot, DurableIntentRecord, DurableIntentState, IntentOutcome,
+    ReconciliationResolution, Record, TaskSnapshot,
+};
 use super::state::Task;
 use super::transitions;
 use super::{Lease, Millis, RepositoryError};
@@ -64,7 +67,7 @@ impl TaskStateRepository {
             let Some(task_id) = journal_task_id(&path) else {
                 continue;
             };
-            let (journal, records) = Journal::open::<Record>(&path)?;
+            let (mut journal, records) = Journal::open::<Record>(&path)?;
             let mut records = records.into_iter();
             let Some(Record::Created { spec, .. }) = records.next() else {
                 return Err(RepositoryError::MissingCreation { task_id });
@@ -74,6 +77,22 @@ impl TaskStateRepository {
                 apply(&mut snapshot, record);
             }
             snapshot.lease = None;
+            if !snapshot.state.is_terminal() && !snapshot.pending_intents.is_empty() {
+                let has_in_flight = snapshot
+                    .durable_intents
+                    .values()
+                    .any(|entry| entry.state == DurableIntentState::InFlight);
+                if has_in_flight || snapshot.state != TaskState::NeedsReconciliation {
+                    let keys: Vec<String> = snapshot.pending_intents.keys().cloned().collect();
+                    let record = Record::IntentsFlaggedForReconciliation {
+                        keys,
+                        from: snapshot.state,
+                        at: 0,
+                    };
+                    journal.append(&record)?;
+                    apply(&mut snapshot, record);
+                }
+            }
             tasks.insert(
                 task_id,
                 Task {
@@ -339,6 +358,25 @@ impl TaskStateRepository {
         outcome: IntentOutcome,
         now: Millis,
     ) -> Result<(), RepositoryError> {
+        let resolution = if outcome.succeeded {
+            ReconciliationResolution::ReconciledCompleted
+        } else {
+            ReconciliationResolution::ReconciledAborted
+        };
+        let _ = self.reconcile_intent(lease, idempotency_key, resolution, outcome.summary, now)?;
+        Ok(())
+    }
+
+    /// Explicitly transitions a `RequiresReconciliation` intent to `ReconciledCompleted` or
+    /// `ReconciledAborted`, atomically settling or releasing its locked budget reservation.
+    pub fn reconcile_intent(
+        &self,
+        lease: &Lease,
+        idempotency_key: &str,
+        resolution: ReconciliationResolution,
+        summary: String,
+        now: Millis,
+    ) -> Result<IntentOutcome, RepositoryError> {
         self.with_task(lease.task_id(), |task| {
             task.check_live()?;
             task.check_lease(lease, now)?;
@@ -348,14 +386,82 @@ impl TaskStateRepository {
             if !task.snapshot.pending_intents.contains_key(idempotency_key) {
                 return Err(RepositoryError::UnknownIntent(idempotency_key.to_string()));
             }
-            task.commit(Record::IntentResolved {
+            let reserved = task
+                .snapshot
+                .durable_intents
+                .get(idempotency_key)
+                .map_or(crate::budget::BudgetUsage::default(), |entry| {
+                    entry.reserved_budget
+                });
+            let (outcome, charged_usage) = match resolution {
+                ReconciliationResolution::ReconciledCompleted => (
+                    IntentOutcome {
+                        succeeded: true,
+                        summary,
+                    },
+                    reserved,
+                ),
+                ReconciliationResolution::ReconciledAborted => (
+                    IntentOutcome {
+                        succeeded: false,
+                        summary,
+                    },
+                    crate::budget::BudgetUsage::default(),
+                ),
+            };
+            task.commit(Record::IntentReconciled {
                 generation: lease.generation(),
                 key: idempotency_key.to_string(),
-                outcome,
-                reconciled_by_human: true,
+                resolution,
+                outcome: outcome.clone(),
+                charged_usage,
+                at: now,
+            })?;
+            Ok(outcome)
+        })
+    }
+
+    /// Releases an active lease cleanly after reconciliation so no quota or worker slot leaks.
+    pub fn release_lease(&self, lease: &Lease, now: Millis) -> Result<(), RepositoryError> {
+        self.with_task(lease.task_id(), |task| {
+            if task.snapshot.state.is_terminal() {
+                return Ok(());
+            }
+            task.check_lease(lease, now)?;
+            task.commit(Record::LeaseReleased {
+                generation: lease.generation(),
                 at: now,
             })
         })
+    }
+
+    /// Lists every unresolved intent currently awaiting human reconciliation across all live tasks.
+    #[must_use]
+    pub fn pending_reconciliations(&self) -> Vec<(String, DurableIntentRecord)> {
+        let tasks = self.tasks();
+        let mut items = Vec::new();
+        for (task_id, task) in tasks.iter() {
+            if task.snapshot.state != TaskState::NeedsReconciliation {
+                continue;
+            }
+            for intent in task.snapshot.durable_intents.values() {
+                if matches!(
+                    intent.state,
+                    DurableIntentState::RequiresReconciliation | DurableIntentState::InFlight
+                ) && task
+                    .snapshot
+                    .pending_intents
+                    .contains_key(&intent.idempotency_key)
+                {
+                    items.push((task_id.clone(), intent.clone()));
+                }
+            }
+        }
+        items.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.idempotency_key.cmp(&b.1.idempotency_key))
+        });
+        items
     }
 }
 

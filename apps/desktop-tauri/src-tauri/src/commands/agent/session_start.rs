@@ -353,8 +353,7 @@ pub(super) fn start_task(
     ),
     String,
 > {
-    let repository = TaskStateRepository::open(state.app_data_dir.join("agent-tasks"))
-        .map_err(|e| e.to_string())?;
+    let repository = state.task_repository()?;
     let authority = Arc::new(HostAuthority::new().map_err(|e| e.to_string())?);
     let signed = authority
         .sign_task(spec.clone())
@@ -375,7 +374,7 @@ pub(super) fn start_task(
             .transition(&lease, next, "Host started ACP session", now())
             .map_err(|e| e.to_string())?;
     }
-    Ok((Arc::new(repository), lease, signed, authority))
+    Ok((repository, lease, signed, authority))
 }
 
 pub(super) fn sandbox_runner(
@@ -452,28 +451,27 @@ pub(super) fn start_session(
 
     // Keep the path stable for ACP session recovery. Each launch still gets a fresh snapshot
     // and a fresh policy task and lease. No path supplied by the webview is used.
-    let worktree_slot = conversation_id
-        .filter(|chat| {
-            !chat.is_empty()
-                && chat.len() <= 64
-                && chat
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .map(|chat| {
-            let mut hash = blake3::Hasher::new();
-            hash.update(root.as_os_str().as_encoded_bytes());
-            hash.update(b"\0");
-            hash.update(installation_id.as_bytes());
-            hash.update(b"\0");
-            hash.update(chat.as_bytes());
-            let prefix = if installed_agent_id == "github-copilot-cli" {
-                "copilot"
-            } else {
-                "acp-chat"
-            };
-            format!("{prefix}-{}", &hash.finalize().to_hex().as_str()[..48])
-        });
+    let valid_conversation = conversation_id.filter(|chat| {
+        !chat.is_empty()
+            && chat.len() <= 64
+            && chat
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    let worktree_slot = valid_conversation.as_ref().map(|chat| {
+        let mut hash = blake3::Hasher::new();
+        hash.update(root.as_os_str().as_encoded_bytes());
+        hash.update(b"\0");
+        hash.update(installation_id.as_bytes());
+        hash.update(b"\0");
+        hash.update(chat.as_bytes());
+        let prefix = if installed_agent_id == "github-copilot-cli" {
+            "copilot"
+        } else {
+            "acp-chat"
+        };
+        format!("{prefix}-{}", &hash.finalize().to_hex().as_str()[..48])
+    });
     let resume_session_id =
         resume_session_id.filter(|id| worktree_slot.is_some() && !id.is_empty() && id.len() < 256);
     let persistent_worktree = worktree_slot.is_some();
@@ -485,6 +483,17 @@ pub(super) fn start_session(
     }
     let mut task = provision_at(&state, &root, id, worktree_slot.clone())?;
     crate::commands::judge::register_agent_chat(&state, id, chat, Some(task.worktree.clone()));
+    crate::commands::judge::register_agent_cycle(
+        &state,
+        id,
+        crate::commands::judge::ProposalCycleMeta {
+            set_id: format!("set-{}", task.task_id),
+            conversation_id: valid_conversation,
+            task_id: task.task_id.clone(),
+            installed_agent_id: installed_agent_id.clone(),
+            workspace_root: root.clone(),
+        },
+    );
     launch.read_only_paths.extend(shareable_toolchain_paths(
         &runtime.read_only_paths,
         &task.worktree,
@@ -501,13 +510,15 @@ pub(super) fn start_session(
             .environment
             .insert(CARGO_TARGET_DIR.into(), target.into_os_string());
     }
+    let toolchain =
+        Arc::new(ToolchainResolver::host_default(&task.worktree).map_err(|e| e.to_string())?);
     // A program inside the workspace runs from the task snapshot, not from the live workspace.
     let program = launch.program;
     let program = program
         .strip_prefix(&root)
         .map_or_else(|_| program.clone(), |p| task.worktree.join(p));
     let mut spec = task_spec(&task.task_id, &root, task.checkpoint);
-    spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::Proxy { .. });
+    spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::ProviderOnly { .. });
     let (repository, lease, signed, authority) = start_task(&state, spec)?;
     let runner = sandbox_runner(&state)?;
     let mut text = workspace_text(&state, root, task.files)?;
@@ -515,22 +526,18 @@ pub(super) fn start_session(
     text.pending = Some(Box::new(move |path| {
         crate::commands::judge::pending_text(&judge_app.state::<DesktopAppState>(), id, path)
     }));
-    // The agent can reach only the gateway's loopback port, so the local MCP server is served
-    // there, behind its own token; every request still goes through the session's broker.
-    let mcp_relay = runtime.gateway.as_ref().map(|gateway| {
-        let slot = gateway.mcp_relay();
-        McpRelay {
-            url: slot.url().to_owned(),
-            authorization: slot.authorization(),
-            install: Box::new(move |handler| slot.install(handler)),
-        }
-    });
+    // When `runtime.network` is `ProviderOnly` with Host-mediated credentials, `AcpSessionSupervisor`
+    // starts the unified L7 `AgentGateway` on `127.0.0.1:<ephemeral>` and installs both
+    // `/provider/...` and `/hilo-mcp` behind separate session tokens, governed by `ToolBroker`.
+    let has_mcp = matches!(
+        (&runtime.network, &runtime.credentials),
+        (
+            AgentNetwork::ProviderOnly { .. },
+            AgentCredentials::HostMediated { .. }
+        )
+    );
     let host = AcpHost {
-        session_resources: runtime
-            .gateway
-            .into_iter()
-            .map(|gateway| Box::new(gateway) as Box<dyn Send>)
-            .collect(),
+        session_resources: Vec::new(),
         gate: gate.clone(),
         worktree_root: task.worktree,
         repository,
@@ -540,6 +547,7 @@ pub(super) fn start_session(
         runner,
         text: Arc::new(text),
         shared_read_only_paths: task.shared_packages,
+        toolchain,
         clock: Arc::new(now),
         events: Arc::new(event_sink(
             app.clone(),
@@ -550,8 +558,10 @@ pub(super) fn start_session(
             login_hosts.clone(),
             events,
         )),
-        prompt_context: Some(prompt_context(mcp_relay.is_some())),
-        mcp_relay,
+        mcp_relay: None,
+        prompt_context: Some(prompt_context(has_mcp)),
+        credentials: runtime.credential_provider,
+        test_mock_upstream: None,
     };
     let home_dir = runtime.home.clone();
     let launch = AcpLaunch {

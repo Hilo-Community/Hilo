@@ -41,6 +41,18 @@ pub trait SandboxRunner: Send + Sync {
             "interactive sandboxed login is unavailable on this engine",
         ))
     }
+
+    /// Pre-spawn self-test mandatory before launching any `ProviderOnly` session: proves that the
+    /// backend locks outbound traffic exclusively to `proxy_addr` (`127.0.0.1:<port>`) and blocks
+    /// any other port. Default is fail-closed so unverified runners cannot open provider egress.
+    fn verify_local_proxy_isolation(
+        &self,
+        _proxy_addr: std::net::SocketAddr,
+    ) -> Result<(), SandboxError> {
+        Err(SandboxError::NetworkPolicyNotEnforceable {
+            engine: "unverified-runner",
+        })
+    }
 }
 
 /// A runner over the isolation mechanism of the current OS.
@@ -155,8 +167,7 @@ struct Prepared {
 
 impl<E: OsSandboxEngine> SandboxRunner for OsNativeSandbox<E> {
     fn supports_terminal(&self) -> bool {
-        cfg!(target_os = "macos")
-            && self.engine.capabilities().kind == crate::OsSandboxKind::MacOsSeatbelt
+        self.engine.supports_interactive_terminal()
     }
     fn spawn_terminal(
         &self,
@@ -180,7 +191,26 @@ impl<E: OsSandboxEngine> SandboxRunner for OsNativeSandbox<E> {
                 .map_err(|error| self.refuse(error))?;
             pty.spawn(launch, tmp, limits.wall_timeout, on_finish)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let Prepared {
+                launch,
+                tmp,
+                limits,
+                on_finish,
+            } = self
+                .prepare_with_terminal(spec, None)
+                .map_err(|error| self.refuse(error))?;
+            crate::supervisor::terminal::spawn_windows_terminal(
+                launch,
+                tmp,
+                limits.wall_timeout,
+                spec.program.display().to_string(),
+                Arc::clone(&self.audit),
+                on_finish,
+            )
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = spec;
             Err(SandboxError::unavailable(
@@ -190,6 +220,28 @@ impl<E: OsSandboxEngine> SandboxRunner for OsNativeSandbox<E> {
     }
     fn capabilities(&self) -> EngineCapabilities {
         self.engine.capabilities()
+    }
+
+    fn verify_local_proxy_isolation(
+        &self,
+        proxy_addr: std::net::SocketAddr,
+    ) -> Result<(), SandboxError> {
+        if proxy_addr.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            || proxy_addr.port() == 0
+        {
+            return Err(self.refuse(SandboxError::InvalidSpec(
+                "the network proxy must be a non-zero 127.0.0.1 loopback address".into(),
+            )));
+        }
+        let caps = self.engine.capabilities();
+        if !caps.supports_local_proxy {
+            return Err(
+                self.refuse(SandboxError::NetworkPolicyNotEnforceable { engine: caps.name })
+            );
+        }
+        self.engine
+            .verify_local_proxy(proxy_addr)
+            .map_err(|error| self.refuse(error))
     }
 
     fn run(&self, spec: &SandboxSpec) -> Result<RunOutput, SandboxError> {
@@ -341,5 +393,64 @@ mod tests {
             Err(SandboxError::SandboxUnavailable { .. })
         ));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    struct FailingProxyProbeEngine;
+    impl OsSandboxEngine for FailingProxyProbeEngine {
+        fn capabilities(&self) -> EngineCapabilities {
+            EngineCapabilities {
+                name: "failing-proxy-probe",
+                kind: OsSandboxKind::MacOsSeatbelt,
+                enforces_memory_limit: false,
+                enforces_process_limit: false,
+                enforces_cpu_limit: true,
+                supports_local_proxy: true,
+            }
+        }
+        fn self_test(&self) -> Result<(), SandboxError> {
+            Ok(())
+        }
+        fn verify_local_proxy(
+            &self,
+            _allowed_proxy: std::net::SocketAddr,
+        ) -> Result<(), SandboxError> {
+            Err(SandboxError::unavailable(
+                "proxy self-test detected outbound leak",
+            ))
+        }
+        fn prepare(&self, _: &crate::spec::ValidatedSpec) -> Result<Launch, SandboxError> {
+            panic!("prepare must never run when proxy self-test fails")
+        }
+    }
+
+    #[test]
+    fn verify_local_proxy_isolation_fails_closed_for_unsupported_non_ipv4_or_failed_probe() {
+        let audit = Arc::new(MemoryAuditSink::default());
+        let no_proxy = OsNativeSandbox::new(NoProxyEngine, audit.clone()).unwrap();
+        assert!(matches!(
+            no_proxy.verify_local_proxy_isolation("127.0.0.1:8123".parse().unwrap()),
+            Err(SandboxError::NetworkPolicyNotEnforceable { .. })
+        ));
+        assert!(audit
+            .events()
+            .iter()
+            .any(|e| e.kind == SecurityEventKind::PolicyNotEnforceable));
+
+        let audit = Arc::new(MemoryAuditSink::default());
+        let failing = OsNativeSandbox::new(FailingProxyProbeEngine, audit.clone()).unwrap();
+        for invalid in ["127.0.0.1:0", "10.0.0.1:8123", "[::1]:8123"] {
+            assert!(matches!(
+                failing.verify_local_proxy_isolation(invalid.parse().unwrap()),
+                Err(SandboxError::InvalidSpec(_))
+            ));
+        }
+        assert!(matches!(
+            failing.verify_local_proxy_isolation("127.0.0.1:8123".parse().unwrap()),
+            Err(SandboxError::SandboxUnavailable { .. })
+        ));
+        assert!(audit
+            .events()
+            .iter()
+            .any(|e| e.kind == SecurityEventKind::SandboxUnavailable));
     }
 }

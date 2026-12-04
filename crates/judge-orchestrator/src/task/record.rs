@@ -2,11 +2,45 @@
 
 use std::collections::BTreeMap;
 
-use host_core::{TaskSpec, TaskState};
+use host_core::{TaskSpec, TaskState, ToolCall};
 use serde::{Deserialize, Serialize};
 
 use super::Millis;
 use crate::budget::BudgetUsage;
+
+/// Lifecycle state of a durable `ToolBroker` external intent (`LOT 14-D`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DurableIntentState {
+    InFlight,
+    RequiresReconciliation,
+    ReconciledCompleted,
+    ReconciledAborted,
+    Settled,
+}
+
+/// Human decision settling an uncertain external intent in `RequiresReconciliation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReconciliationResolution {
+    ReconciledCompleted,
+    ReconciledAborted,
+}
+
+/// Persisted metadata and locked budget reservation of a durable `ToolBroker` intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DurableIntentRecord {
+    pub idempotency_key: String,
+    pub call_digest: String,
+    pub tool_name: String,
+    pub state: DurableIntentState,
+    /// Budget locked while `InFlight` or `RequiresReconciliation`; atomically zeroed on settlement.
+    pub reserved_budget: BudgetUsage,
+    pub call: Option<ToolCall>,
+    pub recorded_at: Millis,
+    pub updated_at: Millis,
+}
 
 /// How an external action ended, as recorded after it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +104,31 @@ pub(super) enum Record {
         paused: bool,
         at: Millis,
     },
+    IntentInFlightRecorded {
+        generation: u64,
+        key: String,
+        call_digest: String,
+        call: ToolCall,
+        reserved: BudgetUsage,
+        at: Millis,
+    },
+    IntentsFlaggedForReconciliation {
+        keys: Vec<String>,
+        from: TaskState,
+        at: Millis,
+    },
+    IntentReconciled {
+        generation: u64,
+        key: String,
+        resolution: ReconciliationResolution,
+        outcome: IntentOutcome,
+        charged_usage: BudgetUsage,
+        at: Millis,
+    },
+    LeaseReleased {
+        generation: u64,
+        at: Millis,
+    },
 }
 
 /// What is known about a task, as of its last journal record.
@@ -92,6 +151,8 @@ pub struct TaskSnapshot {
     pub correction_failures: Vec<String>,
     /// Preserve digests after resolution to reject reuse of a key for a different call.
     pub call_digests: BTreeMap<String, String>,
+    /// Full lifecycle and locked budget reservations of durable external intents (`LOT 14-D`).
+    pub durable_intents: BTreeMap<String, DurableIntentRecord>,
 }
 
 pub(super) fn new_snapshot(spec: TaskSpec) -> TaskSnapshot {
@@ -106,6 +167,7 @@ pub(super) fn new_snapshot(spec: TaskSpec) -> TaskSnapshot {
         budget_spent: BudgetUsage::default(),
         correction_failures: Vec::new(),
         call_digests: BTreeMap::new(),
+        durable_intents: BTreeMap::new(),
     }
 }
 
@@ -122,24 +184,72 @@ pub(super) fn apply(snapshot: &mut TaskSnapshot, record: Record) {
             snapshot.generation = generation;
             snapshot.lease = Some((worker_id, expires_at));
         }
-        Record::StateChanged { from, to, .. } => {
+        Record::StateChanged { from, to, at, .. } => {
             if to == TaskState::Paused {
                 snapshot.paused_from = Some(from);
             } else if from == TaskState::Paused {
                 snapshot.paused_from = None;
             }
+            if to == TaskState::NeedsReconciliation {
+                for entry in snapshot.durable_intents.values_mut() {
+                    if entry.state == DurableIntentState::InFlight {
+                        entry.state = DurableIntentState::RequiresReconciliation;
+                        entry.updated_at = at;
+                    }
+                }
+            }
+            if to.is_terminal() {
+                snapshot.lease = None;
+            }
             snapshot.state = to;
         }
         Record::IntentRecorded {
-            key, call_digest, ..
+            key,
+            call_digest,
+            at,
+            ..
         } => {
             snapshot
                 .call_digests
                 .insert(key.clone(), call_digest.clone());
-            snapshot.pending_intents.insert(key, call_digest);
+            snapshot
+                .pending_intents
+                .insert(key.clone(), call_digest.clone());
+            snapshot.durable_intents.insert(
+                key.clone(),
+                DurableIntentRecord {
+                    idempotency_key: key,
+                    call_digest,
+                    tool_name: String::new(),
+                    state: DurableIntentState::InFlight,
+                    reserved_budget: BudgetUsage::default(),
+                    call: None,
+                    recorded_at: at,
+                    updated_at: at,
+                },
+            );
         }
-        Record::IntentResolved { key, outcome, .. } => {
+        Record::IntentResolved {
+            key,
+            outcome,
+            reconciled_by_human,
+            at,
+            ..
+        } => {
             snapshot.pending_intents.remove(&key);
+            if let Some(entry) = snapshot.durable_intents.get_mut(&key) {
+                entry.state = if reconciled_by_human {
+                    if outcome.succeeded {
+                        DurableIntentState::ReconciledCompleted
+                    } else {
+                        DurableIntentState::ReconciledAborted
+                    }
+                } else {
+                    DurableIntentState::Settled
+                };
+                entry.reserved_budget = BudgetUsage::default();
+                entry.updated_at = at;
+            }
             snapshot.resolved_intents.insert(key, outcome);
         }
         Record::BudgetSpent { usage, paused, .. } => {
@@ -165,14 +275,89 @@ pub(super) fn apply(snapshot: &mut TaskSnapshot, record: Record) {
             outcome,
             usage,
             paused,
+            at,
             ..
         } => {
             snapshot.pending_intents.remove(&key);
+            if let Some(entry) = snapshot.durable_intents.get_mut(&key) {
+                entry.state = DurableIntentState::Settled;
+                entry.reserved_budget = BudgetUsage::default();
+                entry.updated_at = at;
+            }
             snapshot.resolved_intents.insert(key, outcome);
             snapshot.budget_spent = snapshot.budget_spent.add(usage);
             if paused {
                 snapshot.paused_from = Some(snapshot.state);
                 snapshot.state = TaskState::Paused;
+            }
+        }
+        Record::IntentInFlightRecorded {
+            key,
+            call_digest,
+            call,
+            reserved,
+            at,
+            ..
+        } => {
+            snapshot
+                .call_digests
+                .insert(key.clone(), call_digest.clone());
+            snapshot
+                .pending_intents
+                .insert(key.clone(), call_digest.clone());
+            snapshot.durable_intents.insert(
+                key.clone(),
+                DurableIntentRecord {
+                    idempotency_key: key,
+                    call_digest,
+                    tool_name: call.tool_name.clone(),
+                    state: DurableIntentState::InFlight,
+                    reserved_budget: reserved,
+                    call: Some(call),
+                    recorded_at: at,
+                    updated_at: at,
+                },
+            );
+        }
+        Record::IntentsFlaggedForReconciliation { keys, at, .. } => {
+            snapshot.state = TaskState::NeedsReconciliation;
+            for key in keys {
+                if let Some(entry) = snapshot.durable_intents.get_mut(&key) {
+                    if entry.state == DurableIntentState::InFlight {
+                        entry.state = DurableIntentState::RequiresReconciliation;
+                        entry.updated_at = at;
+                    }
+                }
+            }
+        }
+        Record::IntentReconciled {
+            key,
+            resolution,
+            outcome,
+            charged_usage,
+            at,
+            ..
+        } => {
+            snapshot.pending_intents.remove(&key);
+            snapshot.budget_spent = snapshot.budget_spent.add(charged_usage);
+            if let Some(entry) = snapshot.durable_intents.get_mut(&key) {
+                match resolution {
+                    ReconciliationResolution::ReconciledCompleted => {
+                        entry.state = DurableIntentState::ReconciledCompleted;
+                        entry.reserved_budget = BudgetUsage::default();
+                    }
+                    ReconciliationResolution::ReconciledAborted => {
+                        entry.state = DurableIntentState::ReconciledAborted;
+                        entry.reserved_budget = BudgetUsage::default();
+                    }
+                }
+                entry.updated_at = at;
+            }
+            snapshot.resolved_intents.insert(key, outcome);
+        }
+        Record::LeaseReleased { generation, .. } => {
+            if snapshot.generation == generation {
+                snapshot.lease = None;
             }
         }
     }

@@ -304,6 +304,16 @@ impl Review {
     }
 }
 
+/// Metadata binding an agent's in-progress proposal cycle to bounded on-disk recovery (`LOT 14-D`).
+#[derive(Debug, Clone)]
+pub(crate) struct ProposalCycleMeta {
+    pub(crate) set_id: String,
+    pub(crate) conversation_id: Option<String>,
+    pub(crate) task_id: String,
+    pub(crate) installed_agent_id: String,
+    pub(crate) workspace_root: std::path::PathBuf,
+}
+
 /// Proposals of an agent since its last verification, and its correction loop.
 #[derive(Default)]
 struct Cycle {
@@ -313,6 +323,7 @@ struct Cycle {
     /// pending version of each file into it: the agent builds on its own unaccepted work.
     worktree: Option<PathBuf>,
     proposals: BTreeMap<String, ProposedEdit>,
+    meta: Option<ProposalCycleMeta>,
     pending: bool,
     evaluating: bool,
     correction: CorrectionLoop,
@@ -438,6 +449,17 @@ impl JudgeState {
         self.inner
             .lock()
             .map_err(|_| "judge lock poisoned".to_string())
+    }
+}
+
+/// Binds `agent_id` to its durable proposal recovery metadata (`LOT 14-D`).
+pub(crate) fn register_agent_cycle(
+    state: &DesktopAppState,
+    agent_id: u32,
+    meta: ProposalCycleMeta,
+) {
+    if let Ok(mut inner) = state.judge.lock() {
+        inner.cycles.entry(agent_id).or_default().meta = Some(meta);
     }
 }
 
@@ -577,11 +599,12 @@ pub(crate) fn pending_text(state: &DesktopAppState, agent_id: u32, path: &str) -
         .map(|file| file.proposed_text.clone())
 }
 
-/// An agent wrote a file: keep its latest proposal per path until the turn ends. The agent read
-/// its pending version of the file, so the proposal is rebased on what that version replaced:
-/// the change shown is always the whole one, from the workspace file.
+/// An agent wrote a file: keep its latest proposal per path until the turn ends, and persist the
+/// dormant batch atomically under the workspace quota (`LOT 14-D`). The agent read its pending
+/// version of the file, so the proposal is rebased on what that version replaced: the change shown
+/// is always the whole one, from the workspace file.
 pub(crate) fn record_proposal(state: &DesktopAppState, agent_id: u32, edit: &ProposedEdit) {
-    if let Ok(mut inner) = state.judge.lock() {
+    let (view, persisted) = if let Ok(mut inner) = state.judge.lock() {
         let chat = inner
             .cycles
             .get(&agent_id)
@@ -606,11 +629,23 @@ pub(crate) fn record_proposal(state: &DesktopAppState, agent_id: u32, edit: &Pro
             .worktree
             .clone()
             .map(|worktree| (worktree, edit.new_text.clone()));
-        cycle.proposals.insert(edit.path.clone(), edit.clone());
+        cycle.proposals.insert(edit.path.clone(), edit);
         cycle.pending = true;
-        drop(inner);
-        if let Some((worktree, text)) = view {
-            write_view(&worktree, &edit.path, &text);
+        let persisted = cycle
+            .meta
+            .clone()
+            .map(|meta| (meta, cycle.proposals.values().cloned().collect::<Vec<_>>()));
+        (view, persisted)
+    } else {
+        (None, None)
+    };
+    if let Some((worktree, text)) = view {
+        write_view(&worktree, &edit.path, &text);
+    }
+    if let Some((meta, edits)) = persisted {
+        if let Err(error) = crate::commands::recovery::persist_cycle_proposals(state, &meta, edits)
+        {
+            tracing::warn!(%error, agent_id, "could not persist dormant proposal batch");
         }
     }
 }
@@ -829,18 +864,22 @@ fn evaluate(
         accepted: BTreeSet::new(),
     };
     let summary = review.summary();
-    let (updated, closed) = {
+    let (updated, closed, cleared_meta) = {
         let mut inner = state.judge.lock()?;
         state.judge.persist_review(&review)?;
         // The next turn of this agent starts a new change.
-        if let Some(cycle) = inner.cycles.get_mut(&agent_id) {
+        let meta = inner.cycles.get_mut(&agent_id).and_then(|cycle| {
             cycle.proposals.clear();
             cycle.correction = CorrectionLoop::new();
-        }
-        let superseded = supersede(state, &mut inner, &review);
+            cycle.meta.clone()
+        });
+        let (updated, closed) = supersede(state, &mut inner, &review);
         inner.reviews.insert(review_id, review);
-        superseded
+        (updated, closed, meta)
     };
+    if let Some(meta) = cleared_meta {
+        crate::commands::recovery::clear_cycle_proposals(state, &meta);
+    }
     for (review_id, status) in closed {
         state
             .judge
@@ -855,12 +894,41 @@ fn evaluate(
     Ok(())
 }
 
+/// Registers a [`JudgedChange`] verified from a restored `DormantPending` proposal batch and
+/// announces it to the UI so the user can `[✓ Accept]` or `[✕ Reject]` it (`LOT 14-D`).
+pub(crate) fn register_restored_review(
+    state: &DesktopAppState,
+    gate: WorkspaceTrustGate,
+    change: JudgedChange,
+    steps: Vec<StepReport>,
+    preview: Option<PreviewSnapshot>,
+) -> Result<ReviewSummary, String> {
+    let review_id = change.review_id.clone();
+    let review = Review {
+        agent_id: 0,
+        chat: None,
+        gate,
+        change,
+        steps,
+        status: ReviewStatus::Pending,
+        stopped: None,
+        preview,
+        accepted: BTreeSet::new(),
+    };
+    let summary = review.summary();
+    state.judge.lock()?.reviews.insert(review_id, review);
+    state.judge.emit(JudgeEvent::ReviewReady {
+        review: summary.clone(),
+    });
+    Ok(summary)
+}
+
 /// Texts by workspace-relative path.
 type Texts = BTreeMap<String, String>;
 
 /// Current text of each affected file (live rope, else disk), and the unsaved buffers of the
 /// workspace.
-fn workspace_texts(
+pub(crate) fn workspace_texts(
     state: &DesktopAppState,
     root: &Path,
     paths: &[String],
@@ -897,7 +965,7 @@ fn workspace_texts(
 }
 
 /// The newest open session of `path`: its id, generation and text.
-fn live_session(
+pub(crate) fn live_session(
     bridge: &DesktopBinaryEditorBridge,
     root: &Path,
     path: &str,
@@ -917,7 +985,10 @@ fn live_session(
         })
 }
 
-fn pipeline(state: &DesktopAppState, gate: &WorkspaceTrustGate) -> Result<JudgePipeline, String> {
+pub(crate) fn pipeline(
+    state: &DesktopAppState,
+    gate: &WorkspaceTrustGate,
+) -> Result<JudgePipeline, String> {
     let root = gate.workspace_root();
     let checkpoints =
         CheckpointManager::open_or_shadow(root, &state.app_data_dir.join("shadow-repos"))
@@ -946,7 +1017,7 @@ fn pipeline(state: &DesktopAppState, gate: &WorkspaceTrustGate) -> Result<JudgeP
 }
 
 /// Impacted tests from the workspace index, when it is built.
-fn impacted(state: &DesktopAppState, compiled: &CompiledChangeSet) -> Vec<String> {
+pub(crate) fn impacted(state: &DesktopAppState, compiled: &CompiledChangeSet) -> Vec<String> {
     let Ok(engine) = state.context_engine.lock() else {
         return Vec::new();
     };
