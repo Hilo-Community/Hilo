@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   enhanceCodeBlocks,
+  grammarName,
   highlightCode,
   setCodeHighlighting,
   tokensToHtml,
@@ -40,6 +41,22 @@ describe("code blocks", () => {
     expect(first?.replace(/<[^>]+>/g, "")).toBe("const answer: number = 42;");
     expect(await highlightCode("ts", "const answer: number = 42;\n")).toBe(first);
     expect(await highlightCode("not-a-language", "x")).toBeNull();
+  }, 20_000);
+
+  it("names the shipped grammar of a fence, by its own name or an alias", () => {
+    expect(grammarName("typescript")).toBe("typescript");
+    expect(grammarName("ts")).toBe("typescript");
+    expect(grammarName("sh")).toBe("shellscript");
+    expect(grammarName("docker")).toBe("dockerfile");
+    // Not shipped: shown plain rather than pulling Shiki's whole catalogue into the app.
+    expect(grammarName("wolfram")).toBeNull();
+    expect(grammarName("toString")).toBeNull();
+  });
+
+  it("colours a block written with an alias Shiki itself does not register", async () => {
+    const html = await highlightCode("docker", "FROM node:22\n");
+    expect(html).toContain("--shiki-dark:#");
+    expect(await highlightCode("wolfram", "x = 1")).toBeNull();
   }, 20_000);
 
   it("colours the painted block only while its text is unchanged", async () => {
