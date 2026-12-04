@@ -1018,9 +1018,8 @@ pub(crate) fn pipeline(
 
 /// Impacted tests from the workspace index, when it is built.
 pub(crate) fn impacted(state: &DesktopAppState, compiled: &CompiledChangeSet) -> Vec<String> {
-    let Ok(engine) = state.context_engine.lock() else {
-        return Vec::new();
-    };
+    let workspace = state.workspace();
+    let engine = workspace.context_engine();
     let Some(engine) = engine.as_ref() else {
         return Vec::new();
     };
@@ -1077,11 +1076,7 @@ pub(crate) fn plan_accept_into(
     }
     let active_gate;
     let gate = if review.agent_id == 0 {
-        active_gate = state
-            .trust_gate
-            .lock()
-            .map_err(|_| "workspace trust lock poisoned")?
-            .clone();
+        active_gate = state.trust_gate();
         active_gate
             .as_ref()
             .filter(|gate| gate.workspace_root() == review.gate.workspace_root())
@@ -1580,16 +1575,14 @@ fn reverify(
     let (_, mut buffers) = workspace_texts(state, &root, &[])?;
     buffers.remove(path);
     let impacted = state
-        .context_engine
-        .lock()
-        .ok()
-        .and_then(|engine| {
-            engine.as_ref().map(|engine| {
-                impacted_tests(
-                    engine.impact_analyzer(),
-                    &[(path, text.as_str(), spans.clone())],
-                )
-            })
+        .workspace()
+        .context_engine()
+        .as_ref()
+        .map(|engine| {
+            impacted_tests(
+                engine.impact_analyzer(),
+                &[(path, text.as_str(), spans.clone())],
+            )
         })
         .unwrap_or_default();
     let run = {
@@ -1770,7 +1763,7 @@ mod tests {
         std::fs::write(workspace.path().join("src/a.ts"), BASE).unwrap();
         let state = test_state(data.path());
         load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
-        let gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let gate = state.trust_gate().unwrap();
         gate.grant().unwrap();
         let root = gate.workspace_root().to_path_buf();
         state

@@ -19,25 +19,16 @@ pub struct WorkspaceTrustReport {
     workspace_root: Option<String>,
 }
 
-fn current_gate(state: &DesktopAppState) -> Result<Option<WorkspaceTrustGate>, String> {
-    Ok(state
-        .trust_gate
-        .lock()
-        .map_err(|_| "workspace trust lock poisoned".to_string())?
-        .clone())
-}
-
 pub(crate) fn workspace_trust(state: &DesktopAppState) -> Result<WorkspaceTrustReport, String> {
-    let gate = current_gate(state)?;
-    let workspace_root = state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())?
-        .as_ref()
-        .map(|root| root.to_string_lossy().into_owned());
+    // Gate and root from one scope: read apart, they could belong to two workspaces.
+    let workspace = state.workspace();
     Ok(WorkspaceTrustReport {
-        state: gate.map_or(WorkspaceTrustState::Untrusted, |gate| gate.state()),
-        workspace_root,
+        state: workspace
+            .gate()
+            .map_or(WorkspaceTrustState::Untrusted, WorkspaceTrustGate::state),
+        workspace_root: workspace
+            .root()
+            .map(|root| root.to_string_lossy().into_owned()),
     })
 }
 
@@ -58,16 +49,19 @@ pub(crate) fn apply_trust_decision(
 pub(crate) fn revoke_workspace_trust(
     state: &DesktopAppState,
 ) -> Result<WorkspaceTrustReport, String> {
-    if let Some(gate) = current_gate(state)? {
+    let workspace = state.workspace();
+    if let Some(gate) = workspace.gate() {
         // Restricted mode again: the gate denies new launches, and what runs is stopped.
         let revoked = gate.revoke();
-        if let Some(services) = state.language_services() {
+        if let Some(services) = workspace.language_services() {
             services.stop();
         }
         // Only this workspace's sessions: other projects keep their own trust decision.
         crate::commands::terminal::close_terminals_of(state, gate.workspace_root());
         crate::commands::agent::close_agents_of(state, gate.workspace_root());
-        crate::commands::debug::stop_debugging(state);
+        if let Some(session) = workspace.take_debug_session() {
+            session.stop();
+        }
         revoked.map_err(|error| error.to_string())?;
     }
     workspace_trust(state)
@@ -87,7 +81,8 @@ pub async fn request_workspace_trust_command(
 ) -> Result<WorkspaceTrustReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DesktopAppState>();
-        let gate = current_gate(&state)?
+        let gate = state
+            .trust_gate()
             .ok_or_else(|| "No workspace that can be trusted is open".to_string())?;
         if !gate.is_trusted() {
             let approved = app
@@ -129,7 +124,7 @@ mod tests {
 
     fn open(state: &DesktopAppState, root: &std::path::Path) -> WorkspaceTrustGate {
         load_workspace(state, root.to_str().unwrap()).unwrap();
-        current_gate(state).unwrap().unwrap()
+        state.trust_gate().unwrap()
     }
 
     #[test]

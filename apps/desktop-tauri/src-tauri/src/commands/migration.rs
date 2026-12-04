@@ -50,9 +50,7 @@ fn run_native_migration(state: &DesktopAppState) -> Result<OneClickMigrationRepo
         .filter_map(|paths| paths.keybindings_json_path.as_deref())
         .find_map(read_small_config);
     let project_conventions = state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())?
+        .workspace_root()
         .as_deref()
         .map(discover_workspace_conventions)
         .unwrap_or_default()

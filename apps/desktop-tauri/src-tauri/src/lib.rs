@@ -3,6 +3,7 @@
 mod bridge;
 mod commands;
 mod state;
+mod workspace_scope;
 
 use std::sync::Arc;
 

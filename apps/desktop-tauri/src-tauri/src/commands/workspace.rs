@@ -1,12 +1,13 @@
 //! Opening a workspace folder and reading its files, always inside the authorized root.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use tauri::Manager;
 
 use crate::state::DesktopAppState;
+use crate::workspace_scope::{RetiredWorkspace, WorkspaceScope};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,31 +95,31 @@ pub(crate) fn load_workspace(
     }
     let mut nodes = Vec::new();
     collect_workspace_nodes(&canonical, &canonical, 0, &mut nodes)?;
-    // Root, engine reset and generation change together, so an index build can never install an
-    // engine for the previous root after this point.
-    let mut engine = state
-        .context_engine
+    // One switch at a time. The scope itself is swapped in a single step below, so a command
+    // sees either the previous workspace in full or the new one in full, never a mix.
+    let _switch = state
+        .workspace_switch
         .lock()
-        .map_err(|_| "context engine lock poisoned".to_string())?;
+        .map_err(|_| "workspace switch lock poisoned".to_string())?;
+    let previous = state.workspace();
     // The previous workspace's gate is closed first: anything still holding it (a language
     // server supervisor, a pending trust prompt) can no longer launch a process. The exception is
     // a workspace that still owns an agent or a terminal: those keep running for their own
     // project, so its gate is retained (open) until they end or the project is removed. The new
     // workspace starts from its persisted decision, untrusted by default, unless its own gate is
     // one that was retained: then that same gate (and trust state) is reused.
-    let mut trust_gate = state
-        .trust_gate
-        .lock()
-        .map_err(|_| "workspace trust lock poisoned".to_string())?;
     let mut retained = state
         .retained_gates
         .lock()
         .map_err(|_| "retained gates lock poisoned".to_string())?;
-    if let Some(previous) = trust_gate.take() {
-        if state.owns_sessions(previous.workspace_root()) {
-            retained.insert(previous.workspace_root().to_path_buf(), previous);
+    if let Some(previous_gate) = previous.gate() {
+        if state.owns_sessions(previous_gate.workspace_root()) {
+            retained.insert(
+                previous_gate.workspace_root().to_path_buf(),
+                previous_gate.clone(),
+            );
         } else {
-            previous.close();
+            previous_gate.close();
         }
     }
     retained.retain(|root, gate| {
@@ -128,44 +129,53 @@ pub(crate) fn load_workspace(
         }
         still_owns_sessions
     });
-    *trust_gate = retained.remove(&canonical).or_else(|| {
+    let gate = retained.remove(&canonical).or_else(|| {
         host_core::WorkspaceTrustGate::open(state.trust_store_path(), &canonical)
             .map_err(|error| tracing::warn!(%error, "workspace stays untrusted"))
             .ok()
     });
     drop(retained);
-    // Same for its language servers: stopping them kills their processes. The new workspace
-    // gets its own set, which stays idle until it is trusted.
-    let mut language_services = state
-        .language_services
-        .lock()
-        .map_err(|_| "language services lock poisoned".to_string())?;
-    if let Some(previous) = language_services.take() {
-        previous.stop();
-    }
-    state.latest_diagnostics.clear();
+    // The new workspace gets its own language servers, idle until it is trusted, and starts
+    // without an index (it is built in the background).
+    state.replace_workspace(WorkspaceScope::open(
+        canonical,
+        gate,
+        &state.diagnostics_sink,
+    ));
     // Agents and terminals stay with their own workspace (see above). Debugging and the language
-    // servers follow the shown one, so the program being debugged ends here.
-    crate::commands::debug::stop_debugging(state);
-    *language_services = trust_gate.as_ref().map(|gate| {
-        std::sync::Arc::new(host_core::LanguageServices::new(
-            gate.clone(),
-            state.diagnostics_sink.clone(),
-        ))
-    });
-    drop(language_services);
-    drop(trust_gate);
-    *state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())? = Some(canonical);
-    *engine = None;
-    state.workspace_generation.fetch_add(1, Ordering::SeqCst);
+    // servers follow the shown one, so the program being debugged ends here. Retiring only takes
+    // them out; ending them waits for each (up to 500 ms per server), so that runs on its own
+    // thread and the switch does not wait for it.
+    let retired = previous.retire();
+    state.latest_diagnostics.clear();
+    if !retired.is_empty() {
+        retire_previous_workspace(retired);
+    }
     Ok(nodes)
 }
 
 /// Stops the agents and terminals of the workspace at `root` and closes its retained gate (the
 /// user removed that project). Sessions of other workspaces are not touched.
+/// Ends the previous workspace's debug session and language servers on a thread of their own.
+/// Should that thread not start, they are ended here and now, so no process is left behind.
+fn retire_previous_workspace(retired: RetiredWorkspace) {
+    let slot = Arc::new(Mutex::new(Some(retired)));
+    let end = |slot: &Mutex<Option<RetiredWorkspace>>| {
+        let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(retired) = taken {
+            retired.end();
+        }
+    };
+    let on_thread = Arc::clone(&slot);
+    let spawned = std::thread::Builder::new()
+        .name("hilo-retire-workspace".into())
+        .spawn(move || end(&on_thread));
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "no thread for the previous workspace's servers, stopping them here");
+        end(&slot);
+    }
+}
+
 pub(crate) fn close_workspace_sessions(state: &DesktopAppState, root: &str) -> Result<(), String> {
     // A folder that was deleted can no longer be canonicalized; its sessions were registered
     // under the root as it was then, which is the path the UI still has.
@@ -202,10 +212,7 @@ fn authorized_workspace_file(
     relative_path: &str,
 ) -> Result<PathBuf, String> {
     let root = state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())?
-        .clone()
+        .workspace_root()
         .ok_or_else(|| "No workspace has been selected".to_string())?;
     resolve_authorized_workspace_file(&root, relative_path)
 }
@@ -277,9 +284,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["src", "src/main.ts"]
         );
-        assert_eq!(state.workspace_generation.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            state.workspace_root().as_deref(),
+            Some(workspace.path().canonicalize().unwrap().as_path())
+        );
         assert!(ensure_context_engine(&state));
-        assert!(state.context_engine.lock().unwrap().is_some());
+        assert!(state.workspace().context_engine().is_some());
     }
 
     #[test]
@@ -290,7 +300,7 @@ mod tests {
         let state = test_state(data.path());
 
         load_workspace(&state, first.path().to_str().unwrap()).unwrap();
-        let gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let gate = state.trust_gate().unwrap();
         gate.grant().unwrap();
         assert_eq!(gate.state(), host_core::WorkspaceTrustState::Trusted);
 
@@ -300,7 +310,7 @@ mod tests {
         assert!(state.retained_gates.lock().unwrap().is_empty());
         // Coming back opens a fresh gate that starts from the persisted decision.
         load_workspace(&state, first.path().to_str().unwrap()).unwrap();
-        let reopened = state.trust_gate.lock().unwrap().clone().unwrap();
+        let reopened = state.trust_gate().unwrap();
         assert_eq!(reopened.state(), host_core::WorkspaceTrustState::Trusted);
     }
 

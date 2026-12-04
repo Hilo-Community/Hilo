@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use context_engine::SqliteWalContextEngine;
 use host_core::{
     DiagnosticsSink, LanguageServices, LatestDiagnostics, WorkspaceTrustGate,
     WORKSPACE_TRUST_STORE_FILENAME,
 };
 
 use crate::bridge::DesktopBinaryEditorBridge;
+use crate::workspace_scope::WorkspaceScope;
 
 /// An ACP session and the trust gate of the workspace it was started in. Panel commands are
 /// authorized against this gate, not the active workspace's, so a session keeps working for its
@@ -43,17 +43,16 @@ pub(crate) struct DesktopAppState {
     pub(crate) sandbox_runner: Mutex<Option<Arc<dyn sandbox_runner::SandboxRunner>>>,
     /// Serializes account resets against session startup/home provisioning.
     pub(crate) agent_account_lock: Mutex<()>,
-    pub(crate) workspace_root: Mutex<Option<PathBuf>>,
-    /// Trust gate of the open workspace. `None` (no workspace, or a root whose decision cannot
-    /// be recorded) means untrusted: nothing may be launched.
-    pub(crate) trust_gate: Mutex<Option<WorkspaceTrustGate>>,
+    /// The shown workspace: root, trust gate, language servers, debug session and index, read
+    /// together. Replaced as a whole when another folder is opened (see `load_workspace`).
+    workspace: Mutex<Arc<WorkspaceScope>>,
+    /// Serializes workspace switches; held for the whole switch, while `workspace` is held only
+    /// to read or swap the scope.
+    pub(crate) workspace_switch: Mutex<()>,
     /// Gates of workspaces that are not shown but still own an agent or a terminal, by canonical
     /// root. They stay open so those sessions keep working; switching back to the root reuses
     /// its gate (one gate, one trust state, per root), and a gate with no session left is closed.
     pub(crate) retained_gates: Mutex<HashMap<PathBuf, WorkspaceTrustGate>>,
-    /// Language servers of the open workspace. They exist only for a workspace with a gate and
-    /// run only once it is trusted; replacing or dropping them kills their processes.
-    pub(crate) language_services: Mutex<Option<Arc<LanguageServices>>>,
     /// Where revision-tagged diagnostics go: recorded in `latest_diagnostics`, then sent to
     /// the UI (a Tauri event).
     pub(crate) diagnostics_sink: DiagnosticsSink,
@@ -66,13 +65,7 @@ pub(crate) struct DesktopAppState {
     /// The loopback listener Claude Code's own status hooks call into, shared by every terminal
     /// session. Started lazily on first terminal open, not at app startup.
     pub(crate) agent_hook_server: Mutex<Option<Arc<host_core::AgentHookServer>>>,
-    /// The program being debugged, if any (one at a time).
-    pub(crate) debug_session: Mutex<Option<Arc<host_core::DebugSession>>>,
     pub(crate) app_data_dir: PathBuf,
-    pub(crate) context_engine: Mutex<Option<SqliteWalContextEngine>>,
-    /// Bumped (under the `context_engine` lock) each time a workspace is opened. An index built
-    /// for an older workspace is discarded instead of being installed.
-    pub(crate) workspace_generation: AtomicU64,
     /// Serializes index rebuilds: they all write the same SQLite file.
     pub(crate) index_build: Mutex<()>,
     /// Files with unsaved changes, as last reported by the UI (which also holds the edits of the
@@ -114,10 +107,9 @@ impl DesktopAppState {
             agent_tasks: Mutex::new(None),
             sandbox_runner: Mutex::new(None),
             agent_account_lock: Mutex::new(()),
-            workspace_root: Mutex::new(None),
-            trust_gate: Mutex::new(None),
+            workspace: Mutex::new(Arc::new(WorkspaceScope::empty())),
+            workspace_switch: Mutex::new(()),
             retained_gates: Mutex::new(HashMap::new()),
-            language_services: Mutex::new(None),
             diagnostics_sink: {
                 let latest = Arc::clone(&latest_diagnostics);
                 Arc::new(move |batch| {
@@ -129,10 +121,7 @@ impl DesktopAppState {
             terminals: Mutex::new(HashMap::new()),
             next_terminal_id: AtomicU32::new(1),
             agent_hook_server: Mutex::new(None),
-            debug_session: Mutex::new(None),
             app_data_dir,
-            context_engine: Mutex::new(None),
-            workspace_generation: AtomicU64::new(0),
             index_build: Mutex::new(()),
             unsaved_buffers: AtomicUsize::new(0),
             exit_confirmed: AtomicBool::new(false),
@@ -208,11 +197,41 @@ impl DesktopAppState {
                 .unwrap_or(false)
     }
 
+    /// The shown workspace. Read every part a command needs from this one scope, never from
+    /// two calls: a switch in between would mix two workspaces.
+    pub(crate) fn workspace(&self) -> Arc<WorkspaceScope> {
+        Arc::clone(
+            &self
+                .workspace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Shows `next` and returns the scope it replaces. Callers hold `workspace_switch`.
+    pub(crate) fn replace_workspace(&self, next: WorkspaceScope) -> Arc<WorkspaceScope> {
+        std::mem::replace(
+            &mut *self
+                .workspace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Arc::new(next),
+        )
+    }
+
+    /// Language servers of the shown workspace.
     pub(crate) fn language_services(&self) -> Option<Arc<LanguageServices>> {
-        self.language_services
-            .lock()
-            .ok()
-            .and_then(|services| services.clone())
+        self.workspace().language_services().cloned()
+    }
+
+    /// Canonical root of the shown workspace.
+    pub(crate) fn workspace_root(&self) -> Option<PathBuf> {
+        self.workspace().root().map(Path::to_path_buf)
+    }
+
+    /// Trust gate of the shown workspace.
+    pub(crate) fn trust_gate(&self) -> Option<WorkspaceTrustGate> {
+        self.workspace().gate().cloned()
     }
 
     /// Whether closing the window or quitting must first ask the UI what to do with unsaved edits.
