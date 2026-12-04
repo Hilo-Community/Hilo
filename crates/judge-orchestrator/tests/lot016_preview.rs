@@ -44,9 +44,9 @@ fn fixture(react: bool) -> Fixture {
         .canonicalize()
         .unwrap();
     let root_modules = repo.join("node_modules");
-    let app_modules = repo.join("apps").join("desktop-tauri").join("node_modules");
+    // React is a root dev dependency kept for these tests only: the desktop shell no longer uses it.
     assert!(
-        app_modules.join("react").join("package.json").is_file(),
+        root_modules.join("react").join("package.json").is_file(),
         "run `pnpm install` first: the preview tests use the repository's React"
     );
     let workspace = tempfile::tempdir().unwrap();
@@ -73,10 +73,10 @@ fn fixture(react: bool) -> Fixture {
         link(root_modules.join(name), name);
     }
     // The types stay: the code type-checks either way, only the renderer is missing.
-    link(app_modules.join("@types/react"), "@types/react");
+    link(root_modules.join("@types/react"), "@types/react");
     if react {
         for name in ["react", "react-dom"] {
-            link(app_modules.join(name), name);
+            link(root_modules.join(name), name);
         }
     }
     git(root, &["init", "-q", "-b", "main"]);

@@ -66,6 +66,10 @@ const WRITABLE_DEVICES: &[&str] = &["/dev/null", "/dev/dtracehelper", "/dev/tty"
 const SYSTEM_SECRETS: &[&str] = &["/Library/Keychains"];
 /// How long the unified log needs to publish what the kernel just reported.
 const LOG_SETTLE: Duration = Duration::from_millis(1200);
+/// When the first read finds nothing, the wait before reading once more: a busy machine can
+/// publish the kernel's lines after `LOG_SETTLE`, and a denial missed then never reaches the
+/// audit.
+const LOG_RETRY: Duration = Duration::from_secs(4);
 /// A run reports at most this many distinct denials.
 const MAX_DENIALS_PER_RUN: usize = 64;
 
@@ -384,24 +388,32 @@ impl OsSandboxEngine for SeatbeltEngine {
         let tag = format!("hilo-run-{}", run.run_id);
         let started = run.started;
         thread::spawn(move || {
-            thread::sleep(LOG_SETTLE);
-            let age = SystemTime::now()
-                .duration_since(started)
-                .map_or(10, |elapsed| elapsed.as_secs())
-                + 5;
-            let output = Command::new(LOG)
-                .args(["show", "--last", &format!("{age}s"), "--style", "compact"])
-                .args(["--predicate", &format!("eventMessage CONTAINS \"{tag}\"")])
-                .output();
-            match output {
-                Ok(output) => {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    for event in parse_denials(&text, MAX_DENIALS_PER_RUN) {
-                        audit.record(event);
+            for wait in [LOG_SETTLE, LOG_RETRY] {
+                thread::sleep(wait);
+                let age = SystemTime::now()
+                    .duration_since(started)
+                    .map_or(10, |elapsed| elapsed.as_secs())
+                    + 5;
+                let output = Command::new(LOG)
+                    .args(["show", "--last", &format!("{age}s"), "--style", "compact"])
+                    .args(["--predicate", &format!("eventMessage CONTAINS \"{tag}\"")])
+                    .output();
+                match output {
+                    Ok(output) => {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        let events = parse_denials(&text, MAX_DENIALS_PER_RUN);
+                        if events.is_empty() {
+                            continue;
+                        }
+                        for event in events {
+                            audit.record(event);
+                        }
+                        return;
                     }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not read the Seatbelt denials from the log");
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read the Seatbelt denials from the log");
+                        return;
+                    }
                 }
             }
         });
