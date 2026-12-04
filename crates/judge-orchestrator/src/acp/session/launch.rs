@@ -237,13 +237,17 @@ pub(super) fn sandbox_spec(
     Ok(spec)
 }
 
-/// A running agent process: its stdin, the protocol messages it writes, and the two threads that
-/// read its output (each kills the process when its output ends, is invalid or too large).
+/// A running agent process: its stdin, the protocol messages it writes, a bounded `stderr`
+/// capture for startup/crash diagnostics, and the two threads that read its output (each kills
+/// the process when its output ends, is invalid or too large).
 pub(super) struct Spawned {
     pub(super) child: Arc<Mutex<SandboxedChild>>,
     pub(super) connection: Connection,
+    pub(super) stderr_tail: Arc<Mutex<Vec<u8>>>,
     pub(super) readers: [JoinHandle<()>; 2],
 }
+
+const MAX_STDERR_TAIL_BYTES: usize = 2048;
 
 /// Starts the agent described by `spec` through the broker, as tool call `call_id`: the policy
 /// engine authorizes it and the task journal records it, like any command the agent runs.
@@ -334,12 +338,20 @@ pub(super) fn spawn_agent(
         }
     });
     let error_child = child.clone();
+    let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+    let stderr_writer = stderr_tail.clone();
     let error_reader = thread::spawn(move || {
         let mut bytes = 0u64;
         let mut buffer = [0u8; 4096];
         while let Ok(count) = errors.read(&mut buffer) {
             if count == 0 {
                 break;
+            }
+            if let Ok(mut tail) = stderr_writer.lock() {
+                if tail.len() < MAX_STDERR_TAIL_BYTES {
+                    let keep = (MAX_STDERR_TAIL_BYTES - tail.len()).min(count);
+                    tail.extend_from_slice(&buffer[..keep]);
+                }
             }
             bytes = bytes.saturating_add(count as u64);
             if bytes > limit {
@@ -351,6 +363,7 @@ pub(super) fn spawn_agent(
     Ok(Spawned {
         child,
         connection,
+        stderr_tail,
         readers: [output_reader, error_reader],
     })
 }

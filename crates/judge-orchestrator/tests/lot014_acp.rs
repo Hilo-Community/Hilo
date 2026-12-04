@@ -917,6 +917,7 @@ fn unavailable_sandbox_untrusted_workspace_network_and_credentials_fail_closed()
                 provider_id: "openai".into(),
                 base_url_env: vec![],
                 token_env: vec![],
+                base_url_suffix: None,
             };
         }
         let error = AcpSessionSupervisor::start(host, launch)
@@ -1921,6 +1922,7 @@ fn host_mediated_l7_gateway_injects_real_credential_journals_via_broker_and_isol
         provider_id: "openai".into(),
         base_url_env: vec!["OPENAI_BASE_URL".into()],
         token_env: vec!["OPENAI_API_KEY".into()],
+        base_url_suffix: None,
     };
 
     let mut session = AcpSessionSupervisor::start(host, launch).unwrap();
@@ -2084,6 +2086,7 @@ fn host_mediated_l7_gateway_injects_real_credential_journals_via_broker_and_isol
         provider_id: "openai".into(),
         base_url_env: vec!["OPENAI_BASE_URL".into()],
         token_env: vec!["OPENAI_API_KEY".into()],
+        base_url_suffix: None,
     };
     let mut session_env = AcpSessionSupervisor::start(host_env, launch_env).unwrap();
     assert!(matches!(next(&rx_env), AcpEvent::Ready { .. }));
@@ -2138,6 +2141,7 @@ fn host_mediated_gateway_blocks_out_of_contract_destinations_302_redirects_conne
             provider_id: "openai".into(),
             base_url_env: vec![],
             token_env: vec![],
+            base_url_suffix: None,
         };
         assert!(
             AcpSessionSupervisor::start(host, launch).is_err(),
@@ -2169,6 +2173,7 @@ fn host_mediated_gateway_blocks_out_of_contract_destinations_302_redirects_conne
             provider_id: "openai".into(),
             base_url_env: vec![],
             token_env: vec![],
+            base_url_suffix: None,
         };
         assert!(AcpSessionSupervisor::start(host, launch).is_err());
     }
@@ -2228,6 +2233,7 @@ fn host_mediated_gateway_blocks_out_of_contract_destinations_302_redirects_conne
         provider_id: "openai".into(),
         base_url_env: vec![],
         token_env: vec![],
+        base_url_suffix: None,
     };
     let mut session = AcpSessionSupervisor::start(host, launch).unwrap();
     assert!(matches!(next(&rx), AcpEvent::Ready { .. }));
@@ -2343,6 +2349,7 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
         provider_id: "openai".into(),
         base_url_env: vec![],
         token_env: vec![],
+        base_url_suffix: None,
     };
     let err = AcpSessionSupervisor::start(host, launch)
         .err()
@@ -2386,6 +2393,7 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
             provider_id: "openai".into(),
             base_url_env: vec![],
             token_env: vec![],
+            base_url_suffix: None,
         };
         assert!(AcpSessionSupervisor::start(host_native, launch_native).is_err());
         assert!(f_native
@@ -2420,6 +2428,7 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
             provider_id: "openai".into(),
             base_url_env: vec![],
             token_env: vec![],
+            base_url_suffix: None,
         };
         assert!(AcpSessionSupervisor::start(host_native, launch_native).is_err());
         assert!(f_native
@@ -2481,6 +2490,7 @@ fn windows_acp_provider_only_and_mcp_relay_succeed_when_live_hilo_netguard_is_ac
         provider_id: "openai".into(),
         base_url_env: vec!["OPENAI_BASE_URL".into()],
         token_env: vec!["OPENAI_API_KEY".into()],
+        base_url_suffix: None,
     };
 
     let mut session = AcpSessionSupervisor::start(host, launch)
@@ -2557,5 +2567,98 @@ fn the_hosts_prompt_context_goes_with_the_first_prompt_of_a_session_only() {
     }
     session.prompt("second".into()).unwrap();
     assert_eq!(prompt_texts(&rx), "second");
+    session.stop();
+}
+
+#[test]
+fn host_mediated_base_url_suffix_appends_to_env_and_rejects_invalid_suffixes() {
+    let f = network_fixture();
+    let (runner, _, _) = ProxyVerifiedSandboxEngine::new(true);
+    let (mut host, rx) = f.host(Arc::new(runner));
+    host.credentials = Some(Arc::new(MockVault {
+        provider_id: "google".into(),
+        secret: "AIza-fake-google-secret".into(),
+    }));
+    let mut launch = f.launch("auth-host-mediated-env");
+    launch.network = AgentNetwork::ProviderOnly {
+        destination: "https://generativelanguage.googleapis.com".into(),
+    };
+    launch.credentials = AgentCredentials::HostMediated {
+        provider_id: "google".into(),
+        base_url_env: vec!["COPILOT_PROVIDER_BASE_URL".into()],
+        token_env: vec!["COPILOT_PROVIDER_API_KEY".into()],
+        base_url_suffix: Some("/v1beta".into()),
+    };
+    let mut session = AcpSessionSupervisor::start(host, launch).unwrap();
+    assert!(matches!(next(&rx), AcpEvent::Ready { .. }));
+    session.prompt("check suffix".into()).unwrap();
+    let report: serde_json::Value = loop {
+        if let AcpEvent::Update { update } = next(&rx) {
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                break serde_json::from_str(update["content"]["text"].as_str().unwrap()).unwrap();
+            }
+        }
+    };
+    assert!(
+        report["env"]["COPILOT_PROVIDER_BASE_URL"]
+            .as_str()
+            .unwrap()
+            .ends_with("/provider/google/v1beta"),
+        "{}",
+        report["env"]["COPILOT_PROVIDER_BASE_URL"]
+    );
+    session.stop();
+
+    for bad_suffix in ["../escape", "v1beta", "/v1?x=1", "/v1#frag"] {
+        let f_bad = network_fixture();
+        let (runner_bad, _, _) = ProxyVerifiedSandboxEngine::new(true);
+        let (mut host_bad, _) = f_bad.host(Arc::new(runner_bad));
+        host_bad.credentials = Some(Arc::new(MockVault {
+            provider_id: "google".into(),
+            secret: "AIza-fake-google-secret".into(),
+        }));
+        let mut launch_bad = f_bad.launch("auth-host-mediated-env");
+        launch_bad.network = AgentNetwork::ProviderOnly {
+            destination: "https://generativelanguage.googleapis.com".into(),
+        };
+        launch_bad.credentials = AgentCredentials::HostMediated {
+            provider_id: "google".into(),
+            base_url_env: vec!["COPILOT_PROVIDER_BASE_URL".into()],
+            token_env: vec!["COPILOT_PROVIDER_API_KEY".into()],
+            base_url_suffix: Some(bad_suffix.into()),
+        };
+        assert!(
+            AcpSessionSupervisor::start(host_bad, launch_bad).is_err(),
+            "invalid suffix must fail closed: {bad_suffix}"
+        );
+    }
+}
+
+#[test]
+fn early_agent_exit_before_ready_is_reported_as_failure_with_stderr_excerpt() {
+    let f = Fixture::new();
+    let runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink)).unwrap();
+    let (host, rx) = f.host(Arc::from(runner));
+    let _session = AcpSessionSupervisor::start(host, f.launch("early-exit-stderr")).unwrap();
+    let (reason, failed) = loop {
+        if let AcpEvent::Stopped { reason, failed } = next(&rx) {
+            break (reason, failed);
+        }
+    };
+    assert!(failed, "exit before Ready must be reported as failure");
+    assert!(
+        reason.contains("BYOK providers require an explicit model."),
+        "expected sanitized stderr detail in stop reason, got: {reason}"
+    );
+    assert!(!reason.contains('\x1b'), "ANSI escapes must be stripped");
+}
+
+#[test]
+fn startup_metadata_update_before_session_new_response_is_tolerated() {
+    let f = Fixture::new();
+    let runner = sandbox_runner::native_sandbox(Arc::new(TracingAuditSink)).unwrap();
+    let (host, rx) = f.host(Arc::from(runner));
+    let mut session = AcpSessionSupervisor::start(host, f.launch("pre-new-update")).unwrap();
+    assert!(matches!(next(&rx), AcpEvent::Ready { session_id } if session_id == "fake"));
     session.stop();
 }

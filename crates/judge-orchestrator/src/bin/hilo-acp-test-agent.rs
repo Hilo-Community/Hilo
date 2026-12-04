@@ -62,6 +62,10 @@ fn main() {
         .unwrap();
         return;
     }
+    if mode == "early-exit-stderr" {
+        eprintln!("\x1b[31mBYOK providers require an explicit model.\x1b[0m");
+        std::process::exit(1);
+    }
     if mode.starts_with("auth-") {
         authentication_fixture(&mode);
         return;
@@ -102,6 +106,19 @@ fn main() {
         };
         if id == 1 {
             let request: Value = serde_json::from_str(&line).unwrap_or_default();
+            if mode == "pre-new-update" {
+                emit(json!({
+                    "jsonrpc":"2.0",
+                    "method":"session/update",
+                    "params":{
+                        "sessionId":"fake",
+                        "update":{
+                            "sessionUpdate":"config_option_update",
+                            "configOptions":[]
+                        }
+                    }
+                }));
+            }
             if mode == "recovery-fallback" {
                 let mut request = request;
                 let cwd = request["params"]["cwd"].clone();

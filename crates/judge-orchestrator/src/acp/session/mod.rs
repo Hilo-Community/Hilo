@@ -172,6 +172,7 @@ impl AcpSessionSupervisor {
                     provider_id,
                     base_url_env,
                     token_env,
+                    base_url_suffix,
                 },
             ) => {
                 if !host.signed.spec.policy.network_allowed {
@@ -201,6 +202,11 @@ impl AcpSessionSupervisor {
                     return Err(AcpError::Launch(
                         "invalid gateway environment variable manifest".into(),
                     ));
+                }
+                if let Some(suffix) = base_url_suffix.as_deref() {
+                    if !auth::valid_gateway_base_url_suffix(suffix) {
+                        return Err(AcpError::Launch("invalid gateway base URL suffix".into()));
+                    }
                 }
                 let broker_gate = build_egress_broker_gate(
                     host.repository.clone(),
@@ -238,7 +244,10 @@ impl AcpSessionSupervisor {
                     });
                 }
 
-                let base_url = gateway.endpoint().provider_base_url();
+                let mut base_url = gateway.endpoint().provider_base_url();
+                if let Some(suffix) = base_url_suffix.as_deref() {
+                    base_url.push_str(suffix);
+                }
                 let session_token = gateway.endpoint().session_token().to_owned();
                 let env_fallback = !base_url_env.is_empty();
                 for var in base_url_env.clone() {
@@ -309,6 +318,8 @@ impl AcpSessionSupervisor {
                 host,
                 worker_executor,
                 spawned.connection,
+                spawned.stderr_tail,
+                spawned.readers.into_iter().collect(),
                 SessionUi {
                     permissions: worker_permissions,
                     elicitation_urls: worker_urls,
@@ -321,9 +332,6 @@ impl AcpSessionSupervisor {
             session.preferred_options = preferred_options.into_iter().take(8).collect();
             let result = session.run(control_rx);
             session.finish(result);
-            for reader in spawned.readers {
-                let _ = reader.join();
-            }
         });
         Ok(Self {
             login_terminal,
@@ -500,7 +508,8 @@ struct Session {
     login_size: Option<(u16, u16)>,
     login_terminal: Arc<Mutex<Option<Box<dyn sandbox_runner::SandboxedTerminal>>>>,
     login_input: Option<ChildInput>,
-    restart_readers: Vec<JoinHandle<()>>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
+    readers: Vec<JoinHandle<()>>,
     terminal_authenticated: bool,
     host: AcpHost,
     executor: Arc<AgentToolExecutor>,
@@ -534,6 +543,8 @@ impl Session {
         mut host: AcpHost,
         executor: Arc<AgentToolExecutor>,
         connection: Connection,
+        stderr_tail: Arc<Mutex<Vec<u8>>>,
+        readers: Vec<JoinHandle<()>>,
         ui: SessionUi,
         credentials: AgentCredentials,
         base_spec: SandboxSpec,
@@ -564,7 +575,8 @@ impl Session {
             login_size: None,
             login_terminal: ui.login_terminal,
             login_input: None,
-            restart_readers: vec![],
+            stderr_tail,
+            readers,
             terminal_authenticated: matches!(
                 &credentials,
                 AgentCredentials::Account {
@@ -597,6 +609,38 @@ impl Session {
             credentials,
         }
     }
+    fn sanitized_stderr_excerpt(&self) -> Option<String> {
+        let raw = self.stderr_tail.lock().ok()?.clone();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut text = strip_ansi(&String::from_utf8_lossy(&raw));
+        if let AgentCredentials::Gateway { headers, .. } = &self.credentials {
+            for value in headers.values() {
+                if value.len() >= 8 {
+                    text = text.replace(value.as_str(), "[redacted]");
+                }
+            }
+        }
+        let cleaned = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() {
+            return None;
+        }
+        const MAX_CHARS: usize = 240;
+        if cleaned.chars().count() > MAX_CHARS {
+            let truncated: String = cleaned.chars().take(MAX_CHARS).collect();
+            Some(format!("{truncated}…"))
+        } else {
+            Some(cleaned)
+        }
+    }
+
     /// Ends the session after its loop returned: stops what is still running, then records how
     /// the task ended and tells the panel.
     fn finish(mut self, result: Result<(), AcpError>) {
@@ -604,7 +648,7 @@ impl Session {
         let cancelled = self.executor.cancelled.load(Ordering::SeqCst);
         self.executor.stop();
         self.stop_terminal();
-        for reader in self.restart_readers.drain(..) {
+        for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
         // Every intent was recorded by the broker. Unknown outcomes stay recorded for
@@ -623,10 +667,11 @@ impl Session {
             TaskState::Cancelled
         };
         // Ending between turns is ordinary (the chat reconnects on its next message); ending in
-        // the middle of one, or with an error, is a failure the user must see.
+        // the middle of one, before the session became ready, or with an error, is a failure the
+        // user must see.
         let interrupted = self.prompt_active && !cancelled;
         let failed = result.is_err() || interrupted;
-        let reason = result.err().map_or_else(
+        let mut reason = result.err().map_or_else(
             || {
                 if cancelled {
                     "Session stopped".into()
@@ -638,6 +683,13 @@ impl Session {
             },
             |e| e.to_string(),
         );
+        if failed {
+            if let Some(detail) = self.sanitized_stderr_excerpt() {
+                if !reason.contains(&detail) {
+                    reason = format!("{reason}: {detail}");
+                }
+            }
+        }
         if let Err(error) =
             self.host
                 .repository
@@ -805,7 +857,14 @@ impl Session {
                     self.message(packet)?;
                     deadline = Instant::now() + timeout;
                 }
-                Incoming::Closed => return Ok(()),
+                Incoming::Closed => {
+                    if (self.session_id.is_none() || self.preparing_session)
+                        && !self.executor.cancelled.load(Ordering::SeqCst)
+                    {
+                        return Err(bad("Agent exited before becoming ready"));
+                    }
+                    return Ok(());
+                }
                 Incoming::Idle => {}
             }
         }
@@ -1146,6 +1205,44 @@ impl Session {
             Err(reason) => self.reply(&message, Err(reason)),
         }
     }
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn tool_call(

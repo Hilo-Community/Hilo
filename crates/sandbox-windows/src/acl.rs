@@ -1,11 +1,12 @@
 //! Granting an AppContainer access to a directory for one run, and taking it back.
 
+use std::collections::{hash_map::Entry, HashMap};
 use std::ffi::c_void;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
@@ -30,7 +31,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::container::Sid;
-use crate::win::{check_bool, check_status, link_count, owned_handle, wide_nul};
+use crate::win::{
+    check_bool, check_status, file_identity, link_count, owned_handle, wide_nul, FileIdentity,
+};
 
 /// Memory allocated by the security API, released with `LocalFree`.
 struct LocalMemory(*mut c_void);
@@ -210,8 +213,10 @@ fn remove_sid_entries(path: &mut [u16], sid: &Sid) -> io::Result<()> {
 
 /// Refuses a directory tree that reaches outside itself. Granting access to a directory is
 /// propagated to everything it contains, and a link would carry it to its target: a junction or
-/// a symbolic link to another directory, or a hard link (a second name of a file that lives
-/// elsewhere). Checking before granting keeps the change of permissions inside `dir`.
+/// a symbolic link to another directory, or a hard link whose other names live outside `dir`.
+/// Hard links whose every name (`nNumberOfLinks`) is accounted for inside `dir` (such as
+/// rustup's proxies inside `~/.cargo/bin`) stay strictly inside `dir` and are allowed. Checking
+/// before granting keeps the change of permissions inside `dir`.
 pub(crate) fn ensure_self_contained(dir: &Path) -> io::Result<()> {
     let refuse = |path: &Path, what: &str| {
         Err(io::Error::new(
@@ -222,6 +227,12 @@ pub(crate) fn ensure_self_contained(dir: &Path) -> io::Result<()> {
             ),
         ))
     };
+    struct HardLinkGroup {
+        first_path: PathBuf,
+        expected_links: u32,
+        seen_links: u32,
+    }
+    let mut hard_links: HashMap<FileIdentity, HardLinkGroup> = HashMap::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(current) = pending.pop() {
         let meta = fs::symlink_metadata(&current)?;
@@ -236,15 +247,45 @@ pub(crate) fn ensure_self_contained(dir: &Path) -> io::Result<()> {
                 pending.push(entry?.path());
             }
         } else {
-            // Read-attributes access is enough to count the names; sharing everything leaves the
-            // file usable by others meanwhile.
+            // Read-attributes access is enough to count the names and query `FileIdInfo`; sharing
+            // everything leaves the file usable by others meanwhile.
             let file = OpenOptions::new()
                 .access_mode(FILE_READ_ATTRIBUTES)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                 .open(&current)?;
-            if link_count(&file)? > 1 {
-                return refuse(&current, "a hard link");
+            let links = link_count(&file)?;
+            if links == 0 {
+                return refuse(&current, "an unlinked file");
             }
+            if links > 1 {
+                let Ok(id) = file_identity(&file) else {
+                    return refuse(&current, "a hard link");
+                };
+                match hard_links.entry(id) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(HardLinkGroup {
+                            first_path: current,
+                            expected_links: links,
+                            seen_links: 1,
+                        });
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let group = slot.get_mut();
+                        if group.expected_links != links {
+                            return refuse(&current, "a hard link");
+                        }
+                        group.seen_links = group.seen_links.saturating_add(1);
+                        if group.seen_links > group.expected_links {
+                            return refuse(&current, "a hard link");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for group in hard_links.into_values() {
+        if group.seen_links != group.expected_links {
+            return refuse(&group.first_path, "a hard link");
         }
     }
     Ok(())
@@ -585,5 +626,53 @@ mod tests {
         let sid = Sid::derive("hilo-acl-check-denied").unwrap();
         let err = verify_appcontainer_read_execute(&path, &sid).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn ensure_self_contained_allows_internal_hard_link_groups_and_refuses_external_hard_links() {
+        struct Clean(PathBuf);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = std::env::temp_dir().join(format!(
+            "hilo-acl-hardlinks-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let bin = base.join("bin");
+        let outside = base.join("outside");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let _clean = Clean(base);
+
+        let rustup = bin.join("rustup.exe");
+        let cargo = bin.join("cargo.exe");
+        let rustc = bin.join("rustc.exe");
+        fs::write(&rustup, b"proxy").unwrap();
+        fs::hard_link(&rustup, &cargo).unwrap();
+        fs::hard_link(&rustup, &rustc).unwrap();
+
+        // All 3 links live inside `bin`: granting access to `bin` stays strictly inside `bin`.
+        ensure_self_contained(&bin).unwrap();
+
+        // Checking a single file whose sibling links live outside it must still fail closed.
+        let single_err = ensure_self_contained(&rustup).unwrap_err();
+        assert_eq!(single_err.kind(), io::ErrorKind::InvalidInput);
+
+        // Adding even one link outside `bin` causes `ensure_self_contained(&bin)` to fail closed.
+        let escaped = outside.join("leak.exe");
+        fs::hard_link(&rustup, &escaped).unwrap();
+        let err = ensure_self_contained(&bin).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("is a hard link"), "{err}");
+
+        // Removing the external link makes `bin` self-contained again.
+        fs::remove_file(&escaped).unwrap();
+        ensure_self_contained(&bin).unwrap();
     }
 }

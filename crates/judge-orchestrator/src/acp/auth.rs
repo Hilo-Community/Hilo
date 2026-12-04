@@ -17,6 +17,8 @@ pub enum AgentCredentials {
         base_url_env: Vec<String>,
         /// Reviewed env variable names from `AgentProfile::token_variables`.
         token_env: Vec<String>,
+        /// Reviewed path suffix appended to the session gateway base URL (e.g. `"/v1beta"`).
+        base_url_suffix: Option<String>,
     },
     Gateway {
         protocol: String,
@@ -69,6 +71,31 @@ pub(crate) fn valid_gateway_env_name(key: &str) -> bool {
             "TMPDIR",
         ]
         .contains(&key)
+}
+
+pub(crate) fn valid_gateway_base_url_suffix(suffix: &str) -> bool {
+    if suffix.is_empty()
+        || suffix.len() > 128
+        || !suffix.starts_with('/')
+        || suffix.ends_with('/')
+        || suffix.contains("//")
+        || !suffix.bytes().all(|b| b.is_ascii_graphic())
+        || suffix.contains(['\\', '?', '#', '@', '\0'])
+    {
+        return false;
+    }
+    if suffix
+        .split('/')
+        .skip(1)
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let lower = suffix.to_ascii_lowercase();
+    !(lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%00"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -407,5 +434,28 @@ mod tests {
                 std::ffi::OsString::from("--auth-type=openai")
             ]
         );
+    }
+    #[test]
+    fn gateway_base_url_suffix_validation_fails_closed() {
+        for valid in ["/v1beta", "/v1", "/api/v1beta"] {
+            assert!(valid_gateway_base_url_suffix(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "/",
+            "v1beta",
+            "/v1beta/",
+            "//evil.example",
+            "/v1/../secret",
+            "/v1/./x",
+            "/v1/%2e%2e",
+            "/v1?key=1",
+            "/v1#frag",
+            "/v1@host",
+            "/v1\\evil",
+            "/v1 beta",
+        ] {
+            assert!(!valid_gateway_base_url_suffix(invalid), "{invalid}");
+        }
     }
 }

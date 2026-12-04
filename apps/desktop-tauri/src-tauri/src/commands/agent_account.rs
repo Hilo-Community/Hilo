@@ -492,6 +492,11 @@ pub(super) fn runtime_with_key_reader(
         AccountMode::ApiKey | AccountMode::Auto if key.is_some() => {
             let provider = provider.ok_or("Choose an approved provider in Settings")?;
             drop(key);
+            if let Some(provider_env) = profile.provider_environment.get(&provider.id) {
+                for (env_key, env_value) in provider_env {
+                    environment.insert(env_key.into(), env_value.into());
+                }
+            }
             let (base_url_env, token_env) = match (
                 profile.base_url_variables.get(&provider.id),
                 profile.token_variables.get(&provider.id),
@@ -501,10 +506,12 @@ pub(super) fn runtime_with_key_reader(
                 }
                 _ => (Vec::new(), Vec::new()),
             };
+            let base_url_suffix = profile.provider_base_url_suffixes.get(&provider.id).cloned();
             let credentials = AgentCredentials::HostMediated {
                 provider_id: provider.id.clone(),
                 base_url_env,
                 token_env,
+                base_url_suffix,
             };
             let network = AgentNetwork::ProviderOnly {
                 destination: provider.upstream.clone(),
@@ -712,5 +719,86 @@ mod tests {
             runtime.environment.get(std::ffi::OsStr::new("HOME")),
             Some(&runtime.home.clone().into_os_string())
         );
+    }
+    #[test]
+    fn copilot_host_mediated_runtime_injects_provider_environment_and_google_suffix() {
+        let app = tempfile::tempdir().unwrap();
+        let google_runtime = runtime_with_key_reader(
+            app.path(),
+            "github-copilot-cli",
+            &launch(),
+            &AccountPreferences {
+                mode: AccountMode::ApiKey,
+                provider: Some("google".into()),
+                ..Default::default()
+            },
+            false,
+            HostToolchains::default(),
+            |_| Ok(Some(Zeroizing::new("fake-google-key".into()))),
+        )
+        .unwrap();
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_OFFLINE"))
+                .and_then(|v| v.to_str()),
+            Some("true")
+        );
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_PROVIDER_TYPE"))
+                .and_then(|v| v.to_str()),
+            Some("google")
+        );
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_MODEL"))
+                .and_then(|v| v.to_str()),
+            Some("gemini-2.5-flash")
+        );
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_PROVIDER_VISION"))
+                .and_then(|v| v.to_str()),
+            Some("true")
+        );
+        assert!(matches!(
+            google_runtime.credentials,
+            AgentCredentials::HostMediated {
+                ref provider_id,
+                ref base_url_env,
+                ref token_env,
+                ref base_url_suffix,
+            } if provider_id == "google"
+                && base_url_env == &["COPILOT_PROVIDER_BASE_URL"]
+                && token_env == &["COPILOT_PROVIDER_API_KEY"]
+                && base_url_suffix.as_deref() == Some("/v1beta")
+        ));
+        drop(google_runtime);
+        PrivateAgentHome::clear(app.path(), "agent@1").unwrap();
+
+        let offline_runtime = runtime_with_key_reader(
+            app.path(),
+            "github-copilot-cli",
+            &launch(),
+            &AccountPreferences {
+                mode: AccountMode::Offline,
+                provider: Some("google".into()),
+                ..Default::default()
+            },
+            false,
+            HostToolchains::default(),
+            |_| panic!("offline mode must not read keys"),
+        )
+        .unwrap();
+        assert!(!offline_runtime
+            .environment
+            .contains_key(std::ffi::OsStr::new("COPILOT_MODEL")));
+        assert!(!offline_runtime
+            .environment
+            .contains_key(std::ffi::OsStr::new("COPILOT_PROVIDER_TYPE")));
     }
 }

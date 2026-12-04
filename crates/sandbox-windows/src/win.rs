@@ -9,7 +9,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WIN32_ERROR};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO,
 };
 
 /// UTF-16 with a terminating NUL, as the `...W` functions take it. A string that contains a NUL
@@ -60,4 +61,37 @@ pub(crate) fn link_count(file: &File) -> io::Result<u32> {
     // SAFETY: the handle is an open file for the whole call and `info` is a valid out-pointer.
     check_bool(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) })?;
     Ok(info.nNumberOfLinks)
+}
+
+/// Volume-scoped 128-bit file identity (`FILE_ID_INFO`), unique on both NTFS and ReFS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity {
+    volume_serial: u64,
+    file_id: [u8; 16],
+}
+
+/// Returns the 128-bit volume-scoped identity of an open file via `FileIdInfo`.
+/// Fails closed if the filesystem cannot provide a non-zero file identifier.
+pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: `file` is an open handle for the whole call and `info` is a valid `FILE_ID_INFO`
+    // out-buffer matching `FileIdInfo`.
+    check_bool(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    })?;
+    if info.FileId.Identifier == [0u8; 16] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "filesystem returned an empty file identifier",
+        ));
+    }
+    Ok(FileIdentity {
+        volume_serial: info.VolumeSerialNumber,
+        file_id: info.FileId.Identifier,
+    })
 }

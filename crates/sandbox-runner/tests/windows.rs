@@ -316,6 +316,56 @@ fn a_worktree_holding_a_hard_link_is_refused_before_any_permission_changes() {
 }
 
 #[test]
+fn a_read_only_share_with_self_contained_hard_links_is_allowed_and_cleaned_up() {
+    let l = layout();
+    let (runner, _) = runner();
+    let toolchain_bin = l.outside.parent().unwrap().join("toolchain-bin");
+    fs::create_dir_all(&toolchain_bin).unwrap();
+    let primary = toolchain_bin.join("rustup.txt");
+    let alias = toolchain_bin.join("cargo.txt");
+    fs::write(&primary, "RUSTUP-PROXY-OK").unwrap();
+    fs::hard_link(&primary, &alias).unwrap();
+
+    // 1. All hard links live inside `toolchain_bin`: allowed and fully revoked after run.
+    let mut request = cmd(&l.work, r"type ..\toolchain-bin\cargo.txt");
+    request.worktree_read_only = true;
+    request.read_only_paths = vec![toolchain_bin.clone()];
+    let out = runner.run(&request).unwrap();
+    assert!(out.termination.success(), "{}", report(&out));
+    assert!(
+        text(&out.stdout).contains("RUSTUP-PROXY-OK"),
+        "{}",
+        report(&out)
+    );
+    for path in [&toolchain_bin, &primary, &alias] {
+        let sddl = acl_sddl(path);
+        assert!(
+            !sddl.contains(APP_CONTAINER_SID),
+            "AppContainer ACE leaked on {}:\n{sddl}",
+            path.display()
+        );
+    }
+
+    // 2. A hard link from an allowed worktree subtree into a `denied_read_paths` subtree must
+    //    still be refused before any permission changes.
+    let allowed = l.work.join("allowed");
+    let denied = l.work.join("denied");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&denied).unwrap();
+    let secret = denied.join("secret.txt");
+    fs::write(&secret, "DENIED-SECRET").unwrap();
+    fs::hard_link(&secret, allowed.join("alias.txt")).unwrap();
+    let mut split_req = cmd(&l.work, r"type allowed\alias.txt");
+    split_req.worktree_read_only = true;
+    split_req.denied_read_paths = vec![denied.clone()];
+    assert!(
+        runner.run(&split_req).is_err(),
+        "hard link crossing into a denied_read_paths subtree must be refused"
+    );
+    assert!(!acl_sddl(&secret).contains(APP_CONTAINER_SID));
+}
+
+#[test]
 fn a_worktree_holding_a_junction_is_refused_before_any_permission_changes() {
     let l = layout();
     let (runner, _) = runner();
