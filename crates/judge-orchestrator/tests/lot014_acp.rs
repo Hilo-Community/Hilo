@@ -1247,6 +1247,7 @@ fn bundle_with_fake_tool(
     std::fs::copy(env!("CARGO_BIN_EXE_hilo-acp-test-agent"), &tool_path).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_hilo-acp-test-agent"), &runtime_path).unwrap();
 
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut ro_runtime_dirs = vec![bundle.path().to_path_buf()];
     let mut synthetic_path_dirs = vec![bin.clone()];
     #[cfg(windows)]

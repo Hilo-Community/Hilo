@@ -53,6 +53,8 @@ pub async fn agent_account_status_command(
             .account(&launch.installation_id)
             .map_err(|e| e.to_string())?;
         let profile = agent_profile(&agent_id);
+        // Only Windows appends the netguard note below.
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut runtime_notes: Vec<String> = profile
             .runtimes
             .iter()
@@ -506,7 +508,10 @@ pub(super) fn runtime_with_key_reader(
                 }
                 _ => (Vec::new(), Vec::new()),
             };
-            let base_url_suffix = profile.provider_base_url_suffixes.get(&provider.id).cloned();
+            let base_url_suffix = profile
+                .provider_base_url_suffixes
+                .get(&provider.id)
+                .cloned();
             let credentials = AgentCredentials::HostMediated {
                 provider_id: provider.id.clone(),
                 base_url_env,

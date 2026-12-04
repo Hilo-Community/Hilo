@@ -80,7 +80,7 @@ fn installed_gateway_transport_smoke() {
         authority,
         runner: Arc::from(runner),
         text: Arc::new(HostText {
-            root,
+            root: root.clone(),
             bridge: state.bridge.clone(),
             mcp: Mutex::new(None),
             pending: None,

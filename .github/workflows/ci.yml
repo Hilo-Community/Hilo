@@ -298,20 +298,31 @@ jobs:
           }
           "@
 
+          # Ask Cargo where it put each test executable: the layout under `target\` changes between
+          # Cargo versions (`target\debug\deps` before, `target\debug\build\<pkg>\<hash>\out` now).
+          function Get-TestExecutable([string]$Package, [string]$Test) {
+            $exe = cargo test --no-run --package $Package --test $Test --message-format=json |
+              ForEach-Object { $_ | ConvertFrom-Json } |
+              Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq $Test -and $_.executable } |
+              Select-Object -Last 1 -ExpandProperty executable
+            if ($LASTEXITCODE -ne 0 -or -not $exe) { throw "Could not locate the $Package --test $Test executable" }
+            return $exe
+          }
+
           $signedDir = New-Item -ItemType Directory -Force -Path "target\ci-signed"
           $signedHilo = Join-Path $signedDir.FullName "Hilo.exe"
 
           # 1. Run `sandbox-runner` live ProviderOnly + WFP kernel isolation test as signed standard-user `Hilo.exe`.
-          $srTestExe = Get-ChildItem "target\debug\deps\windows-*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          Copy-Item -Force $srTestExe.FullName $signedHilo
+          $srTestExe = Get-TestExecutable "sandbox-runner" "windows"
+          Copy-Item -Force $srTestExe $signedHilo
           $sigClient = Set-AuthenticodeSignature -FilePath $signedHilo -Certificate $cert
           if ($sigClient.Status -ne "Valid") { throw "Failed to sign Hilo.exe (sandbox-runner): $($sigClient.Status)" }
           $code = [StandardUserRunner]::RunNormalUser($signedHilo, "--exact provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_other_ports_dns_and_wan --nocapture", $PWD.Path)
           if ($code -ne 0) { throw "Standard-user ProviderOnly sandbox-runner E2E test failed with exit code $code" }
 
           # 2. Run `judge-orchestrator` live ACP ProviderOnly + MCP relay test as signed standard-user `Hilo.exe`.
-          $acpTestExe = Get-ChildItem "target\debug\deps\lot014_acp-*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          Copy-Item -Force $acpTestExe.FullName $signedHilo
+          $acpTestExe = Get-TestExecutable "judge-orchestrator" "lot014_acp"
+          Copy-Item -Force $acpTestExe $signedHilo
           $sigAcp = Set-AuthenticodeSignature -FilePath $signedHilo -Certificate $cert
           if ($sigAcp.Status -ne "Valid") { throw "Failed to sign Hilo.exe (lot014_acp): $($sigAcp.Status)" }
           $codeAcp = [StandardUserRunner]::RunNormalUser($signedHilo, "--exact windows_acp_provider_only_and_mcp_relay_succeed_when_live_hilo_netguard_is_active --nocapture", $PWD.Path)

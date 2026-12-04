@@ -9,7 +9,13 @@ fn emit(value: Value) {
 }
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
-    if mode == "--helper-runtime" {
+    // A `#!/usr/bin/env fake-runtime` script runs this binary as `fake-runtime <script> ...`,
+    // so the copy named `fake-runtime` must act as the runtime whatever its first argument is.
+    let invoked_as_runtime = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_stem().map(|stem| stem == "fake-runtime"))
+        .unwrap_or(false);
+    if invoked_as_runtime || mode == "--helper-runtime" {
         println!("from-fake-runtime");
         return;
     }

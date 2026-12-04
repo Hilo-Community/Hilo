@@ -180,9 +180,10 @@ impl AcpSessionSupervisor {
                         "LOT-013 task policy denies network egress".into(),
                     ));
                 }
-                let provider = agent_registry::profiles::provider_profile(provider_id).ok_or_else(
-                    || AcpError::Launch(format!("unknown provider profile {provider_id}")),
-                )?;
+                let provider =
+                    agent_registry::profiles::provider_profile(provider_id).ok_or_else(|| {
+                        AcpError::Launch(format!("unknown provider profile {provider_id}"))
+                    })?;
                 let validated_dest =
                     agent_gateway::ValidatedDestination::from_contract(destination, provider)
                         .map_err(AcpError::Launch)?;
@@ -215,8 +216,11 @@ impl AcpSessionSupervisor {
                     host.signed.clone(),
                     host.clock.clone(),
                 );
-                let mut config =
-                    agent_gateway::L7ProviderConfig::new(validated_dest, cred_provider, broker_gate);
+                let mut config = agent_gateway::L7ProviderConfig::new(
+                    validated_dest,
+                    cred_provider,
+                    broker_gate,
+                );
                 if let Some(mock_addr) = host.test_mock_upstream {
                     config = config
                         .with_loopback_mock_for_testing(mock_addr)
@@ -230,9 +234,7 @@ impl AcpSessionSupervisor {
                 host.runner
                     .verify_local_proxy_isolation(address)
                     .map_err(|e| {
-                        AcpError::Launch(format!(
-                            "pre-spawn sandbox network self-test failed: {e}"
-                        ))
+                        AcpError::Launch(format!("pre-spawn sandbox network self-test failed: {e}"))
                     })?;
 
                 if host.mcp_relay.is_none() {
@@ -251,7 +253,9 @@ impl AcpSessionSupervisor {
                 let session_token = gateway.endpoint().session_token().to_owned();
                 let env_fallback = !base_url_env.is_empty();
                 for var in base_url_env.clone() {
-                    launch.environment.insert(var.into(), base_url.clone().into());
+                    launch
+                        .environment
+                        .insert(var.into(), base_url.clone().into());
                 }
                 for var in token_env.clone() {
                     launch
@@ -539,6 +543,7 @@ struct Session {
     credentials: AgentCredentials,
 }
 impl Session {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         mut host: AcpHost,
         executor: Arc<AgentToolExecutor>,
