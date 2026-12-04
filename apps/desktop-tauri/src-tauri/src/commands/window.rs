@@ -34,13 +34,13 @@ pub fn confirm_exit_command(app: AppHandle, state: State<'_, DesktopAppState>) {
 #[tauri::command]
 pub async fn open_settings_window_command(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
-        app.emit_to("settings", "settings-open-external-agents", ())
+        app.emit_to("settings", "settings-reopened", ())
             .map_err(|error| error.to_string())?;
         window.show().map_err(|error| error.to_string())?;
         window.unminimize().map_err(|error| error.to_string())?;
         return window.set_focus().map_err(|error| error.to_string());
     }
-    WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         &app,
         "settings",
         WebviewUrl::App("index.html?view=settings".into()),
@@ -49,9 +49,15 @@ pub async fn open_settings_window_command(app: AppHandle) -> Result<(), String> 
     .inner_size(1060.0, 760.0)
     .min_inner_size(640.0, 480.0)
     .resizable(true)
-    .center()
-    .build()
-    .map_err(|error| error.to_string())?;
+    // Shown once the page has loaded (lib.rs `on_page_load`), never as a blank white frame.
+    .visible(false)
+    .center();
+    // macOS: no header band; the traffic lights float over the page (see settings-window.ts).
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    builder.build().map_err(|error| error.to_string())?;
     Ok(())
 }
 

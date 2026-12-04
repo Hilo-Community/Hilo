@@ -9,7 +9,7 @@
 //! editor dispatches them as an agent transaction, and `authorize_transaction` refuses any
 //! agent transaction that does not produce exactly the planned content.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use judge_orchestrator::acp::ProposedEdit;
 use judge_orchestrator::judge::*;
 use judge_orchestrator::policy::HostAuthority;
 use sandbox_runner::ResourceLimits;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::bridge::DesktopBinaryEditorBridge;
 use crate::state::DesktopAppState;
@@ -81,12 +81,17 @@ pub(crate) enum ReviewStatus {
     Accepted,
     Rejected,
     Adjusting,
+    /// A newer proposal of the same chat took over every file still pending.
+    Superseded,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewSummary {
     review_id: String,
+    workspace_root: PathBuf,
+    /// The chat whose agent proposed the change, when the agent ran in one.
+    chat_id: Option<String>,
     agent_id: u32,
     verdict: HiloValidationState,
     attempts: u32,
@@ -164,6 +169,9 @@ pub(crate) struct EditorChange {
 
 struct Review {
     agent_id: u32,
+    /// The chat of the agent, kept across restarts: its pending files are what that chat's agent
+    /// reads, and a newer proposal of the same chat replaces them.
+    chat: Option<String>,
     gate: WorkspaceTrustGate,
     change: JudgedChange,
     steps: Vec<StepReport>,
@@ -174,17 +182,100 @@ struct Review {
     accepted: BTreeSet<String>,
 }
 
+/// Only the pending diff survives a restart. Verification and agent session authority do not.
+#[derive(Serialize, Deserialize)]
+struct SavedReview {
+    review_id: String,
+    workspace_root: PathBuf,
+    #[serde(default)]
+    chat: Option<String>,
+    files: Vec<ReviewFile>,
+    attempts: u32,
+}
+
+impl SavedReview {
+    fn restore(self, authority: &HostAuthority, trust_store: &Path) -> Option<Review> {
+        let gate = WorkspaceTrustGate::open(trust_store, &self.workspace_root).ok()?;
+        if self.files.iter().any(|file| {
+            file.path.is_empty()
+                || file.path.contains(['\\', ':'])
+                || Path::new(&file.path)
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        }) {
+            return None;
+        }
+        let proposals = self
+            .files
+            .iter()
+            .map(|file| FileProposal {
+                path: file.path.clone(),
+                old_text: file.base_text.clone(),
+                new_text: file.proposed_text.clone(),
+            })
+            .collect::<Vec<_>>();
+        let changeset = changeset_from_proposals(&self.review_id, &self.review_id, 0, &proposals)?;
+        // A local cache cannot attest that tests were run. Recover the proposal for manual review.
+        let evidence = authority
+            .sign_evidence(host_core::Evidence {
+                schema_version: host_core::CONTRACT_SCHEMA_VERSION,
+                evidence_id: self.review_id.clone(),
+                task_id: changeset.task_id.clone(),
+                tested_snapshot_hash: String::new(),
+                checkpoint_ref: String::new(),
+                commands: vec![],
+                diagnostics: Default::default(),
+                preview_report: host_core::PreviewRuntimeReport {
+                    inspected_url: String::new(),
+                    console_error_count: 0,
+                    uncaught_exception_count: 0,
+                    failed_network_request_count: 0,
+                    crashed: false,
+                    dom_snapshot_hash: None,
+                },
+                artifacts: vec![],
+                verdict: HiloValidationState::ReviewYellow,
+            })
+            .ok()?;
+        Some(Review {
+            agent_id: 0,
+            chat: self.chat,
+            gate,
+            change: JudgedChange {
+                review_id: self.review_id,
+                changeset,
+                files: self.files,
+                evidence,
+                attempts: self.attempts,
+            },
+            steps: vec![],
+            status: ReviewStatus::Pending,
+            stopped: None,
+            preview: None,
+            accepted: BTreeSet::new(),
+        })
+    }
+}
+
 impl Review {
     fn summary(&self) -> ReviewSummary {
         let evidence = &self.change.evidence.evidence;
         ReviewSummary {
             review_id: self.change.review_id.clone(),
+            workspace_root: self.gate.workspace_root().to_path_buf(),
+            chat_id: self.chat.clone(),
             agent_id: self.agent_id,
             verdict: evidence.verdict,
             attempts: self.change.attempts,
             status: self.status,
             stopped: self.stopped.map(|reason| format!("{reason:?}")),
-            files: self.change.files.clone(),
+            files: self
+                .change
+                .files
+                .iter()
+                .filter(|file| !self.accepted.contains(&file.path))
+                .cloned()
+                .collect(),
             steps: self
                 .steps
                 .iter()
@@ -226,6 +317,11 @@ pub(crate) struct ProposalCycleMeta {
 /// Proposals of an agent since its last verification, and its correction loop.
 #[derive(Default)]
 struct Cycle {
+    /// The chat the agent runs in (its pending changes are that chat's).
+    chat: Option<String>,
+    /// The agent's copy of the project. It reads files there, so the Host writes the chat's
+    /// pending version of each file into it: the agent builds on its own unaccepted work.
+    worktree: Option<PathBuf>,
     proposals: BTreeMap<String, ProposedEdit>,
     meta: Option<ProposalCycleMeta>,
     pending: bool,
@@ -260,18 +356,79 @@ struct Inner {
 
 pub(crate) struct JudgeState {
     authority: Arc<HostAuthority>,
+    review_directory: PathBuf,
     inner: Mutex<Inner>,
     wake: Condvar,
     sink: Mutex<Option<JudgeSink>>,
 }
 
 impl JudgeState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(app_data: &Path, trust_store: &Path) -> Self {
+        let authority = Arc::new(HostAuthority::new().expect("Host entropy is required"));
+        let review_directory = app_data.join("judge-reviews-v1");
+        let mut inner = Inner::default();
+        if let Ok(entries) = std::fs::read_dir(&review_directory) {
+            for entry in entries.flatten() {
+                if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let saved = std::fs::File::open(entry.path())
+                    .ok()
+                    .and_then(|file| serde_json::from_reader::<_, SavedReview>(file).ok());
+                if let Some(review) = saved.and_then(|saved| saved.restore(&authority, trust_store))
+                {
+                    inner
+                        .reviews
+                        .insert(review.change.review_id.clone(), review);
+                } else {
+                    tracing::warn!("could not restore a pending Judge review");
+                }
+            }
+        }
         Self {
-            authority: Arc::new(HostAuthority::new().expect("Host entropy is required")),
-            inner: Mutex::new(Inner::default()),
+            authority,
+            review_directory,
+            inner: Mutex::new(inner),
             wake: Condvar::new(),
             sink: Mutex::new(None),
+        }
+    }
+
+    fn review_path(&self, review_id: &str) -> PathBuf {
+        self.review_directory.join(format!(
+            "{}.json",
+            blake3::hash(review_id.as_bytes()).to_hex()
+        ))
+    }
+
+    fn persist_review(&self, review: &Review) -> Result<(), String> {
+        let summary = review.summary();
+        let saved = SavedReview {
+            review_id: summary.review_id,
+            workspace_root: summary.workspace_root,
+            chat: summary.chat_id,
+            files: summary.files,
+            attempts: summary.attempts,
+        };
+        std::fs::create_dir_all(&self.review_directory).map_err(|error| error.to_string())?;
+        let target = self.review_path(&saved.review_id);
+        let temporary = target.with_extension("json.tmp");
+        {
+            use std::io::Write;
+            let mut out = std::fs::File::create(&temporary).map_err(|error| error.to_string())?;
+            serde_json::to_writer(&mut out, &saved).map_err(|error| error.to_string())?;
+            out.flush()
+                .and_then(|()| out.sync_all())
+                .map_err(|error| error.to_string())?;
+        }
+        std::fs::rename(&temporary, &target).map_err(|error| error.to_string())
+    }
+
+    fn remove_saved_review(&self, review_id: &str) -> Result<(), String> {
+        match std::fs::remove_file(self.review_path(review_id)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -306,26 +463,244 @@ pub(crate) fn register_agent_cycle(
     }
 }
 
-/// An agent wrote a file: keep its latest proposal per path until the turn ends, and persist the
-/// dormant batch atomically under the workspace quota (`LOT 14-D`).
-pub(crate) fn record_proposal(state: &DesktopAppState, agent_id: u32, edit: &ProposedEdit) {
-    let persisted = if let Ok(mut inner) = state.judge.lock() {
+/// The chat an agent session runs in and its copy of the project. A chat restored in a new
+/// session finds its pending changes in that copy, as it left them.
+pub(crate) fn register_agent_chat(
+    state: &DesktopAppState,
+    agent_id: u32,
+    chat: Option<String>,
+    worktree: Option<PathBuf>,
+) {
+    let views: Vec<(String, String)> = {
+        let Ok(mut inner) = state.judge.lock() else {
+            return;
+        };
         let cycle = inner.cycles.entry(agent_id).or_default();
-        cycle.proposals.insert(edit.path.clone(), edit.clone());
+        cycle.chat = chat.clone();
+        cycle.worktree = worktree.clone();
+        let mut views = BTreeMap::new();
+        for review in inner.reviews.values() {
+            if review.status != ReviewStatus::Pending
+                || !owned_by(review, agent_id, chat.as_deref())
+            {
+                continue;
+            }
+            for file in &review.change.files {
+                if !review.accepted.contains(&file.path) {
+                    // Later reviews come last in the map: the newest version wins.
+                    views.insert(file.path.clone(), file.proposed_text.clone());
+                }
+            }
+        }
+        views.into_iter().collect()
+    };
+    if let Some(worktree) = worktree {
+        for (path, text) in views {
+            write_view(&worktree, &path, &text);
+        }
+    }
+}
+
+/// Writes what the agent should see of `path` into its copy of the project. Only an existing
+/// file inside that copy is replaced; anything else is left alone.
+fn write_view(worktree: &Path, path: &str, text: &str) {
+    let Ok(target) =
+        sandbox_runner::PathGuard::verify_within_worktree(worktree, &worktree.join(path))
+    else {
+        tracing::warn!(path, "a pending file is outside the agent's worktree");
+        return;
+    };
+    if !target.is_file() || std::fs::read_to_string(&target).is_ok_and(|now| now == text) {
+        return;
+    }
+    if let Err(error) = std::fs::write(&target, text) {
+        tracing::warn!(%error, path, "could not show a pending file to the agent");
+    }
+}
+
+/// After `real` files changed state (accepted, rejected, rebased): each agent session's copy
+/// shows its chat's pending version of them, else the workspace text in `real`.
+fn refresh_views(state: &DesktopAppState, real: &BTreeMap<String, String>) {
+    let writes: Vec<(PathBuf, String, String)> = {
+        let Ok(inner) = state.judge.lock() else {
+            return;
+        };
+        let mut writes = Vec::new();
+        for (agent_id, cycle) in &inner.cycles {
+            let Some(worktree) = &cycle.worktree else {
+                continue;
+            };
+            for (path, text) in real {
+                let view = cycle
+                    .proposals
+                    .get(path)
+                    .map(|edit| edit.new_text.clone())
+                    .or_else(|| {
+                        pending_file(&inner, *agent_id, cycle.chat.as_deref(), path)
+                            .map(|file| file.proposed_text.clone())
+                    })
+                    .unwrap_or_else(|| text.clone());
+                writes.push((worktree.clone(), path.clone(), view));
+            }
+        }
+        writes
+    };
+    for (worktree, path, text) in writes {
+        write_view(&worktree, &path, &text);
+    }
+}
+
+/// `refresh_views` for files of the workspace at `root`, read as the agent would (open document
+/// first, else disk). Must not be called with the document lock held.
+fn refresh_views_from_workspace(state: &DesktopAppState, root: &Path, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    match workspace_texts(state, root, &paths) {
+        Ok((texts, _)) => refresh_views(state, &texts),
+        Err(error) => tracing::warn!(%error, "could not refresh the agents' view of a file"),
+    }
+}
+
+/// Whether a pending review belongs to the chat (or, outside a chat, to the agent session).
+fn owned_by(review: &Review, agent_id: u32, chat: Option<&str>) -> bool {
+    match chat {
+        Some(chat) => review.chat.as_deref() == Some(chat),
+        None => agent_id != 0 && review.agent_id == agent_id,
+    }
+}
+
+/// The latest pending file `path` of the chat (or agent): what the agent sees in place of the
+/// workspace file until the user accepts or rejects it.
+fn pending_file<'a>(
+    inner: &'a Inner,
+    agent_id: u32,
+    chat: Option<&str>,
+    path: &str,
+) -> Option<&'a ReviewFile> {
+    inner
+        .reviews
+        .values()
+        .rev()
+        .filter(|review| review.status == ReviewStatus::Pending && owned_by(review, agent_id, chat))
+        .filter(|review| !review.accepted.contains(path))
+        .find_map(|review| review.change.files.iter().find(|file| file.path == path))
+}
+
+/// The text the agent of `agent_id` reads for `path`: its own proposal of this turn, else its
+/// chat's pending change, else `None` (the workspace file).
+pub(crate) fn pending_text(state: &DesktopAppState, agent_id: u32, path: &str) -> Option<String> {
+    let inner = state.judge.lock().ok()?;
+    let cycle = inner.cycles.get(&agent_id)?;
+    if let Some(edit) = cycle.proposals.get(path) {
+        return Some(edit.new_text.clone());
+    }
+    pending_file(&inner, agent_id, cycle.chat.as_deref(), path)
+        .map(|file| file.proposed_text.clone())
+}
+
+/// An agent wrote a file: keep its latest proposal per path until the turn ends, and persist the
+/// dormant batch atomically under the workspace quota (`LOT 14-D`). The agent read its pending
+/// version of the file, so the proposal is rebased on what that version replaced: the change shown
+/// is always the whole one, from the workspace file.
+pub(crate) fn record_proposal(state: &DesktopAppState, agent_id: u32, edit: &ProposedEdit) {
+    let (view, persisted) = if let Ok(mut inner) = state.judge.lock() {
+        let chat = inner
+            .cycles
+            .get(&agent_id)
+            .and_then(|cycle| cycle.chat.clone());
+        let origin = match inner
+            .cycles
+            .get(&agent_id)
+            .and_then(|cycle| cycle.proposals.get(&edit.path))
+        {
+            Some(earlier) => Some(earlier.old_text.clone()),
+            None => pending_file(&inner, agent_id, chat.as_deref(), &edit.path)
+                .filter(|file| file.proposed_text == edit.old_text)
+                .map(|file| file.base_text.clone()),
+        };
+        let mut edit = edit.clone();
+        if let Some(origin) = origin {
+            edit.base_content_hash = blake3::hash(origin.as_bytes()).to_hex().to_string();
+            edit.old_text = origin;
+        }
+        let cycle = inner.cycles.entry(agent_id).or_default();
+        let view = cycle
+            .worktree
+            .clone()
+            .map(|worktree| (worktree, edit.new_text.clone()));
+        cycle.proposals.insert(edit.path.clone(), edit);
         cycle.pending = true;
-        cycle
+        let persisted = cycle
             .meta
             .clone()
-            .map(|meta| (meta, cycle.proposals.values().cloned().collect::<Vec<_>>()))
+            .map(|meta| (meta, cycle.proposals.values().cloned().collect::<Vec<_>>()));
+        (view, persisted)
     } else {
-        None
+        (None, None)
     };
+    if let Some((worktree, text)) = view {
+        write_view(&worktree, &edit.path, &text);
+    }
     if let Some((meta, edits)) = persisted {
         if let Err(error) = crate::commands::recovery::persist_cycle_proposals(state, &meta, edits)
         {
             tracing::warn!(%error, agent_id, "could not persist dormant proposal batch");
         }
     }
+}
+
+/// A new review of a chat takes over its files from the chat's older pending reviews: one
+/// pending change per file and chat. Returns the updated older reviews and the closed ones.
+fn supersede(
+    state: &DesktopAppState,
+    inner: &mut Inner,
+    new_review: &Review,
+) -> (Vec<ReviewSummary>, Vec<(String, ReviewStatus)>) {
+    let paths: BTreeSet<&str> = new_review
+        .change
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    let mut updated = Vec::new();
+    let mut closed = Vec::new();
+    for (id, review) in inner.reviews.iter_mut() {
+        if review.status != ReviewStatus::Pending
+            || !owned_by(review, new_review.agent_id, new_review.chat.as_deref())
+        {
+            continue;
+        }
+        let before = review.change.files.len();
+        let accepted = &review.accepted;
+        review
+            .change
+            .files
+            .retain(|file| accepted.contains(&file.path) || !paths.contains(file.path.as_str()));
+        if review.change.files.len() == before {
+            continue;
+        }
+        if review.accepted.len() == review.change.files.len() {
+            let status = if review.accepted.is_empty() {
+                ReviewStatus::Superseded
+            } else {
+                ReviewStatus::Accepted
+            };
+            closed.push((id.clone(), status));
+        } else {
+            if let Err(error) = state.judge.persist_review(review) {
+                tracing::warn!(%error, "could not update a superseded Judge review on disk");
+            }
+            updated.push(review.summary());
+        }
+    }
+    for (id, _) in &closed {
+        inner.reviews.remove(id);
+        if let Err(error) = state.judge.remove_saved_review(id) {
+            tracing::warn!(%error, "could not remove a superseded Judge review");
+        }
+    }
+    (updated, closed)
 }
 
 /// Whether an agent's turn ended with proposals the Judge has not verified yet.
@@ -471,8 +846,15 @@ fn evaluate(
         evidence: outcome.evidence,
         attempts: attempt,
     };
+    let chat = state
+        .judge
+        .lock()?
+        .cycles
+        .get(&agent_id)
+        .and_then(|cycle| cycle.chat.clone());
     let review = Review {
         agent_id,
+        chat,
         gate: gate.clone(),
         change,
         steps: outcome.steps,
@@ -482,19 +864,29 @@ fn evaluate(
         accepted: BTreeSet::new(),
     };
     let summary = review.summary();
-    let cleared_meta = {
+    let (updated, closed, cleared_meta) = {
         let mut inner = state.judge.lock()?;
+        state.judge.persist_review(&review)?;
         // The next turn of this agent starts a new change.
         let meta = inner.cycles.get_mut(&agent_id).and_then(|cycle| {
             cycle.proposals.clear();
             cycle.correction = CorrectionLoop::new();
             cycle.meta.clone()
         });
+        let (updated, closed) = supersede(state, &mut inner, &review);
         inner.reviews.insert(review_id, review);
-        meta
+        (updated, closed, meta)
     };
     if let Some(meta) = cleared_meta {
         crate::commands::recovery::clear_cycle_proposals(state, &meta);
+    }
+    for (review_id, status) in closed {
+        state
+            .judge
+            .emit(JudgeEvent::ReviewClosed { review_id, status });
+    }
+    for review in updated {
+        state.judge.emit(JudgeEvent::ReviewReady { review });
     }
     state
         .judge
@@ -514,6 +906,7 @@ pub(crate) fn register_restored_review(
     let review_id = change.review_id.clone();
     let review = Review {
         agent_id: 0,
+        chat: None,
         gate,
         change,
         steps,
@@ -606,16 +999,14 @@ pub(crate) fn pipeline(
         wall_timeout: STEP_TIMEOUT,
         ..ResourceLimits::default()
     };
-    // Without Node.js or the workspace's tools nothing can be checked: the change stays `🟡`.
+    // Without Node.js or the workspace's tools, only the installed compilers of other
+    // languages check the change (they read code, never run the repository's).
     let plan = NodeToolchain::from_path()
         .and_then(|toolchain| node_verification_plan(gate, &toolchain, limits))
-        .unwrap_or(VerificationPlan {
-            vitest: None,
-            biome: None,
-            typescript: None,
-            full_suite: false,
-            read_only_paths: Vec::new(),
+        .unwrap_or_else(|| VerificationPlan {
+            languages: language_plan(gate),
             limits,
+            ..VerificationPlan::default()
         });
     Ok(JudgePipeline::new(
         Arc::new(checkpoints),
@@ -681,9 +1072,24 @@ pub(crate) fn plan_accept_into(
         .get(review_id)
         .filter(|review| review.status == ReviewStatus::Pending)
         .ok_or("This review is closed")?;
-    review
-        .gate
-        .authorize(host_core::GatedCapability::WorkspaceLocalBinary)
+    if review.accepted.contains(path) {
+        return Err("This file is already accepted".into());
+    }
+    let active_gate;
+    let gate = if review.agent_id == 0 {
+        active_gate = state
+            .trust_gate
+            .lock()
+            .map_err(|_| "workspace trust lock poisoned")?
+            .clone();
+        active_gate
+            .as_ref()
+            .filter(|gate| gate.workspace_root() == review.gate.workspace_root())
+            .ok_or("Open the reviewed workspace before accepting the change")?
+    } else {
+        &review.gate
+    };
+    gate.authorize(host_core::GatedCapability::WorkspaceLocalBinary)
         .map_err(|e| e.to_string())?;
     let root = review.gate.workspace_root();
     let session = bridge
@@ -826,6 +1232,9 @@ pub(crate) fn after_transaction(
         .any(|(_, state)| *state == HiloValidationState::StaleOrange);
     let decorations = decorations(session);
     let content_hash = session.content_blake3_hash().to_string();
+    let current = session.text();
+    let mut rebased = Vec::new();
+    let mut path_for_views = String::new();
     let mut closed = false;
     if let Ok(mut inner) = state.judge.lock() {
         let gate = inner
@@ -845,11 +1254,21 @@ pub(crate) fn after_transaction(
             }
         }
         if let Some(review) = inner.reviews.get_mut(&review_id) {
-            review.accepted.insert(path);
+            review.accepted.insert(path.clone());
             closed = review.accepted.len() == review.change.files.len();
         }
-        if closed {
+        rebased = rebase_others(state, &mut inner, &review_id, &path, &current);
+        path_for_views = path;
+        let saved = if closed {
             inner.reviews.remove(&review_id);
+            state.judge.remove_saved_review(&review_id)
+        } else if let Some(review) = inner.reviews.get(&review_id) {
+            state.judge.persist_review(review)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = saved {
+            tracing::warn!(%error, "could not update the pending Judge review on disk");
         }
     }
     state.judge.wake.notify_all();
@@ -865,17 +1284,149 @@ pub(crate) fn after_transaction(
             status: ReviewStatus::Accepted,
         });
     }
+    for review in rebased {
+        state.judge.emit(JudgeEvent::ReviewReady { review });
+    }
+    // The document lock is held here: the accepted text is known, no need to read it again.
+    refresh_views(state, &BTreeMap::from([(path_for_views, current)]));
+}
+
+/// The other pending changes to `path` (another chat's, or an older one), redrawn on the text
+/// the user just accepted: their diff shows what accepting them would now do. One that no longer
+/// applies keeps its diff, and accepting it reports the conflict.
+fn rebase_others(
+    state: &DesktopAppState,
+    inner: &mut Inner,
+    except: &str,
+    path: &str,
+    current: &str,
+) -> Vec<ReviewSummary> {
+    let mut updated = Vec::new();
+    for (id, review) in inner.reviews.iter_mut() {
+        if id == except || review.status != ReviewStatus::Pending || review.accepted.contains(path)
+        {
+            continue;
+        }
+        let Some(file) = review
+            .change
+            .files
+            .iter_mut()
+            .find(|file| file.path == path)
+        else {
+            continue;
+        };
+        if file.base_text == current {
+            continue;
+        }
+        let proposal = FileProposal {
+            path: path.to_string(),
+            old_text: file.base_text.clone(),
+            new_text: file.proposed_text.clone(),
+        };
+        let Some(changeset) = changeset_from_proposals(id, id, 0, &[proposal]) else {
+            continue;
+        };
+        let compiled = AstChangeSetCompiler::compile_changeset(&changeset, |candidate| {
+            (candidate == path).then(|| Rope::from_str(current))
+        });
+        let Ok(compiled) = compiled else {
+            continue;
+        };
+        let Some(result) = compiled.files.first() else {
+            continue;
+        };
+        *file = ReviewFile::from_compiled(current, result);
+        if let Err(error) = state.judge.persist_review(review) {
+            tracing::warn!(%error, "could not update a rebased Judge review on disk");
+        }
+        updated.push(review.summary());
+    }
+    updated
 }
 
 pub(crate) fn reject(state: &DesktopAppState, review_id: &str) -> Result<(), String> {
-    let removed = state.judge.lock()?.reviews.remove(review_id);
-    if removed.is_none() {
-        return Err("This review is closed".into());
-    }
+    let (root, paths) = {
+        let mut inner = state.judge.lock()?;
+        let review = inner
+            .reviews
+            .get(review_id)
+            .ok_or("This review is closed")?;
+        let root = review.gate.workspace_root().to_path_buf();
+        let paths = pending_paths(review);
+        state.judge.remove_saved_review(review_id)?;
+        inner.reviews.remove(review_id);
+        (root, paths)
+    };
     state.judge.emit(JudgeEvent::ReviewClosed {
         review_id: review_id.to_string(),
         status: ReviewStatus::Rejected,
     });
+    refresh_views_from_workspace(state, &root, paths);
+    Ok(())
+}
+
+/// The files of a review not accepted yet.
+fn pending_paths(review: &Review) -> Vec<String> {
+    review
+        .change
+        .files
+        .iter()
+        .filter(|file| !review.accepted.contains(&file.path))
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+/// `✕` on one file: nothing of it is applied and it leaves the review. The review closes once
+/// every file left in it is accepted (Accepted if any was, Rejected otherwise).
+pub(crate) fn reject_file(
+    state: &DesktopAppState,
+    review_id: &str,
+    path: &str,
+) -> Result<(), String> {
+    let root = state
+        .judge
+        .lock()?
+        .reviews
+        .get(review_id)
+        .map(|review| review.gate.workspace_root().to_path_buf());
+    let closed = {
+        let mut inner = state.judge.lock()?;
+        let review = inner
+            .reviews
+            .get_mut(review_id)
+            .filter(|review| review.status == ReviewStatus::Pending)
+            .ok_or("This review is closed")?;
+        if review.accepted.contains(path) {
+            return Err("This file is already accepted".into());
+        }
+        let before = review.change.files.len();
+        review.change.files.retain(|file| file.path != path);
+        if review.change.files.len() == before {
+            return Err("This file is not part of the review".into());
+        }
+        if review.accepted.len() == review.change.files.len() {
+            let status = if review.accepted.is_empty() {
+                ReviewStatus::Rejected
+            } else {
+                ReviewStatus::Accepted
+            };
+            inner.reviews.remove(review_id);
+            state.judge.remove_saved_review(review_id)?;
+            Some(status)
+        } else {
+            state.judge.persist_review(review)?;
+            None
+        }
+    };
+    if let Some(status) = closed {
+        state.judge.emit(JudgeEvent::ReviewClosed {
+            review_id: review_id.to_string(),
+            status,
+        });
+    }
+    if let Some(root) = root {
+        refresh_views_from_workspace(state, &root, vec![path.to_string()]);
+    }
     Ok(())
 }
 
@@ -895,14 +1446,31 @@ pub(crate) fn request_adjustment(
             .reviews
             .get(review_id)
             .ok_or("This review is closed")?;
+        if review.agent_id == 0 {
+            return Err(
+                "The original agent session ended. Ask for the adjustment in the chat.".into(),
+            );
+        }
         (review.agent_id, adjustment_prompt(note, &review.change))
     };
     prompt(agent_id, text)?;
-    state.judge.lock()?.reviews.remove(review_id);
+    let closed = {
+        let mut inner = state.judge.lock()?;
+        state.judge.remove_saved_review(review_id)?;
+        inner.reviews.remove(review_id).map(|review| {
+            (
+                review.gate.workspace_root().to_path_buf(),
+                pending_paths(&review),
+            )
+        })
+    };
     state.judge.emit(JudgeEvent::ReviewClosed {
         review_id: review_id.to_string(),
         status: ReviewStatus::Adjusting,
     });
+    if let Some((root, paths)) = closed {
+        refresh_views_from_workspace(state, &root, paths);
+    }
     Ok(())
 }
 
@@ -1134,6 +1702,16 @@ pub async fn judge_reject_command(app: tauri::AppHandle, review_id: String) -> R
     on_worker(app, move |state| reject(state, &review_id)).await
 }
 
+/// `✕` on one file of a review.
+#[tauri::command]
+pub async fn judge_reject_file_command(
+    app: tauri::AppHandle,
+    review_id: String,
+    path: String,
+) -> Result<(), String> {
+    on_worker(app, move |state| reject_file(state, &review_id, &path)).await
+}
+
 /// `[Request Adjustment]`: the user's words and the evidence go to the agent.
 #[tauri::command]
 pub async fn judge_adjust_command(
@@ -1257,6 +1835,7 @@ mod tests {
             "review-1".into(),
             Review {
                 agent_id: 7,
+                chat: Some("chat-1".into()),
                 gate,
                 change,
                 steps: Vec::new(),
@@ -1325,6 +1904,222 @@ mod tests {
         TransactionOrigin::Agent {
             task_id: "task-1".into(),
         }
+    }
+
+    #[test]
+    fn pending_files_survive_restart_and_keep_manual_review_status() {
+        let setup = setup();
+        let data = setup._dirs.0.path();
+        let workspace = setup._dirs.1.path();
+        {
+            let mut inner = setup.state.judge.lock().unwrap();
+            let review = inner.reviews.get_mut("review-1").unwrap();
+            let mut accepted = review.change.files[0].clone();
+            accepted.path = "src/b.ts".into();
+            review.accepted.insert(accepted.path.clone());
+            review.change.files.push(accepted);
+            setup.state.judge.persist_review(review).unwrap();
+        }
+
+        let restored = test_state(data);
+        load_workspace(&restored, workspace.to_str().unwrap()).unwrap();
+        let root = workspace.canonicalize().unwrap();
+        restored
+            .bridge
+            .lock()
+            .unwrap()
+            .open_document_with_editor_text_binary("src/a.ts", 1, root.join("src/a.ts"), BASE)
+            .unwrap();
+        let summaries = reviews(&restored).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].files.len(), 1);
+        assert_eq!(summaries[0].files[0].proposed_text, PROPOSED);
+        assert_eq!(summaries[0].verdict, HiloValidationState::ReviewYellow);
+        assert!(matches!(
+            plan_accept_into(&restored, "review-1", "src/a.ts", "src/a.ts", 1).unwrap(),
+            AcceptResponse::Apply {
+                state: HiloValidationState::ReviewYellow,
+                ..
+            }
+        ));
+        assert!(
+            request_adjustment(&restored, "review-1", "adjust", &|_, _| {
+                panic!("a restored review must not target a reused agent ID")
+            })
+            .is_err()
+        );
+        reject(&restored, "review-1").unwrap();
+        assert!(reviews(&test_state(data)).unwrap().is_empty());
+    }
+
+    /// The edit the agent of `agent_id` would send after reading `old_text`.
+    fn edit(old_text: &str, new_text: &str) -> ProposedEdit {
+        ProposedEdit {
+            id: "call".into(),
+            path: "src/a.ts".into(),
+            base_content_hash: blake3::hash(old_text.as_bytes()).to_hex().to_string(),
+            old_text: old_text.into(),
+            new_text: new_text.into(),
+        }
+    }
+
+    fn other_chat_review(setup: &Setup, proposed: &str) -> Review {
+        let inner = setup.state.judge.lock().unwrap();
+        let first = &inner.reviews["review-1"];
+        let mut change = first.change.clone();
+        change.review_id = "review-2".into();
+        change.files[0].proposed_text = proposed.into();
+        Review {
+            agent_id: 9,
+            chat: Some("chat-2".into()),
+            gate: first.gate.clone(),
+            change,
+            steps: Vec::new(),
+            status: ReviewStatus::Pending,
+            stopped: None,
+            preview: None,
+            accepted: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_chat_agent_reads_and_builds_on_its_pending_change_until_it_is_rejected() {
+        let setup = setup();
+        let copy = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(copy.path().join("src")).unwrap();
+        std::fs::write(copy.path().join("src/a.ts"), BASE).unwrap();
+        let view = || std::fs::read_to_string(copy.path().join("src/a.ts")).unwrap();
+
+        // A new session of the chat finds its pending change in its copy of the project.
+        register_agent_chat(
+            &setup.state,
+            11,
+            Some("chat-1".into()),
+            Some(copy.path().into()),
+        );
+        assert_eq!(view(), PROPOSED);
+        assert_eq!(
+            pending_text(&setup.state, 11, "src/a.ts").as_deref(),
+            Some(PROPOSED)
+        );
+        // Another chat still sees the workspace file.
+        register_agent_chat(&setup.state, 12, Some("chat-2".into()), None);
+        assert_eq!(pending_text(&setup.state, 12, "src/a.ts"), None);
+
+        // Building on it: the proposal is the whole change from the workspace file.
+        let next = PROPOSED.replace("function add", "function sum");
+        record_proposal(&setup.state, 11, &edit(PROPOSED, &next));
+        {
+            let inner = setup.state.judge.lock().unwrap();
+            let recorded = &inner.cycles[&11].proposals["src/a.ts"];
+            assert_eq!(recorded.old_text, BASE);
+            assert_eq!(recorded.new_text, next);
+        }
+        assert_eq!(view(), next);
+        assert_eq!(
+            pending_text(&setup.state, 11, "src/a.ts").as_deref(),
+            Some(next.as_str())
+        );
+
+        // Once its turn is reviewed, the new change takes the file over: one row per file.
+        let newer = {
+            let mut inner = setup.state.judge.lock().unwrap();
+            inner.cycles.get_mut(&11).unwrap().proposals.clear();
+            let first = &inner.reviews["review-1"];
+            let mut change = first.change.clone();
+            change.review_id = "review-3".into();
+            change.files[0].proposed_text = next.clone();
+            Review {
+                agent_id: 11,
+                chat: Some("chat-1".into()),
+                gate: first.gate.clone(),
+                change,
+                steps: Vec::new(),
+                status: ReviewStatus::Pending,
+                stopped: None,
+                preview: None,
+                accepted: BTreeSet::new(),
+            }
+        };
+        let (updated, closed) = {
+            let mut inner = setup.state.judge.lock().unwrap();
+            let result = supersede(&setup.state, &mut inner, &newer);
+            inner.reviews.insert("review-3".into(), newer);
+            result
+        };
+        assert!(updated.is_empty());
+        assert_eq!(
+            closed,
+            vec![("review-1".to_string(), ReviewStatus::Superseded)]
+        );
+
+        // Rejected: the agent's copy goes back to the workspace text.
+        reject(&setup.state, "review-3").unwrap();
+        assert_eq!(view(), BASE);
+        assert_eq!(pending_text(&setup.state, 11, "src/a.ts"), None);
+    }
+
+    #[test]
+    fn another_chats_change_is_redrawn_on_the_text_the_user_accepted() {
+        let setup = setup();
+        // Two changes far apart in the same file: the user accepts one, the other is rebased.
+        let filler: String = (0..8).map(|i| format!("const c{i} = {i};\n")).collect();
+        let base = format!("{BASE}{filler}export const last = 1;\n");
+        let accepted = base.replace("a + b", "b + a");
+        let theirs = base.replace("last = 1", "last = 2");
+        let mut review = other_chat_review(&setup, &theirs);
+        review.change.files[0].base_text = base.clone();
+        let updated = {
+            let mut inner = setup.state.judge.lock().unwrap();
+            inner.reviews.insert("review-2".into(), review);
+            rebase_others(&setup.state, &mut inner, "review-1", "src/a.ts", &accepted)
+        };
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].files[0].base_text, accepted);
+        assert_eq!(
+            updated[0].files[0].proposed_text,
+            accepted.replace("last = 1", "last = 2")
+        );
+        assert_eq!(updated[0].chat_id.as_deref(), Some("chat-2"));
+        // A change that no longer applies keeps its diff (accepting it reports the conflict).
+        let unchanged = {
+            let mut inner = setup.state.judge.lock().unwrap();
+            rebase_others(
+                &setup.state,
+                &mut inner,
+                "review-1",
+                "src/a.ts",
+                "nothing alike\n",
+            )
+        };
+        assert!(unchanged.is_empty());
+    }
+
+    #[test]
+    fn rejecting_one_file_keeps_the_others_and_the_last_decision_closes_the_review() {
+        let setup = setup();
+        {
+            let mut inner = setup.state.judge.lock().unwrap();
+            let review = inner.reviews.get_mut("review-1").unwrap();
+            let mut other = review.change.files[0].clone();
+            other.path = "src/b.ts".into();
+            review.accepted.insert(other.path.clone());
+            review.change.files.push(other);
+        }
+        assert!(reject_file(&setup.state, "review-1", "src/b.ts").is_err());
+        assert!(reject_file(&setup.state, "review-1", "src/missing.ts").is_err());
+        reject_file(&setup.state, "review-1", "src/a.ts").unwrap();
+        assert!(setup.state.judge.lock().unwrap().reviews.is_empty());
+        let events = setup.events.lock().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            JudgeEvent::ReviewClosed {
+                status: ReviewStatus::Accepted,
+                ..
+            }
+        )));
+        drop(events);
+        assert!(reject_file(&setup.state, "review-1", "src/a.ts").is_err());
     }
 
     #[test]

@@ -20,8 +20,26 @@
      last row out of view. */
   .hilo-terminal-screen > .xterm {
     height: 100%;
-    padding: 5px;
+    /* No right padding: the thin scrollbar sits on the panel's right edge, like the chat's. */
+    padding: 5px 0 5px 5px;
     background: var(--color-main);
+  }
+  /* xterm draws a 14px scrollbar; it becomes the app's thin one: a 2px rounded thumb in a 9px
+     strip, shown while the pointer is over the terminal. */
+  .hilo-terminal-screen .xterm .xterm-scrollable-element > .scrollbar.vertical {
+    width: 9px !important;
+    background: transparent !important;
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .hilo-terminal-screen:hover .xterm .xterm-scrollable-element > .scrollbar.vertical {
+    opacity: 1;
+  }
+  .hilo-terminal-screen .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+    left: auto !important;
+    right: 1px;
+    width: 2px !important;
+    border-radius: 9999px;
   }
   /* xterm.css paints its scroll viewport black and it covers the padding: the panel's colour
      must show there (the text area itself is painted with the theme of `xterm-view.ts`). */
@@ -81,14 +99,26 @@
     gap: 8px;
   }
   /* Registry marks also fit the compact menu, tabs and session headings. */
-  :is(.hilo-new-panel-label, .hilo-header-tab-icon, .hilo-chat-cell-title-icon, .sidebar-row-icon)
+  :is(
+      .hilo-new-panel-label,
+      .hilo-header-tab-icon,
+      .hilo-chat-cell-title-icon,
+      .sidebar-row-icon,
+      .hilo-search-suggestion-icon
+    )
     .hilo-registry-mark {
     width: 14px;
     height: 14px;
     font-size: 10px;
     color: inherit;
   }
-  :is(.hilo-new-panel-label, .hilo-header-tab-icon, .hilo-chat-cell-title-icon, .sidebar-row-icon)
+  :is(
+      .hilo-new-panel-label,
+      .hilo-header-tab-icon,
+      .hilo-chat-cell-title-icon,
+      .sidebar-row-icon,
+      .hilo-search-suggestion-icon
+    )
     .hilo-registry-mark
     svg {
     width: 14px;

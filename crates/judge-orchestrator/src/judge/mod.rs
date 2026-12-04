@@ -7,6 +7,7 @@ mod compiler;
 mod correction;
 mod diagnostics;
 mod impact;
+mod languages;
 mod pipeline;
 mod proposal;
 mod reverify;
@@ -21,11 +22,15 @@ pub use compiler::{
 pub use correction::{
     agent_feedback, CorrectionDecision, CorrectionLoop, StopReason, MAX_AUTO_RETRIES,
 };
-pub use diagnostics::{parse_biome, parse_tsc, parse_vitest};
+pub use diagnostics::{parse_biome, parse_compiler_output, parse_tsc, parse_vitest, ColumnUnit};
 pub use impact::{impacted_tests, touched_symbols, IMPACT_DEPTH};
+pub use languages::{
+    builtin_checks, language_plan, CheckStrength, LanguageCheck, LanguageCommand, LanguagePlan,
+    UncheckedLanguage, WORKSPACE_CHECKS,
+};
 pub use pipeline::{
     JudgeError, JudgeOutcome, JudgePipeline, JudgeProgress, PreviewSnapshot, StepKind, StepReport,
-    ToolCommand, Verification, VerificationPlan,
+    ToolCommand, Verification, VerificationPlan, UNCHECKED_NOTE_CODE,
 };
 pub use proposal::{changeset_from_proposals, FileProposal};
 pub use reverify::{reverified_ranges, StaleReverifier, REVERIFY_IDLE};

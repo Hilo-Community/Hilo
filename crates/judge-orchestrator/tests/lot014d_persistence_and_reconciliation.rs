@@ -83,6 +83,7 @@ fn build_judge_pipeline(
         biome: None,
         typescript: None,
         full_suite: false,
+        languages: Default::default(),
         read_only_paths: Vec::new(),
         limits: ResourceLimits::default(),
     };

@@ -6,6 +6,7 @@ interface ShellShortcutHost {
   readonly debug: Pick<DebugPanel, "handleKey"> | null;
   readonly terminalAvailable: boolean;
   openTerminal(): void;
+  openSearch(): void;
   /** Absent when the host offers no settings. */
   openSettings?(): void;
   toggleTree(): void;
@@ -51,6 +52,11 @@ function handleShortcut(event: KeyboardEvent, host: ShellShortcutHost): void {
     void host.save().catch((error: unknown) => {
       host.reportError(error instanceof Error ? error.message : UI_STRINGS.editor.saveFailed);
     });
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === "2") {
+    event.preventDefault();
+    host.openSearch();
     return;
   }
   if (host.stores.handleActivityBarShortcut(event.key, event.metaKey || event.ctrlKey)) {

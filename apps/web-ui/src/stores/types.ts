@@ -114,6 +114,8 @@ export interface CockpitAgentSession extends SessionBase {
   readonly kind: "agent";
   readonly agentId?: string;
   readonly agentName?: string;
+  /** The last title the agent gave the session; the title follows it until the user renames. */
+  readonly agentTitle?: string;
   readonly modelName: string;
   readonly panelHidden?: boolean;
   readonly cwd?: string;
@@ -195,6 +197,11 @@ export type CreateChatOptions = CreatePanelOptions &
 
 export interface CockpitStoreBundle extends WorkspaceNavigationActions {
   renameChat(id: string, title: string): void;
+  /**
+   * The agent named its session: the title becomes that name, unless the user gave the session
+   * a name of their own (anything but its default name or the agent's previous one).
+   */
+  applyAgentTitle(id: string, title: string): void;
   /**
    * Creates a session and places it in the layout of a tab. Returns its id, or null when the
    * tab does not exist or the panel would drop below the minimum size in the measured area.

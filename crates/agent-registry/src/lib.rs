@@ -27,6 +27,7 @@ mod process;
 pub mod profiles;
 mod runtime;
 mod store;
+pub mod toolchains;
 
 use std::io::Read;
 use std::path::PathBuf;

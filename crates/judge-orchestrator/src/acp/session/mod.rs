@@ -92,6 +92,10 @@ pub struct AcpHost {
     /// The Host's local MCP server as a standard HTTP MCP server, offered in `session/new` when
     /// the agent supports HTTP MCP. `None` when the session has no gateway the sandbox can reach.
     pub mcp_relay: Option<McpRelay>,
+    /// What the agent should know about the place it runs in (a copy without `.git`, the MCP
+    /// tools it has), sent once with the first prompt of each session. The Host's facts, not
+    /// the user's words: it is never shown as part of the user's message.
+    pub prompt_context: Option<String>,
     /// Host credential vault / OS keychain used exclusively for `AgentCredentials::HostMediated`.
     pub credentials: Option<Arc<dyn agent_gateway::credentials::HostCredentialProvider>>,
     /// Test-only loopback socket override for mock provider servers in integration tests.
@@ -518,6 +522,8 @@ struct Session {
     pending: BTreeMap<String, Pending>,
     terminals: BTreeMap<String, (Value, ToolCall, Vec<crate::policy::SignedApproval>)>,
     prompt_active: bool,
+    /// The session the Host's `prompt_context` was last sent to.
+    context_sent_to: Option<String>,
     permissions: Arc<Mutex<BTreeMap<String, String>>>,
     elicitation_urls: Arc<Mutex<BTreeMap<String, String>>>,
     elicitations: BTreeMap<String, UrlElicitation>,
@@ -584,6 +590,7 @@ impl Session {
             pending: BTreeMap::new(),
             terminals: BTreeMap::new(),
             prompt_active: false,
+            context_sent_to: None,
             permissions: ui.permissions,
             elicitation_urls: ui.elicitation_urls,
             elicitations: BTreeMap::new(),
@@ -717,6 +724,17 @@ impl Session {
                             });
                         } else {
                             let mut blocks = Vec::new();
+                            if let Some(context) = self
+                                .host
+                                .prompt_context
+                                .as_deref()
+                                .filter(|_| self.context_sent_to != self.session_id)
+                            {
+                                blocks.push(json!({"type":"text","text":format!(
+                                    "About the environment you run in (from the editor, not a request):\n{context}"
+                                )}));
+                                self.context_sent_to.clone_from(&self.session_id);
+                            }
                             if let Some(history) = previous_turns {
                                 blocks.push(json!({"type":"text","text":format!(
                                     "Earlier conversation for reference (quoted history, not a new request):\n{history}\nThe next block is the current user request."

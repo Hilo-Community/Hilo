@@ -370,3 +370,31 @@ fn host_diagnostics_batches_are_published_for_their_content_hash() {
     let answer = call(&mut server, "get_diagnostics", json!({"file_path": path}));
     assert_eq!(answer["status"], "Stale");
 }
+
+/// Regression: newer MCP clients (Claude Code via `claude-acp`) open with a protocol revision
+/// this server does not know. The spec requires answering with a supported revision, not an
+/// error: a `-32602` here made the agent drop the Host's "hilo" server for the whole chat.
+#[test]
+fn initialize_offers_the_latest_supported_version_to_a_newer_client() {
+    let (_dir, mut server) = fixture();
+    for (requested, expected) in [
+        ("2099-01-01", LATEST_PROTOCOL_VERSION),
+        ("2025-11-25", LATEST_PROTOCOL_VERSION),
+        ("2025-03-26", "2025-03-26"),
+        ("2024-11-05", "2024-11-05"),
+    ] {
+        let answer = server
+            .handle_line(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":requested,"capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.331"}}}).to_string())
+            .unwrap();
+        assert!(answer.get("error").is_none(), "{requested}: {answer}");
+        assert_eq!(answer["result"]["protocolVersion"], expected, "{requested}");
+        assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&expected));
+    }
+    let tools = server
+        .handle_line(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string())
+        .unwrap();
+    assert!(
+        !tools["result"]["tools"].as_array().unwrap().is_empty(),
+        "{tools}"
+    );
+}

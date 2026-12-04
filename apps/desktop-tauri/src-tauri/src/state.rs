@@ -17,6 +17,8 @@ use crate::bridge::DesktopBinaryEditorBridge;
 pub(crate) struct AgentEntry {
     pub(crate) gate: WorkspaceTrustGate,
     pub(crate) session: Arc<Mutex<judge_orchestrator::acp::AcpSessionSupervisor>>,
+    /// The chat's persistent worktree slot, when the session belongs to a saved chat.
+    pub(crate) slot: Option<String>,
 }
 
 /// A terminal and the root of the workspace it was opened in.
@@ -99,6 +101,10 @@ impl DesktopAppState {
     ) -> Self {
         let latest_diagnostics = Arc::new(LatestDiagnostics::new());
         let completion = crate::commands::completion::CompletionState::new(&app_data_dir);
+        let judge = crate::commands::judge::JudgeState::new(
+            &app_data_dir,
+            &app_data_dir.join(WORKSPACE_TRUST_STORE_FILENAME),
+        );
         Self {
             bridge: Arc::new(Mutex::new(bridge)),
             agents: Mutex::new(HashMap::new()),
@@ -132,7 +138,7 @@ impl DesktopAppState {
             exit_confirmed: AtomicBool::new(false),
             close_handler_ready: AtomicBool::new(false),
             completion,
-            judge: crate::commands::judge::JudgeState::new(),
+            judge,
             publish_client: Mutex::new(None),
         }
     }

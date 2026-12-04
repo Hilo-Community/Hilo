@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use host_core::{
-    DebugCommand, DebugError, DebugEvent, DebugLaunch, DebugSession, DebugSessionRole, TrustError,
-    WorkspaceTrustGate, DEBUG_EVENT_FRAME,
+    DebugCommand, DebugError, DebugEvent, DebugLaunch, DebugSession, DebugSessionRole,
+    ExceptionBreakpoints, TrustError, WorkspaceTrustGate, DEBUG_EVENT_FRAME,
 };
 
 fn dap_server() -> PathBuf {
@@ -59,16 +59,28 @@ fn fixture(trusted: bool, source: &str) -> Fixture {
 type Frames = Receiver<(Instant, Vec<DebugEvent>)>;
 
 fn launch(fx: &Fixture, breakpoints: &[u32]) -> Result<(DebugSession, Frames), DebugError> {
+    launch_with(
+        fx,
+        DebugLaunch {
+            program: fx.program.clone(),
+            ..DebugLaunch::default()
+        },
+        breakpoints,
+    )
+}
+
+fn launch_with(
+    fx: &Fixture,
+    launch: DebugLaunch,
+    breakpoints: &[u32],
+) -> Result<(DebugSession, Frames), DebugError> {
     let (sender, frames) = mpsc::channel();
     let sender = std::sync::Mutex::new(sender);
     let session = DebugSession::launch(
         &fx.gate,
         &node(),
         &dap_server(),
-        &DebugLaunch {
-            program: fx.program.clone(),
-            args: Vec::new(),
-        },
+        &launch,
         BTreeMap::from([(fx.program.clone(), breakpoints.to_vec())]),
         Arc::new(move |frame| {
             let _ = sender.lock().unwrap().send((Instant::now(), frame));
@@ -273,4 +285,101 @@ fn stopping_the_session_kills_the_adapter_and_the_debuggee() {
     }
     assert!(!is_alive(adapter), "adapter survived the session");
     assert!(!is_alive(debuggee), "debuggee survived the session");
+}
+
+#[test]
+fn an_uncaught_exception_pauses_the_program_when_asked_to() {
+    let fx = fixture(
+        true,
+        "function fail() {\n  throw new Error(\"boom\");\n}\nfail();\n",
+    );
+    let (_session, frames) = launch_with(
+        &fx,
+        DebugLaunch {
+            program: fx.program.clone(),
+            exceptions: ExceptionBreakpoints {
+                caught: false,
+                uncaught: true,
+            },
+            ..DebugLaunch::default()
+        },
+        &[],
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let stopped = wait_for(&frames, &mut seen, |e| e.event == "stopped");
+    assert_eq!(stopped.body["reason"], "exception");
+}
+
+#[test]
+fn a_typescript_file_runs_with_node_type_stripping_and_stops_on_its_lines() {
+    let base = fixture(true, APP);
+    let program = base.program.with_file_name("app.ts");
+    std::fs::write(
+        &program,
+        "const total: number = 40;\nconst more: number = total + 2;\nconsole.log(`ts ${more}`);\n",
+    )
+    .unwrap();
+    let fx = Fixture { program, ..base };
+    let (session, frames) = launch_with(
+        &fx,
+        DebugLaunch {
+            program: fx.program.clone(),
+            runtime_args: vec!["--experimental-strip-types".into()],
+            ..DebugLaunch::default()
+        },
+        &[2],
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let stopped = wait_for(&frames, &mut seen, |e| e.event == "stopped");
+    let thread_id = stopped.body["threadId"].as_i64().unwrap();
+    let stack = session
+        .request(&DebugCommand::StackTrace { thread_id })
+        .unwrap();
+    assert_eq!(stack["stackFrames"][0]["line"], 2);
+    let total = session
+        .request(&DebugCommand::Evaluate {
+            expression: "total".into(),
+            frame_id: stack["stackFrames"][0]["id"].as_i64(),
+        })
+        .unwrap();
+    assert_eq!(total["result"], "40");
+}
+
+#[test]
+fn an_npm_script_is_debugged_and_its_breakpoints_stop_it() {
+    let fx = fixture(true, APP);
+    let package = fx.program.with_file_name("package.json");
+    std::fs::write(
+        &package,
+        r#"{"name":"fixture","private":true,"scripts":{"start":"node app.js"}}"#,
+    )
+    .unwrap();
+    let (session, frames) = launch_with(
+        &fx,
+        DebugLaunch {
+            program: package,
+            npm_script: Some("start".into()),
+            ..DebugLaunch::default()
+        },
+        &[4], // in app.js, run by the script through a child `node`
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let stopped = wait_for(&frames, &mut seen, |e| e.event == "stopped");
+    assert_eq!(stopped.body["reason"], "breakpoint");
+    drop(session);
+
+    // A name npm would read as an option is refused before anything starts.
+    let refused = launch_with(
+        &fx,
+        DebugLaunch {
+            program: fx.program.with_file_name("package.json"),
+            npm_script: Some("--version".into()),
+            ..DebugLaunch::default()
+        },
+        &[],
+    );
+    assert!(matches!(refused, Err(DebugError::InvalidScript(_))));
 }

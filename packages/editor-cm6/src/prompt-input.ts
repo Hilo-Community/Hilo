@@ -14,6 +14,8 @@ export interface PromptInputOptions {
   readonly maxHeight: number;
   /** Enter; Shift+Enter makes a new line. Never fired while an input method is composing. */
   onSubmit(): void;
+  /** Asked on each key press: true makes Enter a new line and Cmd/Ctrl+Enter the submit. */
+  submitWithModEnter?(): boolean;
   onFocus?(): void;
   mentionPaths?(query: string): readonly string[];
   /**
@@ -126,6 +128,15 @@ export function createPromptInput(parent: HTMLElement, options: PromptInputOptio
                   acceptCompletion(view);
                   return true;
                 }
+                if (options.submitWithModEnter?.()) return insertNewline(view);
+                options.onSubmit();
+                return true;
+              },
+            },
+            {
+              key: "Mod-Enter",
+              run: () => {
+                if (!options.submitWithModEnter?.()) return false;
                 options.onSubmit();
                 return true;
               },

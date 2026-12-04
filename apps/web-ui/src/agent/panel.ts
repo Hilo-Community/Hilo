@@ -1,5 +1,24 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
+import { readAgentPreferences } from "../state/agent-preferences.js";
 import { ChatComposer } from "../ui/chat-composer.js";
+
+/** A note attached to the next message from outside the chat (a line of a reviewed change). */
+export interface ChatNote {
+  readonly id: string;
+  readonly label: string;
+  /** What the user wrote, shown on the card. */
+  readonly text: string;
+  /** What the agent receives for it, ahead of the message. */
+  readonly prompt: string;
+  /** The note went out with a message. */
+  readonly onSent?: () => void;
+  /** The user removed the card from the message. */
+  readonly onRemoved?: () => void;
+  /** The user clicked the card: show where the note was left. */
+  readonly onOpen?: () => void;
+}
+import { ChatScroll } from "../ui/chat-scroll.js";
+import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import { authChoiceCard, authenticationCards } from "./auth-panel.js";
 import { ConversationView } from "./conversation-view.js";
@@ -10,6 +29,8 @@ import { type AgentHandle, type AgentHost, type AgentState, AgentStore } from ".
 import { TerminalLoginView } from "./terminal-login-view.js";
 import { isWorktreePath } from "./tool-details.js";
 import { TranscriptKeeper } from "./transcript-keeper.js";
+
+const QUEUED_ID = "queued-message";
 
 const SVG =
   'xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -37,10 +58,21 @@ export class AgentPanel {
   private readonly unsubscribe: () => void;
   private readonly keeper: TranscriptKeeper | null;
   private readonly composer: ChatComposer;
+  /** A message typed while the agent was working; it goes when the turn ends. */
+  private queued: string | null = null;
+  private stopDensityWatch: (() => void) | undefined;
+  /** Notes that go out with the next message, in the order they were added. */
+  private readonly notes = new Map<string, ChatNote>();
   private readonly start: HTMLButtonElement;
   private readonly output: HTMLElement;
   private readonly recoveryView: RecoveryView;
-  private readonly conversation = new ConversationView();
+  /** The thin overlay scrollbar of the conversation, on the panel's right edge. */
+  private readonly scrollbar: ThinScrollbar;
+  /** Follows the answer as it is written, and brings a sent message to the top. */
+  private readonly scroll: ChatScroll;
+  private readonly conversation = new ConversationView(undefined, undefined, () => {
+    this.scroll.setStreaming(this.store.getState().busy);
+  });
   private readonly error: HTMLElement;
   private readonly status: HTMLElement;
   private readonly busyMark: HTMLElement;
@@ -80,6 +112,15 @@ export class AgentPanel {
     this.recoveryView = new RecoveryView(doc);
     // A file the agent mentions (`[App.jsx](<src/App.jsx:6>)`) opens in the editor at that line.
     const openReference = (event: Event) => {
+      // A web address the user clicked opens in their browser, never inside the app.
+      const link = (event.target as Element | null)?.closest<HTMLElement>(".hilo-agent-link");
+      const url = link?.dataset.url;
+      if (url && /^https?:\/\/[^\s]+$/i.test(url) && this.host.openLink) {
+        event.preventDefault();
+        const open = this.host.openLink;
+        this.run(() => open(url));
+        return;
+      }
       const ref = (event.target as Element | null)?.closest<HTMLElement>(".hilo-agent-ref");
       const path = ref?.dataset.path;
       const line = Number(ref?.dataset.line);
@@ -100,8 +141,12 @@ export class AgentPanel {
     this.status.append(this.error, this.start);
     this.composer = new ChatComposer(
       doc,
-      (text) => this.submit(text),
-      () => this.run(() => this.handle?.cancel()),
+      (text) => this.submitWithNotes(text),
+      () => {
+        // Stopping gives a waiting message back instead of sending it.
+        this.unqueue();
+        this.run(() => this.handle?.cancel());
+      },
       mentionPaths,
       (text) => this.keeper?.changeDraft(text),
     );
@@ -139,13 +184,28 @@ export class AgentPanel {
       this.composer.element,
       meta,
     );
+    this.scrollbar = attachThinScrollbar(this.element, this.output, "y", {
+      alignToScroller: true,
+      followContent: true,
+    });
+    this.scroll = new ChatScroll(this.output, { userMessages: 'article[data-role="user"]' });
     // Getting ready to type is the user's signal: connect in the background meanwhile, so a
     // restored chat answers its first message as fast as a live one.
     this.composer.element.addEventListener("focusin", () => this.activate());
+    this.composer.onBusySend = (text) => this.queueMessage(text);
+    this.composer.onAttachmentRemoved = (id) => {
+      if (id === QUEUED_ID) this.queued = null;
+      const note = this.notes.get(id);
+      this.notes.delete(id);
+      note?.onRemoved?.();
+    };
     this.unsubscribe = store.subscribe(() => {
       this.keeper?.changed();
       this.sendPending();
       this.render();
+      // After this notification is over, so sending does not run inside it.
+      if (this.queued !== null && !this.store.getState().busy)
+        queueMicrotask(() => this.flushQueued());
     });
     this.render();
     const transcriptRestore = history?.restore
@@ -167,6 +227,13 @@ export class AgentPanel {
     if (transcriptRestore || recoveryLoad) {
       this.restoring = Promise.all([transcriptRestore, recoveryLoad]).then(() => undefined);
     }
+    // A change of tool call density (Settings) redraws what is already on screen.
+    const view = doc.defaultView;
+    if (view?.MutationObserver) {
+      const observer = new view.MutationObserver(() => this.render());
+      observer.observe(doc.documentElement, { attributeFilter: ["data-tool-density"] });
+      this.stopDensityWatch = () => observer.disconnect();
+    }
     if (autoStart) void this.beginAfterRecovery();
   }
   private async beginAfterRecovery(): Promise<void> {
@@ -174,10 +241,79 @@ export class AgentPanel {
     if (this.disposed || this.store.getState().reconcilableIntents.length > 0) return;
     await this.begin();
   }
+  /**
+   * Attaches a note to the next message, as a card above the text. Returns how to take it back
+   * (null once the chat is closed).
+   */
+  attachNote(note: ChatNote): (() => void) | null {
+    if (this.disposed) return null;
+    this.notes.set(note.id, note);
+    this.composer.addAttachment({
+      id: note.id,
+      label: note.label,
+      text: note.text,
+      ...(note.onOpen ? { onOpen: note.onOpen } : {}),
+    });
+    this.activate();
+    return () => {
+      if (!this.notes.delete(note.id)) return;
+      this.composer.removeAttachment(note.id);
+    };
+  }
+
+  private queueMessage(text: string): void {
+    this.queued = this.queued === null ? text : `${this.queued}\n\n${text}`;
+    this.composer.clearText();
+    const interrupt = () => this.run(() => this.handle?.cancel());
+    this.composer.addAttachment({
+      id: QUEUED_ID,
+      label: "Queued",
+      text: this.queued,
+      // Sent by hand from the queue: the running turn stops, then the message goes.
+      action: { label: "Send now", run: interrupt },
+    });
+    if (readAgentPreferences(this.element.ownerDocument).newMessages === "Interrupt") interrupt();
+  }
+  /** Puts a waiting message back in the field. */
+  private unqueue(): void {
+    if (this.queued === null) return;
+    const text = this.queued;
+    this.queued = null;
+    this.composer.removeAttachment(QUEUED_ID);
+    this.composer.restoreDraft(text);
+  }
+  private flushQueued(): void {
+    const state = this.store.getState();
+    if (this.disposed || this.queued === null || state.busy || this.pendingPrompt) return;
+    if (state.error) {
+      this.unqueue();
+      return;
+    }
+    const text = this.queued;
+    this.queued = null;
+    this.composer.removeAttachment(QUEUED_ID);
+    this.submit(text);
+  }
+  /** The user's message, with the attached notes ahead of it. */
+  private submitWithNotes(text: string): void {
+    if (this.notes.size === 0) {
+      this.submit(text);
+      return;
+    }
+    if (this.pendingPrompt || this.store.getState().busy) return;
+    const notes = [...this.notes.values()];
+    this.notes.clear();
+    for (const note of notes) this.composer.removeAttachment(note.id);
+    this.composer.clearText();
+    this.submit([...notes.map((note) => note.prompt), text].filter(Boolean).join("\n\n"));
+    for (const note of notes) note.onSent?.();
+  }
   /** Sends `text` as the next prompt, connecting (or reconnecting) first when needed. */
   private submit(text: string): void {
     if (this.pendingPrompt || this.store.getState().busy) return;
     this.pendingPrompt = text;
+    // Once the message is on screen it goes to the top, with room under it for the answer.
+    this.scroll.sending();
     if (this.store.getState().error || this.lost) void this.begin();
     else this.activate();
     this.sendPending();
@@ -309,6 +445,7 @@ export class AgentPanel {
   }
   private render(): void {
     const s = this.store.getState();
+    if (s.busy) this.scroll.setStreaming(true);
     this.renderControls(s);
     this.recoveryView.render(
       s.restoredProposals,
@@ -353,6 +490,7 @@ export class AgentPanel {
         }),
       retry: () => this.retry(),
     });
+    this.scroll.setStreaming(s.busy || this.conversation.hasPendingReveal);
     this.renderSignIn(s);
     this.login.fit();
     this.openSignInPages();
@@ -465,11 +603,14 @@ export class AgentPanel {
     void this.flushTranscript();
     clearInterval(this.tick);
     this.conversation.dispose();
+    this.scrollbar.destroy();
+    this.scroll.destroy();
     this.options.close();
     this.login.dispose();
     this.generation += 1;
     this.pendingPrompt = null;
     this.unsubscribe();
+    this.stopDensityWatch?.();
     this.composer.destroy();
     this.store.dispose();
     void this.handle?.stop().catch(() => undefined);

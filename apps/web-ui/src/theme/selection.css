@@ -41,6 +41,15 @@
     -webkit-user-select: text;
     user-select: text;
   }
+  /*
+   * WebKit (the macOS web view) fills a selected table cell's empty space as solid blocks, so a
+   * drag across a table painted jagged rectangles. It skips that fill for transformed blocks: an
+   * identity transform keeps the highlight on the text itself.
+   */
+  .hilo-agent-output :is(td, th),
+  .hilo-chat-cell-messages :is(td, th) {
+    transform: translate(0);
+  }
   .hilo-agent-output button,
   .hilo-agent-output button *,
   .hilo-agent-output summary,

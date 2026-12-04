@@ -1,5 +1,6 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
+import { readTerminalPreferences } from "../../state/terminal-preferences.js";
 import type { TerminalView } from "./terminal-pane.js";
 
 /** xterm.js behind a terminal panel's `TerminalView`; same background as the other panels. */
@@ -7,19 +8,26 @@ export function createXtermView(): TerminalView {
   // xterm paints its own canvas and needs resolved CSS colors.
   const document = globalThis.document;
   const palette = document?.defaultView?.getComputedStyle(document.documentElement);
+  // The Terminal page of Settings; each new terminal reads it.
+  const preferences = readTerminalPreferences(document);
   const terminal = new Terminal({
-    cursorBlink: true,
+    cursorBlink: preferences.cursorBlink,
+    cursorStyle: preferences.cursorStyle.toLowerCase() as "block" | "bar" | "underline",
     fontFamily:
       palette?.getPropertyValue("--font-terminal").trim() ||
       'Menlo, "SF Mono", Consolas, "Liberation Mono", monospace',
-    fontSize: 12,
-    scrollback: 5_000,
+    fontSize: preferences.fontSizePx,
+    scrollback: preferences.scrollback,
     theme: {
       background: palette?.getPropertyValue("--color-main").trim() || "#141414",
       foreground: palette?.getPropertyValue("--color-content-text").trim() || "#f5f5f5",
       cursor: palette?.getPropertyValue("--color-text-primary").trim() || "#f5f5f5",
       cursorAccent: palette?.getPropertyValue("--color-main").trim() || "#141414",
       selectionBackground: palette?.getPropertyValue("--color-selected").trim() || "#323231",
+      // The same thumb as the app's thin scrollbars (header tabs, file tree, chat).
+      scrollbarSliderBackground: "rgba(255, 255, 255, 0.32)",
+      scrollbarSliderHoverBackground: "rgba(255, 255, 255, 0.45)",
+      scrollbarSliderActiveBackground: "rgba(255, 255, 255, 0.55)",
     },
   });
   const fit = new FitAddon();

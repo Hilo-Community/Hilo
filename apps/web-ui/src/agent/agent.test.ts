@@ -127,6 +127,48 @@ describe("LOT-014 agent panel", () => {
       panel.destroy();
     },
   );
+  it("queues a message typed while the agent works, and sends it when the turn ends", async () => {
+    const fake = host();
+    let finish = () => {};
+    vi.mocked(fake.handle.prompt).mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined);
+        }),
+    );
+    const store = new AgentStore(() => undefined);
+    const panel = new AgentPanel(
+      document,
+      fake.host,
+      async () => {},
+      { agentId: "codex", name: "Codex" },
+      true,
+      store,
+    );
+    document.body.replaceChildren(panel.element);
+    await settle();
+    fake.emit({ type: "ready", sessionId: "s" });
+    store.flush();
+    const send = (text: string) => {
+      promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"))?.setText(text);
+      panel.element.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+    };
+    send("first");
+    await settle();
+    send("second");
+    expect(panel.element.textContent).toContain("Queued");
+    expect(fake.handle.prompt).toHaveBeenCalledTimes(1);
+    expect(fake.handle.cancel).not.toHaveBeenCalled();
+    button(panel.element, "Send now").click();
+    await settle();
+    expect(fake.handle.cancel).toHaveBeenCalledOnce();
+    finish();
+    store.setState((state) => ({ ...state, busy: false }));
+    await settle();
+    expect(fake.handle.prompt).toHaveBeenLastCalledWith("second");
+    expect(panel.element.textContent).not.toContain("Queued");
+    panel.destroy();
+  });
   it("logs out through the Host, and reauthenticates by connecting again after it", async () => {
     const fake = host();
     const order: string[] = [];
@@ -253,6 +295,77 @@ describe("LOT-014 agent panel", () => {
     store.flush();
     expect(store.getState().permissions).toEqual([]);
     expect(store.getState().ready).toBe(false);
+  });
+  it("sends attached notes ahead of the next message and shows them as cards until then", async () => {
+    const fake = host();
+    const store = new AgentStore(() => undefined);
+    const panel = new AgentPanel(
+      document,
+      fake.host,
+      vi.fn(async () => undefined),
+      { agentId: "codex", name: "Codex" },
+      true,
+      store,
+    );
+    document.body.append(panel.element);
+    await settle();
+    fake.emit({ type: "ready", sessionId: "s" });
+    store.flush();
+    await settle();
+    const sent = vi.fn();
+    const removed = vi.fn();
+    panel.attachNote({
+      id: "n1",
+      label: "01.cpp:6",
+      text: "use long long",
+      prompt: "In 01.cpp, line 6:\nuse long long",
+      onSent: sent,
+    });
+    const dropped = panel.attachNote({
+      id: "n2",
+      label: "02.cpp:3",
+      text: "keep it",
+      prompt: "In 02.cpp, line 3:\nkeep it",
+      onRemoved: removed,
+    });
+    const cards = () =>
+      [...panel.element.querySelectorAll<HTMLElement>(".hilo-agent-attachment")].map(
+        (card) => card.textContent,
+      );
+    expect(cards()).toEqual(["use long long01.cpp:6", "keep it02.cpp:3"]);
+    // A card with somewhere to go opens it on click (not on its ×).
+    const opened = vi.fn();
+    panel.attachNote({ id: "n4", label: "04.cpp:2", text: "go", prompt: "q", onOpen: opened });
+    const card = panel.element.querySelector<HTMLElement>('[data-attachment-id="n4"]');
+    expect(card?.getAttribute("role")).toBe("button");
+    card?.click();
+    expect(opened).toHaveBeenCalledOnce();
+    card?.querySelector<HTMLButtonElement>(".hilo-agent-attachment-remove")?.click();
+    expect(opened).toHaveBeenCalledOnce();
+    // Taken back from the review (its ×): the card goes; with the card's own ×, the review hears.
+    dropped?.();
+    expect(cards()).toEqual(["use long long01.cpp:6"]);
+    expect(removed).not.toHaveBeenCalled();
+    panel.attachNote({ id: "n3", label: "03.cpp:1", text: "x", prompt: "p", onRemoved: removed });
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-attachment-id="n3"] .hilo-agent-attachment-remove')
+      ?.click();
+    expect(removed).toHaveBeenCalledOnce();
+    // A note alone can be sent; with text, the note comes first.
+    promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"))?.setText(
+      "Fix it",
+    );
+    panel.element.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    expect(fake.handle.prompt).toHaveBeenCalledExactlyOnceWith(
+      "In 01.cpp, line 6:\nuse long long\n\nFix it",
+    );
+    expect(sent).toHaveBeenCalledOnce();
+    expect(cards()).toEqual([]);
+    expect(
+      promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"))?.getText(),
+    ).toBe("");
+    panel.destroy();
   });
   it("sends prompts, shows a read-only diff, opens a location, answers once and cancels", async () => {
     const fake = host();

@@ -67,7 +67,7 @@
   }
   /* editor.css gives every .cm-editor the code editor's look (`!bg-main font-mono text-[13px]
      w-full h-full`) in this same layer, so these need the two-class selector to win. */
-  .sidebar-search .cm-editor {
+  :is(.sidebar-search, .hilo-search-dialog-header) .cm-editor {
     flex: 1;
     min-width: 0;
     width: auto;
@@ -76,15 +76,15 @@
     font-family: inherit;
     font-size: inherit;
   }
-  .sidebar-search .cm-scroller,
-  .sidebar-search .cm-content {
+  :is(.sidebar-search, .hilo-search-dialog-header) .cm-scroller,
+  :is(.sidebar-search, .hilo-search-dialog-header) .cm-content {
     font-family: inherit;
   }
   /* A code editor's scroller top-aligns its line; centred, it reads as a plain text field. */
-  .sidebar-search .cm-scroller {
+  :is(.sidebar-search, .hilo-search-dialog-header) .cm-scroller {
     align-items: center;
   }
-  .sidebar-search .cm-content {
+  :is(.sidebar-search, .hilo-search-dialog-header) .cm-content {
     padding: 0;
   }
   .sidebar-row {
@@ -665,5 +665,193 @@
   }
   .sidebar-row:has(> .sidebar-row-select:focus-visible) {
     background-color: var(--color-button);
+  }
+}
+
+@layer components {
+  .hilo-search-overlay:not([hidden]) {
+    position: fixed;
+    inset: 0;
+    z-index: 110;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 6%);
+  }
+
+  .hilo-search-dialog {
+    --search-surface: var(--color-card);
+    position: relative;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    width: min(640px, calc(100% - 40px));
+    max-height: min(520px, calc(100% - 40px));
+    overflow: hidden;
+    border: 1px solid var(--color-divider);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--search-surface) 98%, transparent);
+    -webkit-backdrop-filter: blur(3px) saturate(120%);
+    backdrop-filter: blur(3px) saturate(120%);
+    color: var(--color-text-primary);
+    box-shadow: 0 12px 36px rgb(0 0 0 / 14%);
+  }
+
+  [data-theme="light"] .hilo-search-dialog {
+    --search-surface: color-mix(in srgb, var(--color-card) 50%, var(--color-nav-rail));
+  }
+
+  .hilo-search-dialog-body {
+    display: flex;
+    flex-direction: column;
+    min-height: min(340px, calc(100dvh - 42px));
+    max-height: min(518px, calc(100dvh - 42px));
+  }
+
+  .hilo-search-dialog-header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--color-divider);
+    font-size: 24px;
+    line-height: 32px;
+  }
+
+  .hilo-search-filters {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 3px;
+    padding: 8px 10px 4px;
+  }
+
+  .hilo-search-filters button {
+    min-height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    color: var(--color-text-secondary);
+    font-size: 13px;
+  }
+
+  .hilo-search-filters button:hover,
+  .hilo-search-filters button[aria-pressed="true"] {
+    background: var(--color-selected);
+    color: var(--color-text-primary);
+  }
+
+  .hilo-search-dialog-status {
+    flex: none;
+    padding: 12px 18px;
+    color: var(--color-text-secondary);
+    font-size: 13px;
+  }
+
+  .hilo-search-dialog-status:empty,
+  .hilo-global-search-results:empty {
+    display: none;
+  }
+
+  .hilo-search-results-viewport {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .hilo-global-search-results {
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    padding: 6px;
+  }
+
+  .hilo-global-search-results::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hilo-search-suggestion-heading {
+    margin: 8px 12px 4px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .hilo-search-suggestion {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) minmax(0, auto);
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    text-align: left;
+    font-size: 13px;
+  }
+
+  .hilo-search-suggestion-icon {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    color: var(--color-text-secondary);
+  }
+
+  .hilo-search-suggestion-dot::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-control-muted);
+  }
+
+  .hilo-search-suggestion-icon > svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .hilo-search-suggestion > span:not(.hilo-search-suggestion-icon) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hilo-search-suggestion-detail {
+    max-width: 12ch;
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+
+  .hilo-search-result-item {
+    display: grid;
+    gap: 4px;
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 6px;
+    text-align: left;
+    font-size: 13px;
+  }
+
+  .hilo-search-suggestion:hover,
+  .hilo-search-suggestion:focus-visible,
+  .hilo-search-result-item:hover,
+  .hilo-search-result-item:focus-visible {
+    background: var(--color-selected);
+  }
+
+  .hilo-search-result-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hilo-search-result-item span + span {
+    color: var(--color-text-secondary);
+    font-family: var(--font-terminal);
+    font-size: 12px;
   }
 }

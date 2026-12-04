@@ -1,6 +1,5 @@
 import type {
   ActivityBarSection,
-  CockpitPersonaMode,
   CockpitStoreBundle,
   Zone1ActivityState,
 } from "../../stores/index.js";
@@ -29,22 +28,18 @@ const ACTIVITY_ITEMS: readonly {
   { section: "mcp", icon: ACTIVITY_BAR_SVG_ICONS.mcp, shortcut: "Cmd/Ctrl+5" },
 ];
 
-const PERSONAS: readonly CockpitPersonaMode[] = [
-  "Create",
-  "Learn",
-  "Develop",
-  "Infrastructure",
-  "Data",
-];
-
-/** Zone 1: activity buttons and persona selector. Built once, then updated in place. */
+/** Zone 1: activity buttons. The work mode lives in Settings. Built once, then updated in place. */
 export class ActivityBar {
   readonly element: HTMLElement;
   private readonly buttons = new Map<ActivityBarSection, HTMLButtonElement>();
-  private readonly persona: HTMLSelectElement;
 
   /** `onOpenSettings` adds the Settings button; without it the host offers no settings. */
-  constructor(doc: Document, stores: CockpitStoreBundle, onOpenSettings?: () => void) {
+  constructor(
+    doc: Document,
+    stores: CockpitStoreBundle,
+    onOpenSettings?: () => void,
+    onOpenSearch?: () => void,
+  ) {
     this.element = doc.createElement("nav");
     this.element.className =
       "hilo-zone-1-activity-bar bg-nav-rail flex flex-col items-center pt-1.5 pb-2.5 px-1 gap-1.5";
@@ -68,29 +63,21 @@ export class ActivityBar {
         "aria-label",
         uiText.activityButton(UI_STRINGS.activity[item.section], item.shortcut),
       );
-      button.addEventListener("click", () => stores.setActivitySection(item.section));
+      if (item.section === "search" && onOpenSearch) {
+        button.setAttribute("aria-haspopup", "dialog");
+        button.addEventListener("click", onOpenSearch);
+      } else {
+        button.addEventListener("click", () => stores.setActivitySection(item.section));
+      }
       this.buttons.set(item.section, button);
       this.element.append(button);
     }
 
-    this.persona = doc.createElement("select");
-    this.persona.className = "hilo-persona-selector";
-    this.persona.setAttribute("aria-label", UI_STRINGS.persona.label);
-    for (const mode of PERSONAS) {
-      const option = doc.createElement("option");
-      option.value = mode;
-      option.textContent = UI_STRINGS.persona[mode];
-      this.persona.append(option);
-    }
-    this.persona.addEventListener("change", () => {
-      stores.setPersona(this.persona.value as CockpitPersonaMode);
-    });
-    this.element.append(this.persona);
-
     if (onOpenSettings) {
       const settings = doc.createElement("button");
       settings.type = "button";
-      settings.className = "hilo-activity-btn hilo-settings-btn flex items-center justify-center";
+      settings.className =
+        "hilo-activity-btn hilo-settings-btn mt-auto flex items-center justify-center";
       settings.setAttribute(
         "aria-label",
         uiText.activityButton(UI_STRINGS.settings.open, "Cmd/Ctrl+,"),
@@ -106,13 +93,13 @@ export class ActivityBar {
       const button = this.buttons.get(item.section);
       if (!button) continue;
       const active = z1.activeSection === item.section;
-      button.setAttribute("aria-pressed", String(active));
+      if (!button.hasAttribute("aria-haspopup"))
+        button.setAttribute("aria-pressed", String(active));
       const icon = active ? "active" : "inactive";
       if (button.dataset.icon !== icon) {
         button.innerHTML = item.icon[icon];
         button.dataset.icon = icon;
       }
     }
-    if (this.persona.value !== z1.activePersona) this.persona.value = z1.activePersona;
   }
 }

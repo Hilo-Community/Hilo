@@ -13,10 +13,21 @@ const MIN_THUMB_RATIO = 0.15;
  * One implementation for every scroller (header tabs, file tree, code editor).
  * `host` must be positioned; the native scrollbar of `scrollEl` is expected to be hidden.
  */
+export interface ThinScrollbarOptions {
+  /**
+   * The scroller is only part of `host` (a chat above its composer): the vertical track spans
+   * the scroller, not the whole host. `host` must be the scroller's offset parent.
+   */
+  alignToScroller?: boolean;
+  /** Content is added or changed in place (a streaming chat): follow it without a scroll. */
+  followContent?: boolean;
+}
+
 export function attachThinScrollbar(
   host: HTMLElement,
   scrollEl: HTMLElement,
   axis: ThinScrollbarAxis,
+  options: ThinScrollbarOptions = {},
 ): ThinScrollbar {
   const doc = host.ownerDocument;
   const vertical = axis === "y";
@@ -35,6 +46,11 @@ export function attachThinScrollbar(
   });
 
   const update = () => {
+    if (options.alignToScroller && vertical) {
+      track.style.top = `${scrollEl.offsetTop + 8}px`;
+      track.style.height = `${Math.max(0, scrollEl.clientHeight - 16)}px`;
+      track.style.bottom = "auto";
+    }
     const { scroll, size, view } = metrics();
     const max = Math.max(0, size - view);
     const scrollable = max > 2;
@@ -117,6 +133,22 @@ export function attachThinScrollbar(
     observer.observe(scrollEl);
     for (const child of Array.from(scrollEl.children)) observer.observe(child);
   }
+  // A chat grows in place: one update per frame however many words arrive.
+  let mutations: MutationObserver | undefined;
+  let pending = false;
+  if (options.followContent && typeof MutationObserver !== "undefined") {
+    mutations = new MutationObserver(() => {
+      if (pending) return;
+      pending = true;
+      const run = () => {
+        pending = false;
+        update();
+      };
+      if (win?.requestAnimationFrame) win.requestAnimationFrame(run);
+      else run();
+    });
+    mutations.observe(scrollEl, { childList: true, subtree: true, characterData: true });
+  }
   win?.requestAnimationFrame?.(update);
   update();
 
@@ -126,6 +158,7 @@ export function attachThinScrollbar(
       scrollEl.removeEventListener("scroll", update);
       win?.removeEventListener("resize", update);
       observer?.disconnect();
+      mutations?.disconnect();
       track.remove();
     },
   };

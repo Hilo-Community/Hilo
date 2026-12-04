@@ -5,8 +5,9 @@
  * Agent text is untrusted:
  * - raw HTML in the text is escaped by markdown-it (`html: false`), never emitted;
  * - links never become `<a>`: a click would navigate the webview. A reference to a project file
- *   (`src/a.ts:12`) becomes inline text the panel opens in the editor; a web address is shown with
- *   its address as a tooltip; anything else is its label only;
+ *   (`src/a.ts:12`) becomes inline text the panel opens in the editor; a web address (http or
+ *   https only) becomes inline text the Host opens in the user's browser on a click; anything
+ *   else is its label only;
  * - images are not loaded (their syntax renders as text);
  * - DOMPurify then keeps only the tags and attributes listed below.
  */
@@ -63,6 +64,7 @@ const ALLOWED_ATTR = [
   "data-path",
   "data-line",
   "data-lang",
+  "data-url",
 ];
 
 function escapeHtml(raw: string): string {
@@ -95,8 +97,14 @@ function linkTags(href: string): [string, string] {
       "</span>",
     ];
   }
-  if (/^https?:\/\//i.test(destination))
-    return [`<span class="hilo-agent-link" title="${escapeHtml(destination)}">`, "</span>"];
+  if (/^https?:\/\//i.test(destination)) {
+    const address = escapeHtml(destination);
+    // Inline text, not `<a>`: the panel hands a click to the Host, which opens the browser.
+    return [
+      `<span role="link" tabindex="0" class="hilo-agent-link" data-url="${address}" title="${address}">`,
+      "</span>",
+    ];
+  }
   return ["", ""];
 }
 

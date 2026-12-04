@@ -1,6 +1,7 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
 import { HILO_STATE_META } from "@hilo/protocol-types";
-import { type AcceptOutcome, JudgeReviewPanel } from "./review-panel.js";
+import type { ChatNote } from "../agent/panel.js";
+import { type AcceptOutcome, JudgeReviewPanel, type LineNote } from "./review-panel.js";
 import { JUDGE_STRINGS } from "./strings.js";
 import type { JudgeEvent, JudgeHost, JudgeReview } from "./types.js";
 
@@ -9,11 +10,26 @@ export interface JudgeControllerOptions {
   readonly editorView: HiloEditorView;
   /** Where progress and "ready for review" notices go (above the editor, in Zone 4). */
   readonly banner: HTMLElement;
-  /** Shows the review in place of the editor (the editor is hidden, never unmounted). */
-  readonly showReview: (element: HTMLElement) => void;
+  /** Shows the review (its own diff view) in place of the editor, which stays mounted. */
+  readonly showReview: (element: HTMLElement, panel: JudgeReviewPanel) => void;
+  readonly updateReviewTree?: () => void;
+  /** Redraws the file tree's review marks without changing what is shown. */
+  readonly refreshReviewMarks?: () => void;
   readonly closeReview: () => void;
+  readonly dismissReview?: () => void;
+  /**
+   * Attaches a note to the next message of the active agent chat (shown as a card above its
+   * text); null when no agent chat is active.
+   */
+  readonly attachToActiveChat?: (note: ChatNote) => (() => void) | null;
+  /** The name of a chat, for the heading of its changes in the Changes tab. */
+  readonly chatTitle?: (chatId: string) => string | undefined;
+  /** Leaves the review for the editor, showing that file there. */
+  readonly revealFile?: (path: string) => void;
   /** Shows a project file in the editor. */
   readonly openFile: (path: string) => Promise<void>;
+  readonly activeFile?: () => string;
+  readonly workspaceRoot?: () => string;
 }
 
 /**
@@ -23,6 +39,7 @@ export interface JudgeControllerOptions {
 export class JudgeController {
   private readonly reviews = new Map<string, JudgeReview>();
   private panel: JudgeReviewPanel | null = null;
+  private noteCount = 0;
   private unlisten: (() => void) | null = null;
 
   constructor(
@@ -36,35 +53,62 @@ export class JudgeController {
     this.unlisten = await this.options.host.listen((event) => this.handle(event));
     for (const review of await this.options.host.reviews()) {
       this.reviews.set(review.reviewId, review);
-      this.announce(review);
+      if (this.inWorkspace(review)) this.openReview(review.reviewId);
     }
   }
 
-  /** The review shown, if any. */
+  /** The pending changes shown, if any. */
   getPanel(): JudgeReviewPanel | null {
     return this.panel;
   }
 
+  /**
+   * Shows a change in the Changes tab, alongside the others still pending (a newer version of a
+   * change shown replaces it in place).
+   */
   openReview(reviewId: string): void {
     const review = this.reviews.get(reviewId);
-    if (!review) return;
-    this.panel?.destroy();
-    this.panel = new JudgeReviewPanel(this.doc, review, {
-      accept: (path) => this.accept(review, path),
-      reject: () => this.options.host.reject(review.reviewId),
-      adjust: (note) => this.options.host.adjust(review.reviewId, note),
-      close: () => this.closePanel(),
-    });
-    this.options.showReview(this.panel.element);
+    if (!review || !this.inWorkspace(review)) return;
+    if (this.panel) this.panel.addReview(review);
+    else {
+      this.panel = new JudgeReviewPanel(
+        this.doc,
+        review,
+        {
+          accept: (path, entry) => this.accept(entry, path),
+          reject: (entry) => this.options.host.reject(entry.reviewId),
+          rejectFile: (path, entry) => this.options.host.rejectFile(entry.reviewId, path),
+          comment: (note, _entry, detached, reveal) => this.comment(note, detached, reveal),
+          close: () => {
+            if (this.options.dismissReview) this.options.dismissReview();
+            else this.closePanel();
+          },
+          fileChanged: () => this.options.updateReviewTree?.(),
+          ...(this.options.revealFile ? { openFile: this.options.revealFile } : {}),
+          ...(this.options.chatTitle ? { chatTitle: this.options.chatTitle } : {}),
+        },
+        this.options.activeFile?.(),
+      );
+    }
+    this.options.showReview(this.panel.element, this.panel);
     this.setBanner(null);
   }
 
-  /** The user went back to the editor: the review stays one click away. */
-  reviewLeft(): void {
-    const review = this.panel?.review;
-    this.panel?.destroy();
-    this.panel = null;
-    if (review && this.reviews.has(review.reviewId)) this.announce(review);
+  workspaceChanged(): void {
+    this.closePanel();
+    this.setBanner(null);
+    for (const review of this.reviews.values()) {
+      if (this.inWorkspace(review)) this.openReview(review.reviewId);
+    }
+  }
+
+  private inWorkspace(review: JudgeReview): boolean {
+    const current = this.options.workspaceRoot?.();
+    return (
+      current === undefined ||
+      review.workspaceRoot === undefined ||
+      review.workspaceRoot === current
+    );
   }
 
   /** Draws the Host's states for the document now in the editor (after a switch). */
@@ -111,13 +155,15 @@ export class JudgeController {
         break;
       case "reviewReady":
         this.reviews.set(event.review.reviewId, event.review);
-        if (this.panel) this.announce(event.review);
-        else this.openReview(event.review.reviewId);
+        if (!this.inWorkspace(event.review)) break;
+        // Shown straight away in the Changes tab: no "ready for review" notice.
+        this.openReview(event.review.reviewId);
         break;
       case "reviewClosed":
         this.reviews.delete(event.reviewId);
-        if (this.panel?.review.reviewId === event.reviewId) this.closePanel();
-        if (this.options.banner.dataset.reviewId === event.reviewId) this.setBanner(null);
+        this.panel?.removeReview(event.reviewId);
+        if (this.panel?.isEmpty) this.closePanel();
+        else this.options.refreshReviewMarks?.();
         break;
       case "states": {
         const snapshot = this.options.editorView.getStoreSnapshot();
@@ -132,17 +178,46 @@ export class JudgeController {
     }
   }
 
+  /**
+   * A note on a line goes with the user's next message in the active chat. Sending it decides
+   * nothing: a note can be a question, so the change stays pending until its ✕ or ○.
+   */
+  private comment(note: LineNote, detached: () => void, reveal: () => void): () => void {
+    this.noteCount += 1;
+    const name = note.path.split("/").pop() || note.path;
+    const remove = this.options.attachToActiveChat?.({
+      id: `judge-note-${this.noteCount}`,
+      label: `${name}:${note.line}`,
+      text: note.text,
+      prompt: JUDGE_STRINGS.lineNote(note.path, note.line, note.code, note.text),
+      onSent: detached,
+      onRemoved: detached,
+      // Back to the Changes tab, on the note.
+      onOpen: () => {
+        const panel = this.panel;
+        if (!panel) return;
+        this.options.showReview(panel.element, panel);
+        reveal();
+      },
+    });
+    if (!remove) throw new Error(JUDGE_STRINGS.noAgentChat);
+    return remove;
+  }
+
   private async accept(review: JudgeReview, path: string): Promise<AcceptOutcome> {
+    if (!this.inWorkspace(review)) return { type: "moved" };
     await this.options.openFile(path);
     // The Host plans on its revision; an edit still on its way to it means planning again.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const snapshot = this.options.editorView.getStoreSnapshot();
+      if (snapshot.documentId !== path || !this.inWorkspace(review)) return { type: "moved" };
       const response = await this.options.host.accept(
         review.reviewId,
         path,
         snapshot.documentId,
         snapshot.sessionGeneration,
       );
+      if (!this.inWorkspace(review)) return { type: "moved" };
       if (response.type === "conflict") return response;
       if (
         this.options.editorView.applyAcceptedChange(
@@ -167,30 +242,15 @@ export class JudgeController {
     this.options.closeReview();
   }
 
-  private announce(review: JudgeReview): void {
-    const meta = HILO_STATE_META[review.verdict];
-    this.setBanner(JUDGE_STRINGS.ready(meta.labelEn), review.reviewId);
-  }
-
-  private setBanner(text: string | null, reviewId?: string): void {
+  private setBanner(text: string | null): void {
     const banner = this.options.banner;
     banner.replaceChildren();
-    delete banner.dataset.reviewId;
     banner.hidden = text === null;
     if (text === null) return;
     const message = this.doc.createElement("span");
     message.className = "hilo-judge-banner-text";
     message.textContent = text;
     banner.append(message);
-    if (reviewId) {
-      banner.dataset.reviewId = reviewId;
-      const open = this.doc.createElement("button");
-      open.type = "button";
-      open.className = "hilo-judge-banner-open";
-      open.textContent = JUDGE_STRINGS.open;
-      open.addEventListener("click", () => this.openReview(reviewId));
-      banner.append(open);
-    }
     const dismiss = this.doc.createElement("button");
     dismiss.type = "button";
     dismiss.className = "hilo-judge-banner-dismiss";

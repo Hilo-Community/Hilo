@@ -20,7 +20,13 @@ import {
   decodeEditorSnapshotBinary,
   encodeEditorTransactionBinary,
 } from "./binary-ipc.js";
-import { breakpointLines, breakpointsField, setBreakpointsEffect } from "./breakpoints.js";
+import {
+  breakpointLines,
+  breakpointsField,
+  executionLineNumber,
+  setBreakpointsEffect,
+  setExecutionLineEffect,
+} from "./breakpoints.js";
 import {
   type EditorRangeDecoration,
   hiloStateField,
@@ -42,7 +48,11 @@ import {
   type DeclarativeVsixTheme,
   createThemeExtension,
 } from "./editor-theme.js";
-import { InlineCompletionClient, type InlineCompletionProvider } from "./inline-completion.js";
+import {
+  InlineCompletionClient,
+  type InlineCompletionOptions,
+  type InlineCompletionProvider,
+} from "./inline-completion.js";
 import {
   LanguageFeatureClient,
   type LanguageFeatureProvider,
@@ -277,6 +287,10 @@ export class HiloEditorView {
     this.inlineCompletion.setProvider(provider);
   }
 
+  setInlineCompletionOptions(options: InlineCompletionOptions | null): void {
+    this.inlineCompletion.setOptions(options);
+  }
+
   getInlineCompletion(): InlineCompletionClient {
     return this.inlineCompletion;
   }
@@ -294,6 +308,27 @@ export class HiloEditorView {
   /** Shows these breakpoints (another document's, after a switch). */
   setBreakpointLines(lines: readonly number[]): void {
     this.getEditorView().dispatch({ effects: setBreakpointsEffect.of(lines) });
+  }
+
+  /** Highlights where the debugged program is paused (1-based line), or clears it with null. */
+  setExecutionLine(line: number | null): void {
+    this.getEditorView().dispatch({ effects: setExecutionLineEffect.of(line) });
+  }
+
+  /** The paused line shown in this document, as moved by the edits since; null if none. */
+  getExecutionLine(): number | null {
+    return executionLineNumber(this.getEditorView().state);
+  }
+
+  /** Puts the cursor at the start of a 1-based line and scrolls it to the middle. */
+  revealLine(line: number): void {
+    const view = this.getEditorView();
+    const doc = view.state.doc;
+    const from = doc.line(Math.min(Math.max(1, line), doc.lines)).from;
+    view.dispatch({
+      selection: { anchor: from },
+      effects: EditorView.scrollIntoView(from, { y: "center" }),
+    });
   }
 
   /** Called with the lines whenever the user (or an edit) changes the breakpoints. */

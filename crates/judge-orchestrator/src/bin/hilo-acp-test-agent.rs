@@ -165,9 +165,14 @@ fn main() {
         emit(json!({"jsonrpc":"2.0","id":id,"result":result}));
     }
     // Every mode waits for the prompt, except the one that only answers option changes.
-    if mode != "options" && lines.next().is_none() {
-        return;
-    }
+    let first_prompt = if mode == "options" {
+        None
+    } else {
+        match lines.next() {
+            Some(Ok(line)) => Some(line),
+            _ => return,
+        }
+    };
     let request = |id, method, mut params: Value| {
         params["sessionId"] = json!("fake");
         emit(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
@@ -212,6 +217,26 @@ fn main() {
             }
         }
         "unknown" => request(10, "execute_arbitrary_code", json!({})),
+        // Says what each prompt carried: its blocks' texts, joined.
+        "context" => {
+            let mut prompt = first_prompt;
+            while let Some(line) = prompt {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let texts: Vec<_> = request["params"]["prompt"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|block| block["text"].as_str().unwrap_or_default().to_owned())
+                    .collect();
+                emit(
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("prompt={}", texts.join("|"))}}}}),
+                );
+                emit(
+                    json!({"jsonrpc":"2.0","id":request["id"],"result":{"stopReason":"end_turn"}}),
+                );
+                prompt = lines.next().and_then(Result::ok);
+            }
+        }
         "mcp" | "mcp-plain" => emit(
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("mcp={mcp_servers}")}}}}),
         ),

@@ -7,10 +7,11 @@ import {
   type WorkspaceTrustHost,
   type WorkspaceTrustReport,
 } from "./cockpit/dialogs/workspace-trust.js";
-import { type DebugHost, DebugPanel } from "./cockpit/inspector/debug-panel.js";
+import { type DebugHost, type DebugLocation, DebugPanel } from "./cockpit/inspector/debug-panel.js";
 import { Inspector } from "./cockpit/inspector/inspector.js";
 import { ChatGrid } from "./cockpit/panels/chat-grid.js";
 import { ActivityBar } from "./cockpit/shell/activity-bar.js";
+import { SearchDialog } from "./cockpit/shell/search-dialog.js";
 import { ShellLayout } from "./cockpit/shell/shell-layout.js";
 import { bindShellShortcuts } from "./cockpit/shell/shell-shortcuts.js";
 import { SidebarPanels } from "./cockpit/shell/sidebar-panels.js";
@@ -22,21 +23,26 @@ import type { JudgeHost } from "./judge/types.js";
 import { OnboardingModalController, createInitialOnboardingState } from "./onboarding/index.js";
 import { type AgentRegistryHost, SettingsPage } from "./settings/index.js";
 import { UiPreferences, browserStorage, watchTheme } from "./state/ui-preferences.js";
+import { readWorkMode, saveWorkMode, watchWorkMode } from "./state/work-mode.js";
 import type {
   CockpitAstSymbolItem,
   CockpitFileTreeNode,
   CockpitImpactedTestItem,
+  CockpitPersonaMode,
   CockpitSearchResultItem,
   CockpitStoreBundle,
   Zone4InspectorState,
 } from "./stores/index.js";
 import type { NativeChatHost } from "./ui/chat-composer.js";
+import { celebrate } from "./ui/confetti.js";
 import { UI_STRINGS, uiText } from "./ui/ui-strings.js";
 
 export type {
   DebugCommandMessage,
   DebugEventMessage,
   DebugHost,
+  DebugTarget,
+  ExceptionBreakpoints,
 } from "./cockpit/inspector/debug-panel.js";
 export type {
   TerminalAgentStatus,
@@ -127,6 +133,7 @@ export class CockpitDomController {
   private readonly openSettingsWindow: (() => Promise<void>) | undefined;
   private settingsOpen = false;
   private settingsActive = false;
+  private readonly searchDialog: SearchDialog;
   private readonly sidebar: SidebarPanels;
   private readonly chatGrid: ChatGrid;
   private readonly inspector: Inspector;
@@ -134,6 +141,8 @@ export class CockpitDomController {
   private readonly terminalAvailable: boolean;
   private readonly layout: ShellLayout;
   private readonly debugPanel: DebugPanel | null;
+  /** Where the debugged program is paused, drawn in the editor when that file is shown. */
+  private executionLocation: DebugLocation | null = null;
   private readonly judge: JudgeController | null;
   /** Breakpoints of every file, keyed by project and document id. */
   private readonly breakpoints = new Map<string, readonly number[]>();
@@ -173,6 +182,16 @@ export class CockpitDomController {
     const doc = rootContainer.ownerDocument;
     const preferences = new UiPreferences(browserStorage(doc));
     this.unsubscribers.push(watchTheme(doc, preferences));
+    // The work mode is chosen in Settings. Apply the saved one; with none saved yet, record the
+    // workspace's current mode so Settings shows what is really in use.
+    // Re-applying the mode in use is skipped, since it would reopen a sidebar the user closed.
+    const applyMode = (mode: CockpitPersonaMode): void => {
+      if (stores.zone1.getState().activePersona !== mode) stores.setPersona(mode);
+    };
+    const savedMode = readWorkMode(doc);
+    if (savedMode) applyMode(savedMode);
+    else saveWorkMode(doc, stores.zone1.getState().activePersona, false);
+    this.unsubscribers.push(watchWorkMode(doc, applyMode));
     rootContainer.replaceChildren();
     this.titleBar = new TitleBar(doc, rootContainer, stores);
     this.settings = options.agentRegistryHost
@@ -182,6 +201,7 @@ export class CockpitDomController {
       doc,
       stores,
       this.settings ? () => this.openSettings() : undefined,
+      () => this.searchDialog.open(),
     );
     this.inspector = new Inspector(doc, {
       stores,
@@ -193,7 +213,6 @@ export class CockpitDomController {
         this.requestNativeAnalysis(path);
         void this.judge?.refreshStates();
       },
-      onReviewLeft: () => this.judge?.reviewLeft(),
       onUnsavedChange: () => this.reportUnsaved(),
       onTreeScroll: (scrollTopPx, viewportHeightPx) =>
         this.storeFileTreeScroll(scrollTopPx, viewportHeightPx),
@@ -203,21 +222,32 @@ export class CockpitDomController {
     this.sidebar = new SidebarPanels(doc, {
       stores,
       onboarding: this.onboardingController,
-      openFile: (path, onError) => {
-        // A file opened from the sidebar (search results) is shown in Zone 4, which starts closed.
-        stores.toggleInspector(true);
-        void this.inspector.openFile(path, onError);
-      },
       ...(options.openWorkspace ? { openWorkspace: options.openWorkspace } : {}),
       ...(options.switchWorkspace ? { switchWorkspace: options.switchWorkspace } : {}),
       ...(options.closeWorkspaceSessions
         ? { closeWorkspaceSessions: options.closeWorkspaceSessions }
         : {}),
-      ...(options.searchWorkspace ? { searchWorkspace: options.searchWorkspace } : {}),
       // With a terminal host, "New session" opens a terminal, where the user can run an agent.
       newSessionKind: options.terminalHost ? "terminal" : "agent",
       ...(options.agentRegistryHost ? { agentRegistryHost: options.agentRegistryHost } : {}),
       openSettings: () => this.openSettings(),
+    });
+    this.searchDialog = new SearchDialog(doc, {
+      stores,
+      openNewSession: () => {
+        this.showWorkspace();
+        this.sidebar.openNewSession();
+      },
+      selectSession: (projectPath, chatId) => {
+        this.showWorkspace();
+        this.sidebar.selectSession(projectPath, chatId);
+      },
+      ...(options.openWorkspace ? { openProject: () => void this.sidebar.openProject() } : {}),
+      openFile: (path) => {
+        stores.toggleInspector(true);
+        void this.inspector.openFile(path, (message) => this.inspector.reportError(message));
+      },
+      ...(options.searchWorkspace ? { searchWorkspace: options.searchWorkspace } : {}),
     });
     // A folder starts restricted and shows no notice about it: the host's native trust prompt is
     // asked for when the user first tries to use the folder, i.e. starts a terminal or an agent.
@@ -308,7 +338,7 @@ export class CockpitDomController {
     this.activityBar.element.addEventListener("click", (event) => {
       if (!(event.target as HTMLElement).closest(".hilo-settings-btn")) this.showWorkspace();
     });
-    rootContainer.append(this.shell);
+    rootContainer.append(this.shell, this.searchDialog.overlay);
     this.terminalAvailable = options.terminalHost !== undefined;
     this.debugPanel = options.debugHost
       ? new DebugPanel(doc, options.debugHost, {
@@ -316,6 +346,16 @@ export class CockpitDomController {
             this.inspector.isShowingFile() ? editorView.getStoreSnapshot().documentId : null,
           breakpoints: () => this.projectBreakpoints(),
           projectPath: () => stores.navigation.getState().projectPath,
+          ...(options.readWorkspaceFile ? { readFile: options.readWorkspaceFile } : {}),
+          openLocation: (location) => this.openLocation(location),
+          showExecutionLine: (location) => {
+            this.executionLocation = location;
+            this.applyExecutionLine();
+          },
+          removeBreakpoint: (path, line) => this.removeBreakpoints(path, line),
+          removeAllBreakpoints: () => {
+            for (const path of this.projectBreakpoints().keys()) this.removeBreakpoints(path);
+          },
         })
       : null;
     if (this.debugPanel) this.sidebar.debugSection.prepend(this.debugPanel.element);
@@ -324,9 +364,18 @@ export class CockpitDomController {
           host: options.judgeHost,
           editorView,
           banner: this.inspector.judgeBanner,
-          showReview: (element) => this.inspector.showReview(element),
+          showReview: (element, panel) => this.inspector.showReview(element, panel),
+          updateReviewTree: () => this.inspector.syncReviewFile(),
+          refreshReviewMarks: () => this.inspector.update(),
           closeReview: () => this.inspector.closeReview(),
+          dismissReview: () => this.inspector.dismissReview(),
+          revealFile: (path) => this.inspector.revealFile(path),
+          attachToActiveChat: (note) => this.chatGrid.attachToActiveAgent(note),
+          chatTitle: (chatId) =>
+            stores.zone3.getState().chats.find((chat) => chat.chatId === chatId)?.title,
           openFile: (path) => this.openWorkspaceFile(path),
+          activeFile: () => stores.zone4.getState().activeDocumentId,
+          workspaceRoot: () => stores.navigation.getState().projectPath,
         })
       : null;
     void this.workspaceTrust?.refresh();
@@ -340,6 +389,15 @@ export class CockpitDomController {
     this.inspector.mountEditor();
     void this.judge?.start();
 
+    this.unsubscribers.push(
+      watchAgentCompletions(
+        stores,
+        () => {
+          if (preferences.getState().confetti) celebrate(doc);
+        },
+        () => true,
+      ),
+    );
     if (options.onAgentFinished) {
       this.unsubscribers.push(
         watchAgentCompletions(stores, options.onAgentFinished, (chatId) => {
@@ -353,6 +411,7 @@ export class CockpitDomController {
         debug: this.debugPanel,
         terminalAvailable: this.terminalAvailable,
         openTerminal: () => this.openTerminal(),
+        openSearch: () => this.searchDialog.open(),
         ...(this.settings ? { openSettings: () => this.openSettings() } : {}),
         toggleTree: () => this.inspector.toggleTree(),
         save: () => this.saveActiveDocument(),
@@ -366,7 +425,10 @@ export class CockpitDomController {
       ),
       stores.navigation.subscribeSelector(
         (state) => [state.projectPath, state.activeGroupId] as const,
-        ([projectPath, groupId]) => this.inspector.changeScope(projectPath, groupId),
+        ([projectPath, groupId], [previousProject]) => {
+          this.inspector.changeScope(projectPath, groupId);
+          if (projectPath !== previousProject) this.judge?.workspaceChanged();
+        },
         (a, b) => a[0] === b[0] && a[1] === b[1],
       ),
       // What Zone 3 shows: the active group's sessions and layout. The project matters too, since
@@ -388,6 +450,7 @@ export class CockpitDomController {
       stores.zone1.subscribe(() => {
         this.renderLayout();
         this.sidebar.update();
+        if (stores.zone1.getState().activeSection === "debug") this.debugPanel?.refresh();
       }),
       stores.zone2.subscribe(() => {
         this.sidebar.update();
@@ -414,6 +477,7 @@ export class CockpitDomController {
           this.editorProjectPath = projectPath;
           this.syncEditorDocument(next);
         }
+        this.debugPanel?.refresh();
       }),
       editorView.subscribe(() => {
         const snap = editorView.getStoreSnapshot();
@@ -567,6 +631,7 @@ export class CockpitDomController {
     this.chatGrid.destroy();
     this.inspector.destroy();
     this.sidebar.destroy();
+    this.searchDialog.destroy();
     if (this.ownsOnboardingController) this.onboardingController.destroy();
   }
 
@@ -582,7 +647,7 @@ export class CockpitDomController {
     if (!this.settings) return;
     this.settingsOpen = true;
     this.settingsActive = true;
-    this.settings.showExternalAgents();
+    this.settings.showGeneral();
     this.chatGrid.setSettingsTab(true, true);
     this.renderLayout();
   }
@@ -651,6 +716,45 @@ export class CockpitDomController {
     } finally {
       this.switchingDocument = false;
     }
+    this.applyExecutionLine();
+  }
+
+  /** Shows a workspace file at a line (where the debugged program is paused, a breakpoint…). */
+  private openLocation(location: DebugLocation): void {
+    this.showWorkspace();
+    this.stores.toggleInspector(true);
+    void this.inspector.openFile(location.path).then((opened) => {
+      if (opened && this.editorView.getStoreSnapshot().documentId === location.path) {
+        this.editorView.revealLine(location.line);
+      }
+    });
+  }
+
+  /** The paused line is drawn only in the file it belongs to. */
+  private applyExecutionLine(): void {
+    const location = this.executionLocation;
+    const shown = this.inspector.isShowingFile()
+      ? this.editorView.getStoreSnapshot().documentId
+      : null;
+    this.editorView.setExecutionLine(location && location.path === shown ? location.line : null);
+  }
+
+  /** Removes one breakpoint of `path`, or all of them without a line. */
+  private removeBreakpoints(path: string, line?: number): void {
+    const key = this.breakpointKey(path);
+    const lines = (this.breakpoints.get(key) ?? []).filter(
+      (candidate) => line !== undefined && candidate !== line,
+    );
+    const shown = this.inspector.isShowingFile()
+      ? this.editorView.getStoreSnapshot().documentId
+      : null;
+    if (shown === path) {
+      // The editor reports the change, which updates the map and the debugger.
+      this.editorView.setBreakpointLines(lines);
+      return;
+    }
+    this.breakpoints.set(key, lines);
+    this.debugPanel?.breakpointsChanged(path, lines);
   }
 
   private breakpointKey(documentId: string): string {

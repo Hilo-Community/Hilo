@@ -10,7 +10,7 @@ type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 export function createTauriDebugHost(invoke: Invoke, createChannel: () => RawChannel): DebugHost {
   const decoder = new TextDecoder();
   return {
-    async start(program, breakpoints, onEvents) {
+    async start(target, breakpoints, exceptions, onEvents) {
       const channel = createChannel();
       channel.onmessage = (message) => {
         let frame: unknown;
@@ -22,14 +22,18 @@ export function createTauriDebugHost(invoke: Invoke, createChannel: () => RawCha
         if (Array.isArray(frame)) onEvents(frame as DebugEventMessage[]);
       };
       await invoke("debug_start_command", {
-        program,
+        target,
         breakpoints: breakpoints.map(([path, lines]) => [path, [...lines]]),
+        exceptions,
         events: channel,
       });
     },
     request: (command) => invoke("debug_request_command", { command }),
     setBreakpoints: async (path, lines) => {
       await invoke("debug_set_breakpoints_command", { path, lines: [...lines] });
+    },
+    setExceptionBreakpoints: async (exceptions) => {
+      await invoke("debug_set_exception_breakpoints_command", { exceptions });
     },
     stop: () => invoke("debug_stop_command"),
   };

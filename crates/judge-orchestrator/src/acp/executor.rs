@@ -156,6 +156,11 @@ impl AgentToolExecutor {
                 "resolved path is forbidden by policy".into(),
             ));
         }
+        if call.tool_name == "propose_edit" && !resolved.is_file() {
+            return Err(ExecutionError::NotStarted(
+                "Edit proposals require an existing file in the project snapshot".into(),
+            ));
+        }
         let text = self.reader.text(path).map_err(ExecutionError::NotStarted)?;
         if text.len() > MAX_FILE_BYTES {
             return Err(ExecutionError::NotStarted("file size limit".into()));
@@ -424,9 +429,19 @@ impl ToolExecutor for AgentToolExecutor {
         }
         let summary = match call.tool_name.as_str() {
             "read_workspace" => self.base(spec, call)?.1,
-            "write_worktree" => {
+            "write_worktree" | "propose_edit" => {
                 let (path, old_text) = self.base(spec, call)?;
-                let new_text = self.text_arg(call, "content")?.to_string();
+                let new_text = if call.tool_name == "propose_edit" {
+                    if self.text_arg(call, "old_text")? != old_text {
+                        return Err(ExecutionError::NotStarted(
+                            "The file changed. Read its current contents and propose the edit again.".into(),
+                        ));
+                    }
+                    self.text_arg(call, "new_text")?
+                } else {
+                    self.text_arg(call, "content")?
+                };
+                let new_text = new_text.to_string();
                 if new_text.len() > MAX_FILE_BYTES {
                     return Err(ExecutionError::NotStarted("proposal size limit".into()));
                 }

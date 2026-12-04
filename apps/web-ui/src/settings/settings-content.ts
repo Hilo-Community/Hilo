@@ -1,22 +1,56 @@
 /** Categories of the Settings sidebar. Each group is a heading inside its category. */
 export const SETTINGS_SECTIONS = [
   {
-    id: "external-agents",
-    label: "External Agents",
-    groups: ["ACP Registry"],
-    keywords: "acp registry agents install update remove account api key token offline provider",
-  },
-  {
-    id: "ai-completion",
-    label: "AI Completion",
-    groups: ["Local model"],
-    keywords: "ollama local model completion qwen suggestions privacy offline",
+    id: "general",
+    label: "General",
+    groups: ["Mode"],
+    keywords:
+      "general mode create learn develop infrastructure data startup tips window restoration agents notifications warning menu bar sound privacy keys keyring local",
   },
   {
     id: "appearance",
     label: "Appearance",
     groups: ["Theme"],
-    keywords: "appearance theme dark light color colors palette",
+    keywords:
+      "appearance theme dark light system color colors palette tool density chat width code wrap diff typography zoom font size family smoothing high contrast reduce motion animations confetti fun",
+  },
+  {
+    id: "agents",
+    label: "Agents",
+    groups: ["Conversation"],
+    keywords:
+      "agents conversation submit enter newline messages queue interrupt execution approvals sandbox commands network permissions ai completion ollama local model completion qwen suggestions privacy offline",
+  },
+  {
+    id: "code",
+    label: "Code Intelligence",
+    groups: ["Tab"],
+    keywords: "code intelligence tab suggestions partial accept comments ignored files index lsp",
+  },
+  {
+    id: "terminal",
+    label: "Terminal",
+    groups: ["Terminal"],
+    keywords: "terminal shell font size cursor blink style scrollback history",
+  },
+  {
+    id: "shortcuts",
+    label: "Keyboard Shortcuts",
+    groups: ["Shortcuts"],
+    keywords: "keyboard shortcuts keys bindings hotkeys",
+  },
+  {
+    id: "source-control",
+    label: "Source Control",
+    groups: ["Git"],
+    keywords:
+      "source control git worktree checkpoints hooks commits branches pull requests cleanup",
+  },
+  {
+    id: "external-agents",
+    label: "External Agents",
+    groups: ["ACP Registry"],
+    keywords: "acp registry agents install update remove account api key token offline provider",
   },
 ] as const;
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];

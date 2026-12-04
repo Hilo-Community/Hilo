@@ -1,4 +1,4 @@
-import { AgentPanel } from "../../agent/panel.js";
+import { AgentPanel, type ChatNote } from "../../agent/panel.js";
 import type { AgentHost, AgentState } from "../../agent/store.js";
 import { type LayoutNode, panel, panelIds, reconcileLayout } from "../../layout/layout-tree.js";
 import { SPINNER_ICON } from "../../settings/agent-marks.js";
@@ -6,6 +6,7 @@ import type { AgentRegistryHost, InstalledAgent } from "../../settings/agent-reg
 import { MORE_ICON, PLUS_ICON } from "../../sidebar/icons.js";
 import { SidebarMenu, type SidebarMenuAction } from "../../sidebar/sidebar-menu.js";
 import { sessionDisplayTitle } from "../../sidebar/sidebar-row.js";
+import { readStartupPreferences } from "../../state/startup-preferences.js";
 import {
   type CockpitChatMessage,
   type CockpitChatTab,
@@ -18,7 +19,9 @@ import { type AgentBadgeInputs, nextAgentBadge } from "../../stores/session-stat
 import { SETTINGS_ICON } from "../../theme/icons.js";
 import { ChatComposer, type NativeChatHost } from "../../ui/chat-composer.js";
 import { reconcile } from "../../ui/dom-utils.js";
+import { attachMarquee } from "../../ui/marquee.js";
 import { IncrementalMarkdownCache, renderChatMessage } from "../../ui/stream-renderer.js";
+import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS, uiText } from "../../ui/ui-strings.js";
 import { VirtualChatMessageListRenderer } from "../../ui/virtualizer.js";
 import {
@@ -93,6 +96,18 @@ interface ChatCellNodes {
  * place, so token streaming does not rebuild anything. The split containers are only rebuilt
  * when the shape of the layout changes; a resize just updates the sizes.
  */
+/** A chat without an agent: its messages, composer and status in one pane. */
+interface NativePane {
+  wrapper: HTMLElement;
+  composer: ChatComposer;
+  status: HTMLElement;
+  requestId: string | undefined;
+  /** The thin overlay scrollbar of the messages, on the pane's right edge. */
+  scrollbar?: { scroller: HTMLElement; bar: ThinScrollbar };
+}
+
+const TIP_INTERVAL_MS = 8000;
+
 export class ChatGrid {
   readonly element: HTMLElement;
   private readonly grid: HTMLElement;
@@ -105,6 +120,9 @@ export class ChatGrid {
   private readonly emptyAdd: HTMLButtonElement;
   private readonly emptyOpenProject: HTMLButtonElement;
   private readonly emptyText: HTMLElement;
+  private readonly emptyTip: HTMLElement;
+  private tipIndex = 0;
+  private stopTips: (() => void) | undefined;
   private layoutRoot: HTMLElement | null = null;
   private layoutShape = "";
   /** The layout on screen and the group it belongs to (what a drag starts from and saves into). */
@@ -121,15 +139,7 @@ export class ChatGrid {
   /** One pane per terminal session, alive for as long as the session exists (any group). */
   private readonly panes = new Map<string, TerminalPane>();
   private readonly agentPanes = new Map<string, AgentPanel>();
-  private readonly nativePanes = new Map<
-    string,
-    {
-      wrapper: HTMLElement;
-      composer: ChatComposer;
-      status: HTMLElement;
-      requestId: string | undefined;
-    }
-  >();
+  private readonly nativePanes = new Map<string, NativePane>();
   private readonly newPanelMenu: NewPanelMenu;
   private readonly restoredChats: Set<string>;
   private readonly stopOpenRequests: (() => void) | undefined;
@@ -213,8 +223,11 @@ export class ChatGrid {
       () => this.openProject?.(),
     );
     this.emptyOpenProject.title = UI_STRINGS.sidebar.openProjectHint;
-    this.empty.append(emptyText, this.emptyAdd, this.emptyOpenProject);
+    this.emptyTip = doc.createElement("p");
+    this.emptyTip.className = "hilo-group-tip";
+    this.empty.append(emptyText, this.emptyAdd, this.emptyOpenProject, this.emptyTip);
     this.updateEmptyState();
+    this.stopTips = this.startTips(doc);
 
     this.addButton = this.createAddButton(doc, "hilo-header-tab-add", "", () =>
       this.newPanelMenu.toggle(this.addButton, {
@@ -291,6 +304,27 @@ export class ChatGrid {
     return btn;
   }
 
+  /** Rotates the tip; also follows the Tips switch, which another window may change. */
+  private startTips(doc: Document): (() => void) | undefined {
+    const view = doc.defaultView;
+    const show = () => {
+      this.emptyTip.hidden = !readStartupPreferences(doc).tips;
+      this.emptyTip.textContent =
+        UI_STRINGS.chat.tips[this.tipIndex % UI_STRINGS.chat.tips.length] ?? "";
+    };
+    show();
+    if (!view) return undefined;
+    const timer = view.setInterval(() => {
+      this.tipIndex++;
+      show();
+    }, TIP_INTERVAL_MS);
+    view.addEventListener("storage", show);
+    return () => {
+      view.clearInterval(timer);
+      view.removeEventListener("storage", show);
+    };
+  }
+
   /** With no project open, sessions cannot start: the empty group offers to open one instead. */
   private updateEmptyState(): void {
     // Only a host that can open a project offers it (otherwise sessions work without one).
@@ -355,7 +389,14 @@ export class ChatGrid {
     await Promise.all(Array.from(this.agentPanes.values(), (pane) => pane.flushTranscript()));
   }
 
+  /** Attaches a note to the next message of the active agent chat; null when there is none. */
+  attachToActiveAgent(note: ChatNote): (() => void) | null {
+    const chatId = this.stores.zone3.getState().activeChatId;
+    return this.agentPanes.get(chatId)?.attachNote(note) ?? null;
+  }
+
   destroy(): void {
+    this.stopTips?.();
     this.panelDrag.cancel();
     this.resizeObserver?.disconnect();
     this.newPanelMenu.destroy();
@@ -634,6 +675,9 @@ export class ChatGrid {
         );
         this.agentPanes.set(chat.chatId, pane);
         pane.store.subscribe((state, prevState) => {
+          // The agent named its session: that name becomes the panel's and the sidebar's.
+          if (state.sessionTitle && state.sessionTitle !== prevState.sessionTitle)
+            this.stores.applyAgentTitle(chat.chatId, state.sessionTitle);
           const tab = this.stores.zone3.getState().chats.find((c) => c.chatId === chat.chatId);
           const current = tab?.kind === "agent" ? tab.statusBadge : undefined;
           const badge = nextAgentBadge(badgeInputs(prevState), badgeInputs(state), current);
@@ -675,6 +719,16 @@ export class ChatGrid {
       const pane = this.nativePanes.get(chat.chatId) ?? this.createNativePane(chat.chatId);
       if (pane.wrapper.parentElement !== cell.el) cell.el.append(pane.wrapper);
       if (cell.messages.parentElement !== pane.wrapper) pane.wrapper.prepend(cell.messages);
+      if (pane.scrollbar?.scroller !== cell.messages) {
+        pane.scrollbar?.bar.destroy();
+        pane.scrollbar = {
+          scroller: cell.messages,
+          bar: attachThinScrollbar(pane.wrapper, cell.messages, "y", {
+            alignToScroller: true,
+            followContent: true,
+          }),
+        };
+      }
       this.renderNativeMessages(cell.messages, messages);
       this.updateNativeComposer(chat.chatId);
     } else {
@@ -725,7 +779,7 @@ export class ChatGrid {
       (query) => this.mentionPaths(this.stores.navigation.getState().projectPath, query),
     );
     wrapper.append(status, composer.element);
-    const pane = { wrapper, status, composer, requestId: undefined };
+    const pane: NativePane = { wrapper, status, composer, requestId: undefined };
     this.nativePanes.set(chatId, pane);
     return pane;
   }
@@ -807,6 +861,7 @@ export class ChatGrid {
   private removeNativePane(chatId: string): void {
     this.cancelNativePrompt(chatId);
     this.nativePanes.get(chatId)?.composer.destroy();
+    this.nativePanes.get(chatId)?.scrollbar?.bar.destroy();
     this.nativePanes.delete(chatId);
   }
 
@@ -870,6 +925,8 @@ export class ChatGrid {
     titleIconWrap.append(titleIcon, titleStatusDot);
     const titleText = doc.createElement("span");
     title.append(titleIconWrap, titleText);
+    // A long title fades at its edge and glides along under the pointer.
+    attachMarquee(titleText);
     const actions = doc.createElement("div");
     actions.className = "hilo-chat-cell-actions";
     const action = (className: string, icon: string, label: string, run: () => void) => {

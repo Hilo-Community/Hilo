@@ -5,6 +5,7 @@ use super::{
     SESSION_LIFETIME,
 };
 use crate::{bridge::DesktopBinaryEditorBridge, state::DesktopAppState};
+use agent_registry::toolchains::CARGO_TARGET_DIR;
 use host_core::*;
 use judge_orchestrator::{
     acp::*,
@@ -22,10 +23,15 @@ use tauri::{ipc::Channel, Manager};
 
 /// The workspace text the agent reads: the live Rope of an open document (unsaved edits
 /// included), otherwise the file on disk. Reading never opens a document in the editor.
+pub(super) type PendingText = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub(super) struct HostText {
     pub(super) root: PathBuf,
     pub(super) bridge: Arc<Mutex<DesktopBinaryEditorBridge>>,
     pub(super) mcp: Mutex<Option<context_engine::LocalMcpServer>>,
+    /// The chat's pending version of a file (a change the user has not accepted yet), which the
+    /// agent reads in place of the workspace file so it keeps building on its own work.
+    pub(super) pending: Option<PendingText>,
     // Dropped last: the MCP server above closes its database before the task files are removed.
     pub(super) _task: Option<TaskFiles>,
 }
@@ -36,6 +42,8 @@ pub(super) struct TaskFiles {
     task_id: String,
     worktree: PathBuf,
     context_db: PathBuf,
+    /// The agent's build output for a worktree that does not outlive the session.
+    build_cache: Option<PathBuf>,
     _slot_lock: Option<std::fs::File>,
 }
 
@@ -43,6 +51,14 @@ impl Drop for TaskFiles {
     fn drop(&mut self) {
         if let Err(error) = self.manager.release_worktree(&self.task_id) {
             tracing::warn!(%error, "ACP task worktree cleanup failed");
+        }
+        if let Some(cache) = &self.build_cache {
+            match std::fs::remove_dir_all(cache) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(%error, "ACP build cache cleanup failed");
+                }
+                _ => {}
+            }
         }
         for suffix in ["", "-wal", "-shm"] {
             let mut path = self.context_db.clone().into_os_string();
@@ -104,6 +120,12 @@ impl WorkspaceText for HostText {
     fn text(&self, relative: &str) -> Result<String, String> {
         let path = PathGuard::verify_within_worktree(&self.root, &self.root.join(relative))
             .map_err(|e| e.to_string())?;
+        if let Some(text) = self.pending.as_ref().and_then(|pending| pending(relative)) {
+            if text.len() > MAX_FILE_BYTES {
+                return Err("file size limit".into());
+            }
+            return Ok(text);
+        }
         if let Some(text) = self.open_document_text(&path)? {
             return Ok(text);
         }
@@ -188,6 +210,43 @@ pub(super) struct Provisioned {
     files: TaskFiles,
 }
 
+/// What every agent is told about where it runs, whatever the agent or the user's project.
+fn prompt_context(mcp: bool) -> String {
+    let mut text = String::from(
+        "- The working directory is a sandboxed copy of the user's project, including their \
+         unsaved edits. Its `.git` directory is not available: `git` commands fail with \
+         \"not a git repository\", so do not run them, nor chain other commands after them.\n\
+         - Find and read code with `rg`, `ls` and `cat`.",
+    );
+    if mcp {
+        text.push_str(
+            "\n- The `hilo` MCP server indexes the project: `search_codebase`, \
+             `get_symbol_definition`, `get_impact_graph`, `get_diagnostics` and \
+             `build_context_bundle`.\n\
+             - To edit an existing file, use the `hilo` MCP tool `propose_edit` with all three fields \
+             in one call: `path`, `old_text`, and `new_text`. \
+             The sandbox copy is read-only. Hilo shows the proposal for review and applies it \
+             only if the user accepts.",
+        );
+    }
+    text
+}
+
+/// Removes from the map the sessions started for the chat worktree `slot`.
+fn take_sessions_of_slot(state: &DesktopAppState, slot: &str) -> Result<Vec<super::Agent>, String> {
+    let mut agents = state.agents.lock().map_err(|_| "agents lock poisoned")?;
+    let ids: Vec<u32> = agents
+        .iter()
+        .filter(|(_, entry)| entry.slot.as_deref() == Some(slot))
+        .map(|(id, _)| *id)
+        .collect();
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| agents.remove(&id))
+        .map(|entry| entry.session)
+        .collect())
+}
+
 fn lock_worktree_slot(data_dir: &Path, slot: &str) -> Result<std::fs::File, String> {
     let directory = data_dir.join("agent-worktree-locks");
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -198,14 +257,22 @@ fn lock_worktree_slot(data_dir: &Path, slot: &str) -> Result<std::fs::File, Stri
         .write(true)
         .open(directory.join(format!("{slot}.lock")))
         .map_err(|e| e.to_string())?;
-    fs2::FileExt::try_lock_exclusive(&file).map_err(|e| {
-        if e.kind() == fs2::lock_contended_error().kind() {
-            "An agent is already connected to this chat".into()
-        } else {
-            format!("Cannot lock the agent worktree: {e}")
+    // A process started elsewhere in the app holds a copy of every open file between its `fork`
+    // and its `exec`, and with it this lock: a lock just released can look taken for a moment.
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.kind() == fs2::lock_contended_error().kind() => {
+                if started.elapsed() >= SETTLE {
+                    return Err("An agent is already connected to this chat".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("Cannot lock the agent worktree: {e}")),
         }
-    })?;
-    Ok(file)
+    }
 }
 
 fn provision_at(
@@ -259,6 +326,7 @@ fn provision_at(
             task_id: worktree_slot,
             worktree: task.workspace.clone(),
             context_db,
+            build_cache: None,
             _slot_lock: slot_lock,
         },
         task_id,
@@ -343,7 +411,7 @@ pub(super) fn start_session(
         .lock()
         .map_err(|_| "account lock poisoned")?;
     let gate = gate(&state, expected_workspace.as_deref())?;
-    let (launch, registry, runtime) = {
+    let (mut launch, registry, mut runtime) = {
         // The program comes from the registry by id, never from the webview, and the user already
         // confirmed it when installing; it still runs only in the read-only sandbox.
         let mut launch = resolve_launch(&state, &gate, &installed_agent_id)?;
@@ -377,6 +445,10 @@ pub(super) fn start_session(
         .map_err(|e| e.to_string())?;
     let id = state.next_agent_id.fetch_add(1, Ordering::SeqCst);
     let root = gate.workspace_root().to_path_buf();
+    let chat = conversation_id
+        .clone()
+        .filter(|chat| !chat.is_empty() && chat.len() <= 64);
+
     // Keep the path stable for ACP session recovery. Each launch still gets a fresh snapshot
     // and a fresh policy task and lease. No path supplied by the webview is used.
     let valid_conversation = conversation_id.filter(|chat| {
@@ -402,7 +474,15 @@ pub(super) fn start_session(
     });
     let resume_session_id =
         resume_session_id.filter(|id| worktree_slot.is_some() && !id.is_empty() && id.len() < 256);
-    let task = provision_at(&state, &root, id, worktree_slot)?;
+    let persistent_worktree = worktree_slot.is_some();
+    if let Some(slot) = &worktree_slot {
+        // A chat has one panel, so a session still holding its slot was left behind by a
+        // previous page of the webview (a reload): the panel asking now replaces it, instead of
+        // being refused with "already connected" until that orphan expires.
+        super::stop_all(take_sessions_of_slot(&state, slot)?);
+    }
+    let mut task = provision_at(&state, &root, id, worktree_slot.clone())?;
+    crate::commands::judge::register_agent_chat(&state, id, chat, Some(task.worktree.clone()));
     crate::commands::judge::register_agent_cycle(
         &state,
         id,
@@ -414,6 +494,22 @@ pub(super) fn start_session(
             workspace_root: root.clone(),
         },
     );
+    launch.read_only_paths.extend(shareable_toolchain_paths(
+        &runtime.read_only_paths,
+        &task.worktree,
+        &runtime.home,
+    ));
+    if runtime.rust_toolchain {
+        // The worktree is read-only for the agent: cargo builds into a directory of its private
+        // home, one per worktree, kept with a chat's worktree and removed with a one-off one.
+        let target = cargo_target_dir(&runtime.home, &task.files.task_id);
+        if !persistent_worktree {
+            task.files.build_cache = Some(target.clone());
+        }
+        runtime
+            .environment
+            .insert(CARGO_TARGET_DIR.into(), target.into_os_string());
+    }
     let toolchain =
         Arc::new(ToolchainResolver::host_default(&task.worktree).map_err(|e| e.to_string())?);
     // A program inside the workspace runs from the task snapshot, not from the live workspace.
@@ -425,10 +521,21 @@ pub(super) fn start_session(
     spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::ProviderOnly { .. });
     let (repository, lease, signed, authority) = start_task(&state, spec)?;
     let runner = sandbox_runner(&state)?;
-    let text = workspace_text(&state, root, task.files)?;
-    // When `runtime.network` is `ProviderOnly`, `AcpSessionSupervisor` starts the unified L7
-    // `AgentGateway` on `127.0.0.1:<ephemeral>` and installs both `/provider/...` and `/hilo-mcp`
-    // behind separate session tokens, governed by `ToolBroker`.
+    let mut text = workspace_text(&state, root, task.files)?;
+    let judge_app = app.clone();
+    text.pending = Some(Box::new(move |path| {
+        crate::commands::judge::pending_text(&judge_app.state::<DesktopAppState>(), id, path)
+    }));
+    // When `runtime.network` is `ProviderOnly` with Host-mediated credentials, `AcpSessionSupervisor`
+    // starts the unified L7 `AgentGateway` on `127.0.0.1:<ephemeral>` and installs both
+    // `/provider/...` and `/hilo-mcp` behind separate session tokens, governed by `ToolBroker`.
+    let has_mcp = matches!(
+        (&runtime.network, &runtime.credentials),
+        (
+            AgentNetwork::ProviderOnly { .. },
+            AgentCredentials::HostMediated { .. }
+        )
+    );
     let host = AcpHost {
         session_resources: Vec::new(),
         gate: gate.clone(),
@@ -452,6 +559,7 @@ pub(super) fn start_session(
             events,
         )),
         mcp_relay: None,
+        prompt_context: Some(prompt_context(has_mcp)),
         credentials: runtime.credential_provider,
         test_mock_upstream: None,
     };
@@ -494,6 +602,7 @@ pub(super) fn start_session(
         crate::state::AgentEntry {
             gate: gate.clone(),
             session: Arc::new(Mutex::new(supervisor)),
+            slot: worktree_slot,
         },
     );
     drop(agents);
@@ -502,6 +611,31 @@ pub(super) fn start_session(
         login_pages::watch_shim_reports(app.clone(), id, file, login_hosts, SESSION_LIFETIME);
     }
     Ok(id)
+}
+
+/// Where cargo writes for the worktree `slot`: inside the agent's private (writable) home.
+fn cargo_target_dir(home: &Path, slot: &str) -> PathBuf {
+    home.join(".cache").join("cargo-target").join(slot)
+}
+
+/// The user's toolchain directories that may be shared read-only: existing, and overlapping
+/// neither the worktree nor the private home (the sandbox would refuse the whole launch).
+fn shareable_toolchain_paths(paths: &[PathBuf], worktree: &Path, home: &Path) -> Vec<PathBuf> {
+    let reserved: Vec<PathBuf> = [worktree, home]
+        .iter()
+        .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+        .collect();
+    paths
+        .iter()
+        .filter(|path| {
+            path.canonicalize().is_ok_and(|real| {
+                !reserved
+                    .iter()
+                    .any(|other| real.starts_with(other) || other.starts_with(&real))
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// What the agent reads of the workspace: open documents (unsaved edits included) and files of
@@ -516,6 +650,7 @@ fn workspace_text(
         root,
         bridge: state.bridge.clone(),
         mcp: Mutex::new(None),
+        pending: None,
         _task: Some(files),
     })
 }
@@ -533,7 +668,9 @@ fn event_sink(
     events: Channel<AcpEvent>,
 ) -> impl Fn(AcpEvent) + Send + Sync + 'static {
     let login_watch = Mutex::new(login_pages::TerminalWatch::default());
+    let trace = super::acp_trace::AcpTrace::open(&app.state::<DesktopAppState>().app_data_dir, id);
     move |event| {
+        trace.record(&event);
         match &event {
             AcpEvent::TerminalAuthOutput { data } => {
                 // A sandboxed login cannot open a browser: the Host opens the page it prints.
@@ -632,5 +769,29 @@ mod recovery_tests {
         assert_ne!(restored.task_id, original_task);
         assert_eq!(restored.worktree, original_path);
         assert!(restored.worktree.exists());
+    }
+
+    #[test]
+    fn toolchains_overlapping_the_worktree_or_the_home_are_never_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let [worktree, home, cargo] = ["worktree", "home", "cargo"].map(|name| dir.join(name));
+        for path in [worktree.join("crates"), home.join(".cargo"), cargo.clone()] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let shared = shareable_toolchain_paths(
+            &[
+                cargo.clone(),
+                worktree.join("crates"),
+                home.join(".cargo"),
+                dir.clone(),
+                dir.join("missing"),
+            ],
+            &worktree,
+            &home,
+        );
+        assert_eq!(shared, [cargo]);
+        let target = cargo_target_dir(&home, "acp-chat-1");
+        assert!(target.starts_with(&home) && !target.starts_with(&worktree));
     }
 }

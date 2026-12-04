@@ -14,6 +14,7 @@ export function createTauriJudgeHost(invoke: Invoke, listen: Listen): JudgeHost 
     accept: (reviewId, path, documentId, sessionGeneration) =>
       invoke("judge_accept_command", { reviewId, path, documentId, sessionGeneration }),
     reject: (reviewId) => invoke("judge_reject_command", { reviewId }),
+    rejectFile: (reviewId, path) => invoke("judge_reject_file_command", { reviewId, path }),
     adjust: (reviewId, note) => invoke("judge_adjust_command", { reviewId, note }),
     documentStates: (documentId, sessionGeneration) =>
       invoke("judge_document_states_command", { documentId, sessionGeneration }),

@@ -1,3 +1,4 @@
+import { syntaxTree } from "@codemirror/language";
 import { type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
@@ -35,6 +36,22 @@ export type InlineCompletionProvider = (
 
 export interface InlineCompletionHost {
   current(): LanguageFeatureEditorState;
+}
+
+/** The user's choices, asked each time so a change applies at once. */
+export interface InlineCompletionOptions {
+  /** Cmd/Ctrl+ArrowRight takes the next word of the suggestion. */
+  partialAccept(): boolean;
+  allowInComments(): boolean;
+  isIgnored(documentId: string): boolean;
+}
+
+function inComment(view: EditorView, pos: number): boolean {
+  for (let node = syntaxTree(view.state).resolveInner(pos, -1); ; ) {
+    if (/comment/i.test(node.name)) return true;
+    if (!node.parent) return false;
+    node = node.parent;
+  }
 }
 
 interface Ghost {
@@ -105,6 +122,7 @@ export class InlineCompletionClient {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private sequence = 0;
   private discarded = 0;
+  private options: InlineCompletionOptions | null = null;
 
   constructor(
     private readonly host: InlineCompletionHost,
@@ -114,6 +132,10 @@ export class InlineCompletionClient {
   setProvider(provider: InlineCompletionProvider | null): void {
     this.provider = provider;
     this.cancelScheduled();
+  }
+
+  setOptions(options: InlineCompletionOptions | null): void {
+    this.options = options;
   }
 
   /** Answers dropped because the text or the cursor moved on before they arrived. */
@@ -129,6 +151,7 @@ export class InlineCompletionClient {
         keymap.of([
           { key: "Tab", run: (view) => this.accept(view) },
           { key: "Escape", run: (view) => this.dismiss(view) },
+          { key: "Mod-ArrowRight", run: (view) => this.acceptWord(view) },
         ]),
       ),
       EditorView.updateListener.of((update) => this.onUpdate(update)),
@@ -147,6 +170,23 @@ export class InlineCompletionClient {
       changes: { from: ghost.pos, insert: ghost.text },
       selection: { anchor: ghost.pos + ghost.text.length },
       effects: setGhost.of(null),
+      userEvent: "input.complete",
+      scrollIntoView: true,
+    });
+    return true;
+  }
+
+  /** Takes the next word and keeps showing the rest; off unless the user asked for it. */
+  acceptWord(view: EditorView): boolean {
+    const ghost = view.state.field(ghostField, false);
+    if (!ghost || !this.options?.partialAccept()) return false;
+    const word = /^\s*(?:\w+|[^\w\s]+)|^\s+/.exec(ghost.text)?.[0] ?? ghost.text;
+    const pos = ghost.pos + word.length;
+    const rest = ghost.text.slice(word.length);
+    view.dispatch({
+      changes: { from: ghost.pos, insert: word },
+      selection: { anchor: pos },
+      effects: setGhost.of(rest ? { pos, text: rest } : null),
       userEvent: "input.complete",
       scrollIntoView: true,
     });
@@ -179,6 +219,9 @@ export class InlineCompletionClient {
     }
     const view = update.view;
     if (!atLineEnd(view, selection.main.head)) return;
+    if (this.options?.isIgnored(this.host.current().documentId)) return;
+    if (this.options && !this.options.allowInComments() && inComment(view, selection.main.head))
+      return;
     const sequence = this.sequence;
     this.timer = setTimeout(() => {
       this.timer = null;

@@ -30,6 +30,7 @@ export function createTauriAgentHost(invoke: Invoke, channel: () => AgentChannel
           ...(expectedWorkspace ? { expectedWorkspace } : {}),
         }),
     },
+    openLink: (url) => invoke("agent_open_link_command", { url }),
     signOut: (installedAgentId) =>
       invoke("agent_account_sign_out_command", { agentId: installedAgentId }),
     async start(config, onEvent) {

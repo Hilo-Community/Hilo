@@ -25,6 +25,8 @@
   --color-text-placeholder: #a4a4a4;
   --color-text-muted: #a1a1a1;
   --color-control-muted: #7f7f7e;
+  /* Icon buttons on the title bar (panel toggles, history arrows). */
+  --color-backdrop-icon: #7f7f7e;
   --color-text-inverse: #191919;
 }
 
@@ -64,6 +66,7 @@
   --color-text-placeholder: #92928d;
   --color-text-muted: #777773;
   --color-control-muted: #b7b7b2;
+  --color-backdrop-icon: #6b6b67; /* #b7b7b2 barely shows on the light title bar */
   --color-text-inverse: #ffffff;
 }
 

@@ -135,6 +135,8 @@ export interface AgentHost {
    * the next connection asks how to sign in again.
    */
   signOut?(installedAgentId: string): Promise<void>;
+  /** Opens a web address the user clicked in the user's browser (http and https only). */
+  openLink?(url: string): Promise<void>;
   /** Keeps each panel's conversation between runs. Without it, a conversation lives one run. */
   transcripts?: AgentTranscripts;
   /** Post-reboot dormant proposal verification and ToolBroker intent reconciliation (`LOT 14-D`). */
@@ -190,13 +192,16 @@ export interface AgentState {
   ready: boolean;
   sessionId?: string | undefined;
   busy: boolean;
+  /** The title the agent gave its session (ACP `session_info_update`), if any. */
+  sessionTitle?: string;
   /** Loaded from a previous run without an ACP session to resume: the agent gets a summary. */
   restored: boolean;
   /** What the agent lets the user choose for this session. Empty if it offers nothing. */
   options: AgentOption[];
   savedOptions?: readonly SavedAgentOption[];
   turn: Turn | null;
-  messages: { id: string; role: string; text: string; html: readonly string[] }[];
+  /** `at`: when the message began (ms since the epoch); older saved chats have none. */
+  messages: { id: string; role: string; text: string; html: readonly string[]; at?: number }[];
   /** Messages, thoughts and tool calls interleaved as they arrived: the panel draws this order. */
   timeline: TimelineRef[];
   plan: { content: string; status: string }[];
@@ -429,10 +434,17 @@ export class AgentStore extends AtomicStore<AgentState> {
         this.sealed = false;
         const full = combine ? old.text + text : text;
         const html = this.markdown.update(full);
-        if (combine) s.messages[s.messages.length - 1] = { id: old.id, role, text: full, html };
+        if (combine)
+          s.messages[s.messages.length - 1] = {
+            id: old.id,
+            role,
+            text: full,
+            html,
+            ...(old.at === undefined ? {} : { at: old.at }),
+          };
         else if (s.messages.length < 512) {
           const id = `message-${this.messageCount++}`;
-          s.messages.push({ id, role, text: full, html });
+          s.messages.push({ id, role, text: full, html, at: this.now() });
           s.timeline.push({ type: "message", id });
         }
       };
@@ -621,6 +633,9 @@ export class AgentStore extends AtomicStore<AgentState> {
               if (u.status !== undefined) patch.status = status(u.status);
               if (u.locations !== undefined) patch.locations = locations(u.locations);
               tool(u.toolCallId, patch);
+            } else if (u.sessionUpdate === "session_info_update" && typeof u.title === "string") {
+              const title = u.title.replace(/\s+/g, " ").trim().slice(0, 200);
+              if (title) s.sessionTitle = title;
             } else if (u.sessionUpdate === "turn_complete") {
               finishThought();
               endTurn();

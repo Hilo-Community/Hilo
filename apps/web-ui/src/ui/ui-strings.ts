@@ -37,6 +37,11 @@ export const UI_STRINGS = {
   },
   chat: {
     emptyGroup: "This group is empty. Agent and terminal panels will appear here.",
+    tips: [
+      "Tip: press Cmd/Ctrl+, to open Settings.",
+      "Tip: press Cmd/Ctrl+1 to show your sessions.",
+      "Tip: press Cmd/Ctrl+2 to search the workspace.",
+    ],
     noProject: "No project is open. Open a project to start a session.",
     newSession: "New session",
     newSessionIn: "New session in",
@@ -61,15 +66,27 @@ export const UI_STRINGS = {
     addMoreAgents: "Add more agents",
   },
   search: {
-    panel: "Global search (FTS5 BM25)",
+    panel: "Search workspace",
     input: "Global search",
-    placeholder: "Search (FTS5 BM25 + unsaved buffers)…",
+    placeholder: "Search chats and files…",
+    searching: "Searching…",
+    quickActions: "Quick actions",
+    filter: "Filter search results",
+    all: "All",
+    chats: "Chats",
+    files: "Files",
+    empty: "No results",
     unsavedBuffer: "● Memory (unsaved)",
     disk: "Disk",
     failed: "Workspace search failed",
   },
   debug: {
     panel: "Tree-sitter AST symbols & impacted tests",
+    symbols: "Symbols",
+    impactedTests: "Impacted tests",
+    noSymbols: "No symbols in this file",
+    noImpacted: "No impacted tests",
+    line: (line: number) => `L${line}`,
   },
   mcp: {
     panel: "Quarantined MCP connectors & 1-click onboarding",
@@ -92,6 +109,7 @@ export const UI_STRINGS = {
   },
   editor: {
     noFile: "No file open",
+    changesTab: "Changes",
     unsaved: "Unsaved changes",
     saveFailed: "Save failed",
     unsavedTitle: "Unsaved changes",
@@ -103,7 +121,22 @@ export const UI_STRINGS = {
   },
   debugger: {
     panel: "JavaScript debugger",
-    start: "Debug file",
+    start: "Start debugging",
+    chooseTarget: "Choose what to debug",
+    currentFile: "Current file",
+    npmScripts: "npm scripts",
+    noScripts: "No scripts in package.json",
+    npmTarget: (script: string) => `npm run ${script}`,
+    caughtExceptions: "Caught exceptions",
+    uncaughtExceptions: "Uncaught exceptions",
+    removeBreakpoint: (where: string) => `Remove breakpoint ${where}`,
+    removeBreakpoints: "Remove all breakpoints",
+    collapseAll: "Collapse all",
+    setValue: "Set value",
+    consolePlaceholder: "Evaluate expression",
+    consoleNeedsSession: "Start debugging to evaluate expressions",
+    clearConsole: "Clear console",
+    noSource: "Source not available",
     continue: "Continue",
     stepOver: "Step over",
     stepInto: "Step into",
@@ -112,7 +145,27 @@ export const UI_STRINGS = {
     callStack: "Call stack",
     variables: "Variables",
     output: "Output",
-    noFile: "Open a JavaScript file to debug it",
+    noStack: "Not paused",
+    controls: "Debug controls",
+    pause: "Pause",
+    restart: "Restart",
+    runningBadge: "Running",
+    pausedBadge: "Paused",
+    startingBadge: "Starting",
+    watch: "Watch",
+    breakpoints: "Breakpoints",
+    addWatch: "Add expression",
+    removeWatches: "Remove all expressions",
+    removeWatch: (expression: string) => `Remove ${expression}`,
+    watchPlaceholder: "Expression to watch",
+    watchUnavailable: "not available",
+    noWatches: "No expressions",
+    noBreakpoints: "No breakpoints",
+    noTarget: "No file open",
+    noVariables: "No variables",
+    noOutput: "No output yet",
+    idle: "Ready",
+    noFile: "Open a JavaScript or TypeScript file to debug it",
     running: "Running",
     stopped: "Stopped",
     ended: "Program ended",
@@ -128,10 +181,9 @@ export const UI_STRINGS = {
   },
   sidebar: {
     navigation: "Folder, groups and sessions",
-    workspaceLabel: "Workspaces",
+    projectsLabel: "Projects",
     justNow: "just now",
     searchWorkspaces: "Search workspaces",
-    searchWorkspacesPlaceholder: "Search…",
     moreWorkspaceActions: "More workspace actions",
     openProject: "Open project",
     openProjectMenu: "Open project…",
@@ -205,6 +257,8 @@ export const UI_STRINGS = {
     plain: "text",
   },
   agent: {
+    removeAttachment: (label: string) => `Remove ${label} from the message`,
+    openAttachment: (label: string) => `Show the note on ${label}`,
     connect: "Connect",
     retry: "Retry",
     prompt: "Agent prompt",
@@ -224,6 +278,35 @@ export const UI_STRINGS = {
     thought: "Thought",
     thoughtBriefly: "Thought briefly",
     exploring: "Exploring…",
+    /** Shown in turn while the agent thinks, after "Thinking…": Greek myth, gambling, the kitchen. */
+    thinkingWords: [
+      "Philosophizing…",
+      "Socratizing…",
+      "Consulting the oracle…",
+      "Odysseying…",
+      "Sisyphusing…",
+      "Labyrinthing…",
+      "Eureka-ing…",
+      "Pythagorizing…",
+      "Herculeaning…",
+      "Gambling…",
+      "Rolling the dice…",
+      "Counting cards…",
+      "Doubling down…",
+      "Bluffing…",
+      "Shuffling…",
+      "Spinning the wheel…",
+      "Pondering…",
+      "Ruminating…",
+      "Cogitating…",
+      "Noodling…",
+      "Percolating…",
+      "Marinating…",
+      "Conjuring…",
+      "Divining…",
+    ],
+    preparingCommand: "Preparing command…",
+    inBackground: "In background",
     working: "Working…",
     copyResponse: "Copy response",
     copiedResponse: "Copied",
@@ -298,8 +381,6 @@ export const UI_STRINGS = {
     categories: "Settings categories",
     agents: "Agents",
     registryTitle: "ACP Registry",
-    registryIntro:
-      "Agents that speak the Agent Client Protocol. Installation verifies the download. Configure each installed agent's account and network access below.",
     search: "Search agents",
     searchPlaceholder: "Search agents…",
     filters: "Filter agents",
@@ -324,6 +405,8 @@ export const UI_STRINGS = {
 } as const;
 
 export const uiText = {
+  changesTabTitle: (files: number) =>
+    files === 1 ? "Changes to review: 1 file" : `Changes to review: ${files} files`,
   activityButton: (label: string, shortcut: string) => `${label} (${shortcut})`,
   chatCell: (title: string, state: string) => `${title} (${state})`,
   chatCellHeader: (icon: string, title: string, model: string, state: string) =>
@@ -347,6 +430,32 @@ export const uiText = {
     ]
       .filter(Boolean)
       .join(", "),
+  completedSteps: (count: number) => `Completed ${count} ${count === 1 ? "step" : "steps"}`,
+  /** "Read 3 files, searched 2 times, ran 1 command". */
+  workSummary: (
+    parts: readonly (readonly ["read" | "search" | "edit" | "fetch" | "run" | "other", number])[],
+  ) => {
+    const plural = (count: number, one: string, many: string) =>
+      `${count} ${count === 1 ? one : many}`;
+    const phrases = parts.map(([action, count]) => {
+      switch (action) {
+        case "read":
+          return `read ${plural(count, "file", "files")}`;
+        case "search":
+          return `searched ${plural(count, "time", "times")}`;
+        case "edit":
+          return `edited ${plural(count, "file", "files")}`;
+        case "fetch":
+          return `fetched ${plural(count, "page", "pages")}`;
+        case "run":
+          return `ran ${plural(count, "command", "commands")}`;
+        default:
+          return `called ${plural(count, "tool", "tools")}`;
+      }
+    });
+    const text = phrases.join(", ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  },
   workedFor: (time: string, waiting?: string) =>
     `Worked for ${time}${waiting ? ` · ${waiting} waiting for you` : ""}`,
   agentOption: (name: string, current: string) => `${name}: ${current}`,
@@ -364,6 +473,4 @@ export const uiText = {
     `${count} ${count === 1 ? "file" : "files"} in another project still ${count === 1 ? "has" : "have"} unsaved changes, which can only be saved from that project. Close without saving ${count === 1 ? "it" : "them"}?`,
   mcpSummary: (keymap: string, theme: string, servers: number) =>
     `Keymap: ${keymap} · Theme: ${theme} · MCP: ${servers}`,
-  searchHit: (path: string, line: number, freshness: string, snippet: string) =>
-    `${path}:${line} [${freshness}] — ${snippet}`,
 } as const;

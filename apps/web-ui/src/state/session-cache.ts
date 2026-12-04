@@ -46,6 +46,9 @@ export function restoreCachedSession(value: unknown): CockpitChatTab {
         }
       : {}),
     modelName: legacy.modelName,
+    ...(typeof legacy.agentTitle === "string" && legacy.agentTitle.length <= 200
+      ? { agentTitle: legacy.agentTitle }
+      : {}),
     ...(typeof legacy.cwd === "string" && legacy.cwd ? { cwd: legacy.cwd } : {}),
     ...(typeof legacy.createdAt === "number" && Number.isFinite(legacy.createdAt)
       ? { createdAt: legacy.createdAt }

@@ -13,10 +13,33 @@ export function toolVariant(kind: string): ToolVariant {
   if (kind === "edit" || kind === "delete") return "diff";
   return "simple";
 }
+/** A title that names only the tool ("Terminal"), not what this call does. */
+function genericTitle(title: string): boolean {
+  const text = title.trim().toLowerCase();
+  return !text || text === "terminal" || text === UI_STRINGS.agent.toolCall.toLowerCase();
+}
 export function toolLabel(tool: ToolCard): { verb: string; target: string } {
   const verbs = UI_STRINGS.agent.toolVerbs;
   const kind = Object.hasOwn(verbs, tool.kind) ? (tool.kind as keyof typeof verbs) : "other";
   const tense = tool.status === "running" ? 1 : tool.status === "done" ? 2 : 0;
+  if (tool.kind === "execute" && !tool.edit) {
+    // A command moved to the background keeps running after the call returned.
+    if (tool.background && tool.status === "done")
+      return {
+        verb: UI_STRINGS.agent.inBackground,
+        target: tool.description ?? tool.command ?? "",
+      };
+    // What the agent says the command is for reads better than the shell line itself, which
+    // stays in the card's body.
+    if (tool.description) return { verb: "", target: tool.description };
+    // The command is still being written: the agent has only said it will use a terminal.
+    if (
+      !tool.command &&
+      genericTitle(tool.title) &&
+      (tool.status === "pending" || tool.status === "running")
+    )
+      return { verb: "", target: UI_STRINGS.agent.preparingCommand };
+  }
   const target = tool.edit?.path ?? tool.locations[0]?.path ?? tool.command ?? tool.title;
   return {
     verb: verbs[kind][tense],
@@ -93,6 +116,12 @@ export class CardView {
     autoOpen = false,
     /** A file card shows the icon of that file's type instead of the kind's. */
     file?: string,
+    /**
+     * The body changed in this same update: if the card folds by itself now, it folds at once.
+     * Animated, the fold would start from the new, never-seen content (a command's whole output
+     * arriving with its end), so the conversation would grow by it and shrink back: a jolt.
+     */
+    bodyChanged = false,
   ): void {
     this.element.dataset.status = status;
     this.icon.className = `hilo-agent-card-icon${file ? ` explorer-icon ${fileTreeIconColor(file)}` : ""}`;
@@ -115,9 +144,19 @@ export class CardView {
     this.state.setAttribute("aria-hidden", "true");
     this.header.disabled = !hasBody;
     this.chevron.hidden = !hasBody;
-    this.setOpen(hasBody && (this.userOpen ?? autoOpen));
+    const open = hasBody && (this.userOpen ?? autoOpen);
+    const folding = !open && this.element.dataset.open === "true" && this.userOpen === undefined;
+    this.setOpen(open, folding && bodyChanged);
   }
-  private setOpen(open: boolean): void {
+  private setOpen(open: boolean, instant = false): void {
+    if (instant) {
+      this.element.dataset.instant = "";
+      const win = this.element.ownerDocument.defaultView;
+      const clear = () => delete this.element.dataset.instant;
+      if (win?.requestAnimationFrame)
+        win.requestAnimationFrame(() => win.requestAnimationFrame(clear));
+      else clear();
+    }
     this.element.dataset.open = String(open);
     this.header.setAttribute("aria-expanded", String(open));
     // Inert removes closed descendants from keyboard navigation while CSS animates the grid.
@@ -129,6 +168,7 @@ export class CardView {
 export class ToolCardView {
   readonly card: CardView;
   private previous: ToolCard | undefined;
+  private density: string | undefined;
   private failed = false;
   /** Files whose long diff the reader opened in full; kept when the card updates. */
   private readonly expanded = new Set<string>();
@@ -137,7 +177,10 @@ export class ToolCardView {
     this.card.element.classList.add("hilo-agent-tool");
   }
   update(tool: ToolCard, openLocation: (path: string, line: number) => void): HTMLElement {
-    if (tool === this.previous) return this.card.element;
+    // The Appearance setting: compact and normal show one line per step, detailed opens every one.
+    const density = this.doc.documentElement.dataset.toolDensity;
+    if (tool === this.previous && density === this.density) return this.card.element;
+    this.density = density;
     const variant = toolVariant(tool.kind);
     const thinking = tool.kind === "think";
     this.card.element.classList.toggle("hilo-agent-activity", thinking);
@@ -249,17 +292,20 @@ export class ToolCardView {
       variant === "diff" && changes.length <= 1
         ? (first?.path ?? tool.edit?.path ?? tool.locations[0]?.path)
         : undefined;
+    const autoOpen =
+      variant === "diff" ||
+      // A command shows its output while it runs, and folds again when it is done.
+      (variant === "command" && (this.failed || tool.status === "running")) ||
+      (thinking ? tool.status === "running" : !!tool.reason);
     this.card.update(
       tool.kind,
       tool.status,
       verb,
       target,
       body.length > 0,
-      variant === "diff" ||
-        // A command shows its output while it runs, and folds again when it is done.
-        (variant === "command" && (this.failed || tool.status === "running")) ||
-        (thinking ? tool.status === "running" : !!tool.reason),
+      density === "detailed" ? true : density ? !!tool.reason : autoOpen,
       iconPath ? baseName(iconPath) : undefined,
+      tool.output !== this.previous?.output,
     );
     if (iconPath) this.card.header.title = iconPath;
     this.previous = tool;
@@ -350,6 +396,7 @@ export function diffView(
   lines: DiffLine[],
   path: string,
   source?: Pick<FileDiff, "oldText" | "newText">,
+  showBothNumbers = false,
 ): HTMLElement {
   const pre = el(doc, "pre", "hilo-agent-diff");
   pre.tabIndex = 0;
@@ -360,33 +407,80 @@ export function diffView(
   const before = source ? highlightedDiffSource(source.oldText, path) : [];
   const after = source ? highlightedDiffSource(source.newText, path) : [];
   if (!lines.length) pre.textContent = UI_STRINGS.agent.noChange;
+  const appendLine = (
+    row: HTMLElement,
+    kind: " " | "+" | "-",
+    text: string,
+    old: number,
+    next: number,
+  ) => {
+    const number = (value: string) => {
+      const node = el(doc, "span", "hilo-agent-line-number", value);
+      node.setAttribute("aria-hidden", "true");
+      return node;
+    };
+    if (showBothNumbers) {
+      row.append(number(kind === "+" ? "" : String(old)), number(kind === "-" ? "" : String(next)));
+    } else {
+      row.append(
+        number(String(kind === "-" ? old : next)),
+        el(doc, "span", "hilo-agent-diff-prefix", kind),
+      );
+    }
+    const code = el(doc, "span", "hilo-agent-diff-text");
+    const parts = kind === "-" ? before[old - 1] : after[next - 1];
+    if (parts?.length) {
+      for (const part of parts) code.append(el(doc, "span", part.classes, part.text));
+    } else code.textContent = text;
+    row.append(code, doc.createTextNode("\n"));
+  };
+  const context = showBothNumbers ? source?.newText.split("\n") : undefined;
   for (const line of lines) {
     const row = el(doc, "span", "hilo-agent-diff-line");
     row.dataset.kind = line.kind;
     if (line.kind === "…") {
+      const label = uiText.unchangedLines(line.skipped);
+      if (context) {
+        const firstOld = oldLine;
+        const firstNew = newLine;
+        const toggle = el(doc, "button", "hilo-agent-diff-gap", label);
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", "false");
+        const expanded: HTMLElement[] = [];
+        toggle.addEventListener("click", () => {
+          if (expanded.length === line.skipped) {
+            for (const item of expanded.splice(0)) item.remove();
+            toggle.setAttribute("aria-expanded", "false");
+            toggle.textContent = label;
+            return;
+          }
+          const start = expanded.length;
+          const insertAfter = expanded.at(-1) ?? row;
+          const fragment = doc.createDocumentFragment();
+          for (let i = start; i < Math.min(start + 100, line.skipped); i += 1) {
+            const item = el(doc, "span", "hilo-agent-diff-line");
+            item.dataset.kind = " ";
+            appendLine(item, " ", context[firstNew + i - 1] ?? "", firstOld + i, firstNew + i);
+            expanded.push(item);
+            fragment.append(item);
+          }
+          insertAfter.after(fragment);
+          const remaining = line.skipped - expanded.length;
+          toggle.textContent = remaining
+            ? uiText.unchangedLines(remaining)
+            : UI_STRINGS.agent.showLess;
+          toggle.setAttribute("aria-expanded", "true");
+        });
+        row.append(toggle);
+      } else row.append(el(doc, "span", "hilo-agent-diff-gap", label));
       oldLine += line.skipped;
       newLine += line.skipped;
-      row.append(el(doc, "span", "hilo-agent-diff-gap", uiText.unchangedLines(line.skipped)));
+      row.append(doc.createTextNode("\n"));
     } else {
-      // One number per row: a removed line has its old number, any other its new one.
-      const number = el(
-        doc,
-        "span",
-        "hilo-agent-line-number",
-        String(line.kind === "-" ? oldLine : newLine),
-      );
-      number.setAttribute("aria-hidden", "true");
-      const prefix = el(doc, "span", "hilo-agent-diff-prefix", line.kind);
-      const code = el(doc, "span", "hilo-agent-diff-text");
-      const parts = line.kind === "-" ? before[oldLine - 1] : after[newLine - 1];
-      if (parts?.length) {
-        for (const part of parts) code.append(el(doc, "span", part.classes, part.text));
-      } else code.textContent = line.text;
+      appendLine(row, line.kind, line.text, oldLine, newLine);
       if (line.kind !== "+") oldLine++;
       if (line.kind !== "-") newLine++;
-      row.append(number, prefix, code);
     }
-    row.append(doc.createTextNode("\n"));
     pre.append(row);
   }
   return pre;

@@ -34,23 +34,31 @@ function ensureNotificationPermission(invoke: Invoke): Promise<boolean> {
 /**
  * What the app does when an agent finishes: a short sound every time — the cue that it's done,
  * even for the session on screen, which the user may not be reading at that moment — and a
- * system notification named after the session, only for one nobody was looking at. Neither can
+ * system notification named after the session, only for one nobody was looking at. Each can be
+ * switched off in Settings (`enabled` is asked on every completion). Neither can
  * fail the app: a muted webview, a refused permission, or a refused notification is simply silent
  * (a refused sound is still reported to the console, since it otherwise just looks broken).
  */
 export function createAgentFinishedAlert(
   invoke: Invoke,
   createSound: (source: string) => AlertSound = (source) => new Audio(source),
+  enabled: () => { completionSound: boolean; systemNotifications: boolean } = () => ({
+    completionSound: true,
+    systemNotifications: true,
+  }),
 ): (completion: AgentCompletionAlert) => void {
   let sound: AlertSound | null = null;
   let permission: Promise<boolean> | null = null;
   return ({ title, attended }) => {
-    sound ??= createSound(AGENT_DONE_SOUND);
-    sound.currentTime = 0;
-    void sound.play().catch((error: unknown) => {
-      console.warn("[hilo] agent-finished sound could not play", error);
-    });
-    if (attended) return;
+    const { completionSound, systemNotifications } = enabled();
+    if (completionSound) {
+      sound ??= createSound(AGENT_DONE_SOUND);
+      sound.currentTime = 0;
+      void sound.play().catch((error: unknown) => {
+        console.warn("[hilo] agent-finished sound could not play", error);
+      });
+    }
+    if (attended || !systemNotifications) return;
     permission ??= ensureNotificationPermission(invoke);
     void permission
       .then((granted) => {

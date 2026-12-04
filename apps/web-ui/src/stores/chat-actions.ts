@@ -19,6 +19,7 @@ type ChatActions = Pick<
   | "setPanelArea"
   | "getPanelArea"
   | "renameChat"
+  | "applyAgentTitle"
   | "selectChat"
   | "hideChatPanel"
   | "closeChat"
@@ -300,6 +301,32 @@ export function createChatActions(ctx: StoreContext): ChatActions {
         ...prev,
         sessions: prev.sessions.map((session) =>
           session.chatId === id ? { ...session, title: trimmed } : session,
+        ),
+      }));
+    },
+
+    applyAgentTitle(id: string, title: string): void {
+      // One line, of a length a header can hold; anything else from the agent is not a title.
+      const named = title.replace(/\s+/g, " ").trim().slice(0, 120);
+      const chat = zone3.getState().chats.find((item) => item.chatId === id);
+      if (!named || chat?.kind !== "agent") return;
+      const untouched =
+        chat.title === chat.agentTitle ||
+        chat.title === chat.agentName ||
+        /^#\d+ New session$/.test(chat.title);
+      if (!untouched || (chat.title === named && chat.agentTitle === named)) return;
+      zone3.setState((prev) => ({
+        ...prev,
+        chats: prev.chats.map((item) =>
+          item.chatId === id && item.kind === "agent"
+            ? { ...item, title: named, agentTitle: named }
+            : item,
+        ),
+      }));
+      zone2.setState((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((session) =>
+          session.chatId === id ? { ...session, title: named } : session,
         ),
       }));
     },

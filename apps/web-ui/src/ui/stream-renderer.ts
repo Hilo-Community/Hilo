@@ -9,14 +9,114 @@ export function renderChatMessage(
   role: string,
   text: string,
   html: readonly string[],
+  streaming = false,
 ): void {
   article.dataset.role = role;
   article.setAttribute("aria-label", role);
   article.classList.add("hilo-markdown", "prose", "max-w-none");
   if (html.length) {
-    article.innerHTML = html.join("\n");
-    enhanceCodeBlocks(article);
-  } else article.textContent = text;
+    patchBlocks(article, html);
+    const tail = streaming ? drawnBlocks.get(article)?.nodes.at(-1) : undefined;
+    enhanceCodeBlocks(article, tail);
+  } else {
+    drawnBlocks.delete(article);
+    if (article.textContent !== text) article.textContent = text;
+  }
+}
+
+/** The Markdown blocks a message shows, and the DOM nodes each one became. */
+interface DrawnBlocks {
+  sources: string[];
+  nodes: Node[][];
+}
+const drawnBlocks = new WeakMap<HTMLElement, DrawnBlocks>();
+
+/**
+ * Replaces only the blocks whose HTML changed. Rewriting the whole message on every streamed
+ * frame destroyed the reader's selection (and the nodes it was anchored in) even in paragraphs
+ * that had long stopped changing; now a selection in a finished block survives the stream.
+ */
+function patchBlocks(article: HTMLElement, html: readonly string[]): void {
+  // Same text as `html.join("\n")`: the line break before each block is part of that block.
+  const sources = html.map((block, index) => (index ? `\n${block}` : block));
+  let drawn = drawnBlocks.get(article);
+  const tracked = drawn?.nodes.reduce((sum, nodes) => sum + nodes.length, 0) ?? 0;
+  // Something else wrote into the article (or nothing was drawn yet): start over.
+  if (
+    !drawn ||
+    tracked !== article.childNodes.length ||
+    drawn.nodes.some((nodes) => nodes.some((node) => node.parentNode !== article))
+  ) {
+    article.replaceChildren();
+    drawn = { sources: [], nodes: [] };
+    drawnBlocks.set(article, drawn);
+  }
+  for (let index = sources.length; index < drawn.nodes.length; index += 1) {
+    for (const node of drawn.nodes[index] ?? []) article.removeChild(node);
+  }
+  drawn.sources.length = Math.min(drawn.sources.length, sources.length);
+  drawn.nodes.length = Math.min(drawn.nodes.length, sources.length);
+  const doc = article.ownerDocument;
+  for (const [index, source] of sources.entries()) {
+    if (drawn.sources[index] === source) continue;
+    const template = doc.createElement("template");
+    template.innerHTML = source;
+    const fresh = Array.from(template.content.childNodes);
+    const old = drawn.nodes[index] ?? [];
+    if (growCodeBlock(old, fresh)) {
+      drawn.sources[index] = source;
+      continue;
+    }
+    const before = old[0] ?? drawn.nodes.slice(index + 1).find((nodes) => nodes.length)?.[0];
+    if (before) for (const node of fresh) article.insertBefore(node, before);
+    else article.append(...fresh);
+    for (const node of old) article.removeChild(node);
+    drawn.sources[index] = source;
+    drawn.nodes[index] = fresh;
+  }
+}
+
+/** Keeps the code card, horizontal scroll and selection while a standalone fence grows. */
+function growCodeBlock(old: Node[], fresh: Node[]): boolean {
+  const oldCard = old.at(-1);
+  const newCard = fresh.at(-1);
+  if (
+    old.length !== fresh.length ||
+    old.length > 2 ||
+    !(oldCard instanceof Element && oldCard.matches(".hilo-code")) ||
+    !(newCard instanceof Element && newCard.matches(".hilo-code")) ||
+    (old.length === 2 && !old[0]?.isEqualNode(fresh[0] ?? null))
+  )
+    return false;
+
+  const oldCode = oldCard.querySelector("pre[data-lang] > code");
+  const newCode = newCard.querySelector("pre[data-lang] > code");
+  const text = oldCode?.firstChild;
+  const next = newCode?.textContent;
+  if (
+    !oldCode ||
+    !newCode ||
+    oldCode.parentElement?.getAttribute("data-lang") !==
+      newCode.parentElement?.getAttribute("data-lang") ||
+    next == null ||
+    (text && (!(text instanceof Text) || text !== oldCode.lastChild))
+  )
+    return false;
+
+  if (!text) {
+    oldCode.textContent = next;
+  } else if (next.startsWith(text.data)) {
+    text.appendData(next.slice(text.length));
+  } else if (
+    text.data.startsWith(next) &&
+    /^[ \t]*(?:`{1,2}|~{1,2})$/.test(text.data.slice(next.length))
+  ) {
+    // The partial closing fence was displayed as code until its last marker arrived.
+    text.deleteData(next.length, text.length - next.length);
+  } else {
+    return false;
+  }
+  return true;
 }
 
 const renderMarkdownBlockToHtml = renderMarkdownBlock;

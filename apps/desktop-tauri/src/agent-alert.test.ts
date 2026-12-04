@@ -115,3 +115,17 @@ describe("agent finished alert", () => {
     warn.mockRestore();
   });
 });
+
+describe("alert settings", () => {
+  it("stays silent when both are switched off", () => {
+    const invoke = vi.fn(async () => true);
+    const createSound = vi.fn();
+    const alert = createAgentFinishedAlert(invoke as never, createSound, () => ({
+      completionSound: false,
+      systemNotifications: false,
+    }));
+    alert({ chatId: "a", title: "A", attended: false });
+    expect(createSound).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});

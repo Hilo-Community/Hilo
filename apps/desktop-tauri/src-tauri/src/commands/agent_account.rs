@@ -5,6 +5,7 @@ use agent_registry::{
     accounts::{AccountMode, AccountPreferences},
     private_home::PrivateAgentHome,
     profiles::{agent_profile, provider_profile, AgentProfile},
+    toolchains::{host_toolchains, HostToolchains},
     LaunchCommand,
 };
 use judge_orchestrator::acp::{AgentCredentials, AgentNetwork};
@@ -377,6 +378,10 @@ pub(super) struct AgentRuntime {
     /// Where the agent's `open` shim reports the page it wants shown. The Host opens it, after
     /// checking the host, because a sandboxed agent cannot open a browser itself.
     pub open_url_file: Option<PathBuf>,
+    /// The user's toolchain directories the agent may read, never write (see `toolchains`).
+    pub read_only_paths: Vec<PathBuf>,
+    /// Whether the Rust toolchain is shared: the Host then scopes a writable target directory.
+    pub rust_toolchain: bool,
     pub environment: BTreeMap<OsString, OsString>,
     pub credentials: AgentCredentials,
     pub network: AgentNetwork,
@@ -396,6 +401,7 @@ pub(super) fn runtime(
         launch,
         preferences,
         account_authenticated,
+        host_toolchains(),
         agent_gateway::credentials::read_key,
     )
 }
@@ -406,12 +412,19 @@ pub(super) fn runtime_with_key_reader(
     launch: &LaunchCommand,
     preferences: &AccountPreferences,
     _account_authenticated: bool,
+    toolchains: HostToolchains,
     read_key: impl Fn(&str) -> Result<Option<Zeroizing<String>>, String> + Send + Sync + 'static,
 ) -> Result<AgentRuntime, String> {
     let profile = agent_profile(agent_id);
     let home = PrivateAgentHome::open(app_data, &launch.installation_id, &profile)
         .map_err(|e| e.to_string())?;
     let mut environment = home.environment().clone();
+    // The private home and the agent's profile win over a toolchain variable of the same name.
+    for (key, value) in &toolchains.environment {
+        environment
+            .entry(key.clone())
+            .or_insert_with(|| value.clone());
+    }
     // Without the browser setup below, the agent must not offer a browser sign-in it cannot do.
     if !profile.login_callback_ports.is_empty() && !cfg!(target_os = "macos") {
         environment.insert("NO_BROWSER".into(), "1".into());
@@ -436,6 +449,7 @@ pub(super) fn runtime_with_key_reader(
         .into_iter()
         .collect();
     paths.extend(launch.program.parent().map(Path::to_path_buf));
+    paths.extend(toolchains.path_dirs.iter().cloned());
     #[cfg(unix)]
     paths.extend(
         [
@@ -527,6 +541,8 @@ pub(super) fn runtime_with_key_reader(
             .map(|login| login.ports.clone())
             .unwrap_or_default(),
         open_url_file: browser_login.map(|login| login.url_file),
+        rust_toolchain: toolchains.has_rust(),
+        read_only_paths: toolchains.read_only_paths,
         environment,
         credentials,
         network,
@@ -565,11 +581,16 @@ mod tests {
             ..Default::default()
         };
         for agent in ["codex-acp", "claude-acp", "qwen-code", "bob"] {
-            let runtime =
-                runtime_with_key_reader(app.path(), agent, &launch(), &preferences, false, |_| {
-                    Ok(Some(Zeroizing::new("fake-real-provider-key".into())))
-                })
-                .unwrap();
+            let runtime = runtime_with_key_reader(
+                app.path(),
+                agent,
+                &launch(),
+                &preferences,
+                false,
+                HostToolchains::default(),
+                |_| Ok(Some(Zeroizing::new("fake-real-provider-key".into()))),
+            )
+            .unwrap();
             assert!(runtime
                 .environment
                 .values()
@@ -596,6 +617,7 @@ mod tests {
                 &launch(),
                 &AccountPreferences::default(),
                 false,
+                HostToolchains::default(),
                 |_| Ok(None),
             );
             assert!(account_result
@@ -614,6 +636,7 @@ mod tests {
             &launch(),
             &AccountPreferences::default(),
             false,
+            HostToolchains::default(),
             |_| panic!("unknown agents have no provider key"),
         );
         assert!(result.err().unwrap().contains("Network is denied"));
@@ -626,10 +649,68 @@ mod tests {
                 ..Default::default()
             },
             false,
+            HostToolchains::default(),
             |_| panic!("offline mode must not read keys"),
         )
         .unwrap();
         assert!(matches!(runtime.network, AgentNetwork::Offline));
         assert!(runtime.credential_provider.is_none());
+        assert!(runtime.read_only_paths.is_empty());
+        assert!(!runtime.rust_toolchain);
+    }
+    #[test]
+    fn the_rust_toolchain_is_on_the_agent_path_read_only_without_overriding_its_home() {
+        let app = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let cargo = user.path().join(".cargo");
+        std::fs::create_dir_all(cargo.join("bin")).unwrap();
+        std::fs::create_dir_all(cargo.join("registry")).unwrap();
+        std::fs::write(
+            cargo.join(format!("bin/cargo{}", std::env::consts::EXE_SUFFIX)),
+            "",
+        )
+        .unwrap();
+        let mut toolchains =
+            agent_registry::toolchains::rust_toolchain(&cargo, &user.path().join(".rustup"))
+                .unwrap();
+        // A toolchain never replaces what the private home sets.
+        toolchains
+            .environment
+            .insert("HOME".into(), user.path().into());
+        let runtime = runtime_with_key_reader(
+            app.path(),
+            "claude-acp",
+            &launch(),
+            &AccountPreferences {
+                mode: AccountMode::Offline,
+                ..Default::default()
+            },
+            false,
+            toolchains,
+            |_| panic!("offline mode must not read keys"),
+        )
+        .unwrap();
+        let path = runtime
+            .environment
+            .get(std::ffi::OsStr::new("PATH"))
+            .unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+        let cargo_bin = dirs.iter().position(|dir| *dir == cargo.join("bin"));
+        #[cfg(unix)]
+        assert!(cargo_bin < dirs.iter().position(|dir| dir == Path::new("/usr/bin")));
+        assert!(cargo_bin.is_some());
+        assert_eq!(
+            runtime.read_only_paths,
+            [cargo.join("bin"), cargo.join("registry")]
+        );
+        assert!(runtime.rust_toolchain);
+        assert_eq!(
+            runtime.environment.get(std::ffi::OsStr::new("CARGO_HOME")),
+            Some(&cargo.clone().into_os_string())
+        );
+        assert_eq!(
+            runtime.environment.get(std::ffi::OsStr::new("HOME")),
+            Some(&runtime.home.clone().into_os_string())
+        );
     }
 }

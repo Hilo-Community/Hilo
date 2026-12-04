@@ -9,7 +9,7 @@
   --agent-row-height: 30px;
   --agent-row-gap: 2px;
   --agent-reading-color: var(--color-text-primary);
-  --agent-content-width: 820px;
+  --agent-content-width: var(--hilo-chat-width, 820px);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -48,18 +48,44 @@
   outline: 2px solid var(--agent-focus);
   outline-offset: 2px;
 }
+/* The conversation scrolls across the panel's whole width, so its thin overlay scrollbar sits on
+   the panel's right edge; the text stays in a centred column of the content width. */
 .hilo-agent-output {
   box-sizing: border-box;
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: var(--agent-content-width);
-  margin: 0 auto;
-  overflow: auto;
+  margin: 0;
+  padding-inline: max(12px, calc((100% - var(--agent-content-width)) / 2 + 12px));
+  /* Only up and down: something wide (a long path, a code block, a negative margin) never
+     slides the whole conversation sideways; wide content scrolls inside its own box. */
+  padding-bottom: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-x: none;
+  /* The view is placed by `chat-scroll.ts`; the browser's own anchoring would move it as well
+     when a block above changes height, and the two corrections fight. */
+  overflow-anchor: none;
+  scrollbar-width: none;
   user-select: text;
+}
+.hilo-agent-output::-webkit-scrollbar {
+  display: none;
+}
+/* After the last message: a fixed margin, so the end never sits against the composer, and,
+   under a message just sent, room for the answer so the message can sit at the top
+   (`--chat-room`, set by `chat-scroll.ts`). A spacer inside the content, not padding: padding
+   would set the scroller's own minimum height in its flex column, and the room, sized to the
+   view, would then grow the view it is sized to. */
+.hilo-agent-output::after {
+  content: "";
+  display: block;
+  height: calc(48px + var(--chat-room, 0px));
 }
 .hilo-agent-output article {
   margin-bottom: 12px;
+  /* A long path or address breaks onto the next line instead of running past the edge. */
+  overflow-wrap: anywhere;
 }
 .hilo-agent-output article p,
 .hilo-agent-output article ul,
@@ -168,6 +194,15 @@
 .hilo-agent-composer.is-multiline {
   padding-top: 9px;
   border-radius: 18px;
+}
+/* Cards above the text make it a box too: the pill rounding is only for one line. */
+.hilo-agent-composer:has(> .hilo-agent-attachments:not([hidden])) {
+  padding-top: 10px;
+  padding-left: 10px;
+  border-radius: 18px;
+}
+.hilo-agent-composer:has(> .hilo-agent-attachments:not([hidden])) .cm-editor {
+  padding-left: 4px;
 }
 .hilo-agent-composer.is-multiline .cm-editor {
   flex-basis: 100%;
@@ -507,6 +542,10 @@
   grid-template-rows: 0fr;
   visibility: hidden;
   transition: grid-template-rows 180ms ease, visibility 180ms;
+}
+/* A card that folds in the same update its content changed folds at once (`CardView`). */
+.hilo-agent-card[data-instant] > .hilo-agent-card-disclosure {
+  transition: none;
 }
 .hilo-agent-card[data-open="true"] > .hilo-agent-card-disclosure {
   grid-template-rows: 1fr;
@@ -851,31 +890,90 @@
   border-top: 0;
 }
 
-/* The summary of a turn that edited several files: one row per file. */
-.hilo-agent-panel .hilo-agent-change-file {
+/* A compact list of files with independent, inline previews. */
+.hilo-agent-change-row + .hilo-agent-change-row {
+  border-top: 1px solid var(--card-border);
+}
+.hilo-agent-change-header {
   display: flex;
-  width: 100%;
+  min-width: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 3px 10px;
+  background: var(--color-card);
+}
+.hilo-agent-panel .hilo-agent-change-file,
+.hilo-agent-panel .hilo-agent-change-open,
+.hilo-agent-panel button.hilo-agent-diff-gap {
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
-.hilo-agent-change-file:hover {
-  background: transparent;
-  color: var(--color-text-primary);
-  text-decoration: underline;
+.hilo-agent-panel .hilo-agent-change-file {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
 }
+.hilo-agent-panel .hilo-agent-change-file:hover,
+.hilo-agent-panel .hilo-agent-change-open:hover,
+.hilo-agent-panel button.hilo-agent-diff-gap:hover {
+  color: var(--color-text-primary);
+  background: var(--color-overlay-subtle);
+}
+.hilo-agent-change-file .hilo-agent-card-extra {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.hilo-agent-change-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  transform: rotate(-90deg);
+}
+.hilo-agent-change-file[aria-expanded="true"] .hilo-agent-change-chevron {
+  transform: none;
+}
+.hilo-agent-change-name,
 .hilo-agent-change-path {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hilo-agent-change-name {
+  flex-shrink: 0;
+  max-width: 55%;
+  color: var(--color-text-primary);
+}
+.hilo-agent-change-path {
+  color: var(--color-text-muted);
+  font-size: 0.9em;
+}
+.hilo-agent-panel .hilo-agent-change-open {
+  flex: none;
+  align-self: stretch;
+  padding-inline: 8px;
+}
+.hilo-agent-output .hilo-agent-change-row .hilo-agent-diff {
+  margin: 0;
+  max-height: min(420px, 45vh);
+  overflow: auto;
+  border-radius: 0;
+  background: var(--color-main);
+}
+.hilo-agent-change-row .hilo-agent-line-number {
+  width: 32px;
+  flex-basis: 32px;
+}
+.hilo-agent-panel button.hilo-agent-diff-gap {
+  width: 100%;
+  padding: 3px 8px;
 }
 
 /* Terminal and edit previews share the same surface and header geometry. */
@@ -1314,9 +1412,11 @@
 }
 .hilo-agent-work > .hilo-agent-card-header > .hilo-agent-card-chevron {
   order: -1;
-  margin: 0 6px 0 0;
+  margin: 0;
 }
+/* The chevron sits close to its label: the two read as one control. */
 .hilo-agent-panel .hilo-agent-work > .hilo-agent-card-header {
+  gap: 4px;
   min-height: 28px;
   color: var(--color-text-muted);
   font-size: var(--agent-reading-size);
@@ -1349,7 +1449,11 @@
  * at every moment; only the brightness moves.
  */
 .hilo-agent-live-label,
-.hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb {
+.hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb,
+.hilo-agent-activity[data-status="running"]
+  > .hilo-agent-card-header
+  .hilo-agent-card-verb:empty
+  + .hilo-agent-card-target {
   --shimmer-base: var(--color-text-muted);
   --shimmer-peak: var(--color-text-primary);
   background-image: linear-gradient(
@@ -1383,7 +1487,11 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .hilo-agent-live-label,
-  .hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb {
+  .hilo-agent-activity[data-status="running"] > .hilo-agent-card-header .hilo-agent-card-verb,
+  .hilo-agent-activity[data-status="running"]
+    > .hilo-agent-card-header
+    .hilo-agent-card-verb:empty
+    + .hilo-agent-card-target {
     animation: none;
     background-image: none;
     color: var(--color-text-muted);
@@ -1563,6 +1671,33 @@
   .hilo-agent-card-body {
   padding: 2px 0 8px;
 }
+/* A title the agent wrote ("Read the session module") stands alone, without a verb before it. */
+.hilo-agent-card-verb:empty {
+  display: none;
+}
+/* Read by screen readers, not shown: the live line's phase while it shows a playful word. */
+.hilo-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* After a few quiet seconds, how long it has been, after "Thinking…". */
+.hilo-agent-live-time {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+/* A short line right before some work is that step's heading: quieter, close to its tools. */
+.hilo-agent-output article.hilo-agent-step-note {
+  margin-bottom: 2px;
+  color: var(--color-text-secondary, var(--color-text-muted));
+}
 /* The live line sits on the same rhythm. */
 .hilo-agent-live {
   min-height: var(--agent-row-height);
@@ -1571,11 +1706,13 @@
 
 /* Under a finished answer: Copy and Retry as small round buttons, and how long the turn took.
    It fades in once the turn ends, as the answer settles. */
+/* Copy and Retry sit at the right edge of the answer; how long the turn took stays on the left. */
 .hilo-agent-response-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
-  margin: 2px 0 16px -6px;
+  margin: 2px -6px 16px 0;
   animation: hilo-agent-actions-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .hilo-agent-panel .hilo-agent-response-actions > .hilo-agent-response-action {
@@ -1607,7 +1744,8 @@
   display: none;
 }
 .hilo-agent-response-actions > .hilo-agent-turn-time {
-  margin: 0 0 0 8px;
+  order: -1;
+  margin: 0 auto 0 0;
   font-size: 12.5px;
 }
 @keyframes hilo-agent-actions-in {
@@ -1630,4 +1768,215 @@
   from {
     opacity: 0;
   }
+}
+
+/* When each block began ("14:27"), in the margin on its left while the pointer is over it. Only
+   where the margin is wide enough to hold it without touching the text. */
+@container (min-width: 900px) {
+  .hilo-agent-output > [data-time] {
+    position: relative;
+  }
+  .hilo-agent-output > [data-time]::before {
+    content: attr(data-time);
+    position: absolute;
+    top: 0;
+    right: calc(100% + 16px);
+    color: var(--color-text-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: var(--agent-row-height);
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+  /* A message's first line is a line of text, not an activity row. */
+  .hilo-agent-output > article[data-time]::before {
+    line-height: calc(var(--agent-reading-size) * var(--agent-reading-line));
+  }
+  /* The reader's own message is a bubble: its time sits just left of it, level with its text. */
+  .hilo-agent-output > article[data-role="user"][data-time]::before {
+    top: 9px;
+    right: calc(100% + 10px);
+  }
+  .hilo-agent-output > [data-time]:hover::before {
+    opacity: 1;
+  }
+}
+
+/* Notes attached to the next message (a line of a reviewed change): cards above the text. */
+.hilo-agent-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  padding: 0 8px 4px 0;
+}
+.hilo-agent-attachments[hidden] {
+  display: none;
+}
+.hilo-agent-attachment {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 160px;
+  min-height: 72px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-divider);
+  border-radius: 9px;
+  background: var(--color-card, rgba(255, 255, 255, 0.03));
+}
+.hilo-agent-attachment-text {
+  display: -webkit-box;
+  flex: 1;
+  padding-left: 8px;
+  overflow: hidden;
+  border-left: 2px solid var(--color-divider);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.hilo-agent-attachment-label {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-button);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On the card's top-right corner, half outside it. */
+.hilo-agent-panel button.hilo-agent-attachment-remove,
+.hilo-agent-attachment-remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--color-divider);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+  background: var(--color-card);
+  cursor: pointer;
+}
+.hilo-agent-attachment-remove svg {
+  flex: none;
+  width: 10px;
+  min-width: 10px;
+  height: 10px;
+}
+.hilo-agent-attachment-remove:hover {
+  color: var(--color-text-primary);
+}
+.hilo-agent-attachment:hover .hilo-agent-attachment-remove,
+.hilo-agent-panel .hilo-agent-attachment:hover button.hilo-agent-attachment-remove,
+.hilo-agent-attachment-remove:focus-visible {
+  display: inline-flex;
+}
+/* A card that leads to where its note was left (the line of a reviewed change). */
+.hilo-agent-attachment.is-openable {
+  cursor: pointer;
+}
+.hilo-agent-attachment.is-openable:hover,
+.hilo-agent-attachment.is-openable:focus-visible {
+  border-color: var(--color-input-border);
+  background: var(--color-button);
+  outline: none;
+}
+
+/* Appearance settings (state/ui-preferences.ts sets these on the document element). */
+:root[data-code-wrap="true"] .hilo-agent-output .hilo-markdown .hilo-code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-diff-backgrounds="false"] .hilo-agent-diff-line[data-kind] {
+  background: transparent;
+}
+:root[data-code-font] :is(.cm-scroller, .cm-content, .cm-gutters),
+:root[data-code-font] :is(.hilo-agent-diff, .hilo-markdown .hilo-code pre) {
+  font-family: var(--hilo-code-font) !important;
+}
+:root[data-code-size] :is(.cm-scroller, .cm-content, .cm-gutters),
+:root[data-code-size] :is(.hilo-agent-diff, .hilo-markdown .hilo-code pre) {
+  font-size: var(--hilo-code-size) !important;
+  line-height: 1.55 !important;
+}
+:root[data-font-smoothing="false"] body {
+  -webkit-font-smoothing: auto;
+}
+/* High contrast (Appearance): stronger text and borders in both themes. */
+:root[data-high-contrast="true"] {
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #ededed;
+  --color-text-muted: #dcdcdc;
+  --color-text-placeholder: #cfcfcf;
+  --color-sidebar-divider: #8a8a89;
+  --color-divider: #8a8a89;
+  --color-button-border: #8a8a89;
+  --color-input-border: #8a8a89;
+}
+:root[data-high-contrast="true"][data-theme="light"] {
+  --color-text-primary: #000000;
+  --color-text-secondary: #141414;
+  --color-text-muted: #262626;
+  --color-text-placeholder: #333333;
+  --color-sidebar-divider: #55554f;
+  --color-divider: #55554f;
+  --color-button-border: #55554f;
+  --color-input-border: #55554f;
+}
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+.hilo-confetti {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  pointer-events: none;
+}
+.hilo-confetti i {
+  position: absolute;
+  top: -12px;
+  width: 7px;
+  height: 11px;
+  animation: hilo-confetti-fall ease-in forwards;
+}
+@keyframes hilo-confetti-fall {
+  to {
+    transform: translateY(105vh) rotate(720deg);
+  }
+}
+/* Normal density is a plain line per step; a card gets its box back once opened. */
+:root[data-tool-density="normal"] .hilo-agent-output .hilo-agent-tool[data-open="false"] {
+  border-color: transparent;
+  background: transparent;
+}
+.hilo-agent-attachment-action {
+  align-self: flex-start;
+  border: 1px solid var(--color-button-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
 }
