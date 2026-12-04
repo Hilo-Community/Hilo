@@ -137,7 +137,9 @@ pub enum PersistenceError {
     NonUtf8Workspace(PathBuf),
     #[error("invalid proposal set identifier {0:?}")]
     InvalidSetId(String),
-    #[error("proposal persistence quota exceeded: {projected_bytes} bytes > {quota_bytes} bytes limit")]
+    #[error(
+        "proposal persistence quota exceeded: {projected_bytes} bytes > {quota_bytes} bytes limit"
+    )]
     QuotaExceeded {
         projected_bytes: u64,
         quota_bytes: u64,
@@ -282,12 +284,13 @@ impl DormantProposalStore {
         quota_bytes: u64,
     ) -> Result<Self, PersistenceError> {
         let quota_bytes = quota_bytes.clamp(1, MAX_WORKSPACE_PERSISTENCE_BYTES);
-        let workspace_root = workspace_root
-            .canonicalize()
-            .map_err(|source| PersistenceError::Io {
-                path: workspace_root.to_path_buf(),
-                source,
-            })?;
+        let workspace_root =
+            workspace_root
+                .canonicalize()
+                .map_err(|source| PersistenceError::Io {
+                    path: workspace_root.to_path_buf(),
+                    source,
+                })?;
         let workspace_key = workspace_root
             .to_str()
             .ok_or_else(|| PersistenceError::NonUtf8Workspace(workspace_root.clone()))?
@@ -506,7 +509,8 @@ impl DormantProposalStore {
                     path: relative.clone(),
                     expected_blake3: edit.base_content_hash.clone(),
                     actual_blake3: actual_blake3.clone(),
-                    reason: "Host current content (Rope or disk) diverged from proposal base".into(),
+                    reason: "Host current content (Rope or disk) diverged from proposal base"
+                        .into(),
                 };
                 self.mark_stale_mismatch(set_id, info.clone(), now)?;
                 return Err(PersistenceError::StaleBaseMismatch {
@@ -571,14 +575,8 @@ impl DormantProposalStore {
         now: Millis,
         on_progress: &mut dyn FnMut(JudgeProgress),
     ) -> Result<(JudgedChange, JudgeOutcome), PersistenceError> {
-        let verified = self.prepare_for_judge(
-            set_id,
-            gate,
-            reader,
-            allowed_paths,
-            forbidden_paths,
-            now,
-        )?;
+        let verified =
+            self.prepare_for_judge(set_id, gate, reader, allowed_paths, forbidden_paths, now)?;
         let compiled = AstChangeSetCompiler::compile_changeset(&verified.changeset, |path| {
             verified.base_texts.get(path).map(|t| Rope::from_str(t))
         })?;
@@ -730,9 +728,10 @@ impl DormantProposalStore {
         envelope.extend_from_slice(&protected);
 
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = self
-            .store_dir
-            .join(format!(".{STORE_FILENAME}.tmp.{}.{seq}", std::process::id()));
+        let tmp_path = self.store_dir.join(format!(
+            ".{STORE_FILENAME}.tmp.{}.{seq}",
+            std::process::id()
+        ));
 
         let write_result = (|| -> Result<(), PersistenceError> {
             let mut options = OpenOptions::new();
@@ -804,7 +803,9 @@ fn validate_edits(edits: &[ProposedEdit]) -> Result<(), PersistenceError> {
             return Err(PersistenceError::InvalidProposal("invalid edit id".into()));
         }
         if edit.path.is_empty() || edit.path.len() > 4096 {
-            return Err(PersistenceError::InvalidProposal("invalid edit path".into()));
+            return Err(PersistenceError::InvalidProposal(
+                "invalid edit path".into(),
+            ));
         }
         if edit.old_text.len() > MAX_FILE_BYTES || edit.new_text.len() > MAX_FILE_BYTES {
             return Err(PersistenceError::InvalidProposal(

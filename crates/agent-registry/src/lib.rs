@@ -447,7 +447,10 @@ impl AgentRegistry {
         }
         connection.updated_at_ms = Some(connection.updated_at_ms.unwrap_or_else(store::now_ms));
         let mut accounts = self.store.accounts()?;
-        accounts.entry(installation_id.into()).or_default().connection = connection;
+        accounts
+            .entry(installation_id.into())
+            .or_default()
+            .connection = connection;
         self.store.save_accounts(&accounts)
     }
 }

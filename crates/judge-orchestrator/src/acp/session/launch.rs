@@ -182,9 +182,9 @@ pub(super) fn build_egress_broker_gate(
             Err(BrokerError::Policy(decision)) => {
                 Err(agent_gateway::EgressDenial::Policy(format!("{decision:?}")))
             }
-            Err(BrokerError::Budget(err)) => {
-                Err(agent_gateway::EgressDenial::BudgetExhausted(err.to_string()))
-            }
+            Err(BrokerError::Budget(err)) => Err(agent_gateway::EgressDenial::BudgetExhausted(
+                err.to_string(),
+            )),
             Err(other) => Err(agent_gateway::EgressDenial::BrokerFailure(
                 other.to_string(),
             )),

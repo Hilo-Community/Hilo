@@ -168,9 +168,7 @@ mod tests {
         let sealed = dpapi_protect_user(secret, entropy_a).expect("DPAPI protect must succeed");
         assert_ne!(sealed.as_slice(), secret);
         assert!(
-            !sealed
-                .windows(secret.len())
-                .any(|window| window == secret),
+            !sealed.windows(secret.len()).any(|window| window == secret),
             "ciphertext must not contain raw plaintext"
         );
 

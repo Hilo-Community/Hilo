@@ -57,7 +57,11 @@ impl TaskStateRepository {
             if !matches!(state, TaskState::Running | TaskState::Verifying) {
                 return Err(super::RepositoryError::NotRunning(state).into());
             }
-            if task.snapshot.pending_intents.contains_key(&call.idempotency_key) {
+            if task
+                .snapshot
+                .pending_intents
+                .contains_key(&call.idempotency_key)
+            {
                 return Err(
                     super::RepositoryError::IntentPending(call.idempotency_key.clone()).into(),
                 );

@@ -101,7 +101,8 @@ fn make_edit(id: &str, path: &str, old_text: &str, new_text: &str) -> ProposedEd
 }
 
 #[test]
-fn abrupt_restart_restores_dormant_pending_enforces_at_rest_protection_and_trust_gate_then_judges() {
+fn abrupt_restart_restores_dormant_pending_enforces_at_rest_protection_and_trust_gate_then_judges()
+{
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let other_workspace = tempfile::tempdir().unwrap();
@@ -186,8 +187,7 @@ fn abrupt_restart_restores_dormant_pending_enforces_at_rest_protection_and_trust
     assert_eq!(listed[0].state, RestoredProposalState::DormantPending);
 
     // Barrier M4: Untrusted workspace MUST block Judge submission and keep proposal DormantPending.
-    let gate =
-        WorkspaceTrustGate::open(data.path().join("trust.json"), workspace.path()).unwrap();
+    let gate = WorkspaceTrustGate::open(data.path().join("trust.json"), workspace.path()).unwrap();
     assert!(!gate.is_trusted());
     let reader = LiveHostReader::new(&[("src/billing.ts", base_code)]);
     let authority = Arc::new(HostAuthority::new().unwrap());
@@ -218,7 +218,9 @@ fn abrupt_restart_restores_dormant_pending_enforces_at_rest_protection_and_trust
         reopened.get("set-reboot-1").unwrap().state,
         RestoredProposalState::DormantPending
     );
-    assert!(gate.authorize(GatedCapability::WorkspaceLocalBinary).is_err());
+    assert!(gate
+        .authorize(GatedCapability::WorkspaceLocalBinary)
+        .is_err());
 
     // User grants workspace trust and explicitly triggers Judge verification (LOT-015).
     gate.grant().unwrap();
@@ -293,8 +295,7 @@ fn lost_unsaved_rope_buffer_or_disk_divergence_transitions_to_stale_base_mismatc
 
     // Restart: unsaved Rope buffer was lost in the crash, so Host reader sees `disk_text`.
     let reopened = DormantProposalStore::open(&store_base, workspace.path()).unwrap();
-    let gate =
-        WorkspaceTrustGate::open(data.path().join("trust.json"), workspace.path()).unwrap();
+    let gate = WorkspaceTrustGate::open(data.path().join("trust.json"), workspace.path()).unwrap();
     gate.grant().unwrap();
     let reader = LiveHostReader::new(&[("src/math.ts", disk_text)]);
     let authority = Arc::new(HostAuthority::new().unwrap());
@@ -392,7 +393,12 @@ fn exceeding_disk_persistence_quota_is_rejected_without_corrupting_existing_stor
             Some("chat-q".into()),
             "task-overflow",
             "codex",
-            vec![make_edit("e-big", "src/a.ts", "const a = 1;\n", &large_new_text)],
+            vec![make_edit(
+                "e-big",
+                "src/a.ts",
+                "const a = 1;\n",
+                &large_new_text,
+            )],
             20,
         )
         .expect_err("write exceeding workspace quota must be rejected");
@@ -513,7 +519,10 @@ fn in_flight_broker_intent_becomes_requires_reconciliation_never_auto_retries_an
             snap.durable_intents["inflight-1"].state,
             DurableIntentState::InFlight
         );
-        assert_eq!(snap.durable_intents["inflight-1"].reserved_budget.tokens, 60);
+        assert_eq!(
+            snap.durable_intents["inflight-1"].reserved_budget.tokens,
+            60
+        );
     }
 
     // Host restarts: reopen repository and construct a fresh ToolBroker.
@@ -580,14 +589,21 @@ fn in_flight_broker_intent_becomes_requires_reconciliation_never_auto_retries_an
     // across two 50-token calls! If M3 leaks the 60-token reservation, the first call (60 + 50 > 100)
     // fails behaviorally with BudgetError::Exhausted.
     let fresh_lease = repo
-        .acquire_lease("task", "worker-after-reconcile", Duration::from_secs(30), 26)
+        .acquire_lease(
+            "task",
+            "worker-after-reconcile",
+            Duration::from_secs(30),
+            26,
+        )
         .expect("reconciliation lease must not block immediate worker takeover");
     for idx in 1..=2 {
         let mut next_call = common::read();
         next_call.idempotency_key = format!("fresh-{idx}");
         let out = broker
             .execute(&fresh_lease, &signed, &next_call, &[], 30 + idx)
-            .expect("full task budget must be available after ReconciledAborted released reservation");
+            .expect(
+                "full task budget must be available after ReconciledAborted released reservation",
+            );
         assert!(out.succeeded);
     }
     assert_eq!(post_restart_exec.call_count(), 2);
@@ -659,6 +675,8 @@ fn in_flight_broker_intent_becomes_requires_reconciliation_never_auto_retries_an
     call_over.idempotency_key = "over-remaining".into();
     assert!(matches!(
         broker_c.execute(&lease_c2, &signed_c, &call_over, &[], 27),
-        Err(BrokerError::Budget(judge_orchestrator::budget::BudgetError::Exhausted))
+        Err(BrokerError::Budget(
+            judge_orchestrator::budget::BudgetError::Exhausted
+        ))
     ));
 }

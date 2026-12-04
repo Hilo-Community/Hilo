@@ -126,7 +126,9 @@ impl ToolchainResolver {
                 "cmd.exe",
             ]
         } else {
-            &["sh", "bash", "env", "git", "node", "npm", "npx", "cargo", "rustc"]
+            &[
+                "sh", "bash", "env", "git", "node", "npm", "npx", "cargo", "rustc",
+            ]
         };
         let roots = resolver.trusted_system_roots.clone();
         for &name in tool_names {
@@ -413,10 +415,11 @@ impl ToolchainResolver {
                 canonical_program.to_path_buf(),
             ));
         }
-        let meta = fs::symlink_metadata(canonical_program).map_err(|source| ToolchainError::Io {
-            path: canonical_program.to_path_buf(),
-            source,
-        })?;
+        let meta =
+            fs::symlink_metadata(canonical_program).map_err(|source| ToolchainError::Io {
+                path: canonical_program.to_path_buf(),
+                source,
+            })?;
         if !meta.file_type().is_file() {
             return Err(ToolchainError::UntrustedLocation(
                 canonical_program.to_path_buf(),
@@ -550,7 +553,9 @@ fn non_system_prefix_dir(bin_dir: &Path) -> Option<PathBuf> {
         if bin_dir
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("bin") || name.eq_ignore_ascii_case("cmd"))
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("bin") || name.eq_ignore_ascii_case("cmd")
+            })
         {
             if let Some(prefix) = bin_dir.parent() {
                 if prefix.parent().is_some() {

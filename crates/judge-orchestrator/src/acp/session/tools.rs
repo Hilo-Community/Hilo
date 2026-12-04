@@ -71,7 +71,10 @@ impl Session {
                                 self.relative(params["cwd"].as_str().unwrap_or(".")),
                             ),
                         ),
-                        ("args".into(), ToolArgValue::StringList(resolved.args.clone())),
+                        (
+                            "args".into(),
+                            ToolArgValue::StringList(resolved.args.clone()),
+                        ),
                     ]),
                     required_capabilities: vec![ToolCapability::RunSandboxCommand],
                     preconditions: vec![ToolPrecondition {

@@ -39,8 +39,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     #[cfg(unix)]
     paths.extend(
-        ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin"]
-            .map(std::path::PathBuf::from),
+        [
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+            "/opt/homebrew/bin",
+        ]
+        .map(std::path::PathBuf::from),
     );
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {

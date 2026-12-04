@@ -195,7 +195,8 @@ impl AgentToolExecutor {
         let expected_digest = resolved
             .binding_digest()
             .map_err(|e| ExecutionError::NotStarted(e.to_string()))?;
-        let expected_precondition = format!("{RESOLVED_COMMAND_PRECONDITION_PREFIX}{expected_digest}");
+        let expected_precondition =
+            format!("{RESOLVED_COMMAND_PRECONDITION_PREFIX}{expected_digest}");
         if !call
             .preconditions
             .iter()
@@ -538,10 +539,7 @@ mod tests {
         ) -> Result<sandbox_runner::RunOutput, sandbox_runner::SandboxError> {
             panic!("unused")
         }
-        fn spawn(
-            &self,
-            _: &SandboxSpec,
-        ) -> Result<SandboxedChild, sandbox_runner::SandboxError> {
+        fn spawn(&self, _: &SandboxSpec) -> Result<SandboxedChild, sandbox_runner::SandboxError> {
             panic!("unused")
         }
     }
@@ -593,7 +591,10 @@ mod tests {
                     ToolArgValue::Text(resolved.canonical_program.to_string_lossy().into_owned()),
                 ),
                 ("cwd".into(), ToolArgValue::Text(".".into())),
-                ("args".into(), ToolArgValue::StringList(vec!["--version".into()])),
+                (
+                    "args".into(),
+                    ToolArgValue::StringList(vec!["--version".into()]),
+                ),
             ]),
             required_capabilities: vec![ToolCapability::RunSandboxCommand],
             preconditions: vec![ToolPrecondition {
@@ -611,9 +612,14 @@ mod tests {
         let spec = executor.command_spec(&call).unwrap();
         assert_eq!(spec.program, resolved.canonical_program);
         assert!(spec.worktree_read_only);
-        assert!(spec.read_only_paths.contains(&runtime_dir.canonicalize().unwrap()));
+        assert!(spec
+            .read_only_paths
+            .contains(&runtime_dir.canonicalize().unwrap()));
         let expected_path = std::env::join_paths([bin_dir.canonicalize().unwrap()]).unwrap();
-        assert_eq!(spec.env.get(std::ffi::OsStr::new("PATH")), Some(&expected_path));
+        assert_eq!(
+            spec.env.get(std::ffi::OsStr::new("PATH")),
+            Some(&expected_path)
+        );
 
         // Mismatch between call program (e.g., unresolved short name) and ResolvedCommand -> rejected.
         let mut bad_call = call.clone();
