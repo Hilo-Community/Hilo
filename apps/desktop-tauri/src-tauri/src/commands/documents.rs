@@ -44,11 +44,8 @@ pub(crate) fn open_document(
     session_generation: u32,
     initial_text: &str,
 ) -> Result<Vec<u8>, String> {
-    let workspace_root = state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())?
-        .clone();
+    let workspace = state.workspace();
+    let workspace_root = workspace.root();
     let mut bridge = state
         .bridge
         .lock()
@@ -59,7 +56,7 @@ pub(crate) fn open_document(
             bridge.open_document_binary(document_id, session_generation, initial_text)
         }
         Some(root) => {
-            let path = resolve_authorized_workspace_file(&root, &document_id)?;
+            let path = resolve_authorized_workspace_file(root, &document_id)?;
             bridge.open_document_with_editor_text_binary(
                 document_id,
                 session_generation,
@@ -71,7 +68,7 @@ pub(crate) fn open_document(
     }
     .map_err(|error| error.to_string())?;
     // Language servers follow the buffer from here on (they only run in a trusted workspace).
-    if let Some(services) = state.language_services() {
+    if let Some(services) = workspace.language_services() {
         if let Ok(session) = bridge
             .document_service()
             .session(&opened_id, session_generation)
@@ -137,11 +134,7 @@ pub(crate) fn save_document(
     document_id: &str,
     session_generation: u32,
 ) -> Result<Vec<u8>, String> {
-    let workspace_root = state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())?
-        .clone();
+    let workspace = state.workspace();
     // Lock order: bridge, then context engine (as in search).
     let mut bridge = state
         .bridge
@@ -152,11 +145,9 @@ pub(crate) fn save_document(
         .save_document_atomic(document_id, session_generation)
         .map_err(|error| error.to_string())?;
     crate::commands::judge::document_saved(state, document_id);
-    if let Some(root) = workspace_root {
-        if let Ok(mut context) = state.context_engine.lock() {
-            if let Some(context) = context.as_mut() {
-                reindex_saved_document(&bridge, context, &root, document_id, session_generation);
-            }
+    if let Some(root) = workspace.root() {
+        if let Some(context) = workspace.context_engine().as_mut() {
+            reindex_saved_document(&bridge, context, root, document_id, session_generation);
         }
     }
     encode_editor_snapshot_ipc(&snapshot).map_err(|error| error.to_string())
@@ -216,7 +207,7 @@ mod tests {
         load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
         assert!(ensure_context_engine(&state));
 
-        let root = state.workspace_root.lock().unwrap().clone().unwrap();
+        let root = state.workspace_root().unwrap();
         {
             let mut bridge = state.bridge.lock().unwrap();
             bridge
@@ -252,7 +243,8 @@ mod tests {
         save_document(&state, "main.ts", 1).unwrap();
 
         let bridge = state.bridge.lock().unwrap();
-        let mut context = state.context_engine.lock().unwrap();
+        let workspace = state.workspace();
+        let mut context = workspace.context_engine();
         let context = context.as_mut().unwrap();
         let hits = bridge.search_workspace_hybrid(context, Some(&root), "renamedSymbol", 10);
         assert!(hits.iter().any(|hit| hit.excerpt.source_path == "main.ts"));
@@ -271,7 +263,7 @@ mod tests {
         let state = test_state(data.path());
         load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
         assert!(ensure_context_engine(&state));
-        let root = state.workspace_root.lock().unwrap().clone().unwrap();
+        let root = state.workspace_root().unwrap();
 
         let mut bridge = state.bridge.lock().unwrap();
         bridge
@@ -282,7 +274,8 @@ mod tests {
                 "export const onlyInEditor = 1;\n",
             )
             .unwrap();
-        let mut context = state.context_engine.lock().unwrap();
+        let workspace = state.workspace();
+        let mut context = workspace.context_engine();
         let hits = bridge.search_workspace_hybrid(
             context.as_mut().unwrap(),
             Some(&root),

@@ -41,11 +41,10 @@ fn gate(
                 .map_err(|_| "The chat's workspace is unavailable")
         })
         .transpose()?;
-    // Workspace switches take these locks in the same order.
-    let active = state.trust_gate.lock().map_err(|_| "trust lock poisoned")?;
+    let active = state.trust_gate();
     let gate = match root {
-        None => active.clone(),
-        Some(root) => match active.as_ref().filter(|gate| gate.workspace_root() == root) {
+        None => active,
+        Some(root) => match active.filter(|gate| gate.workspace_root() == root) {
             Some(gate) => Some(gate.clone()),
             None => state
                 .retained_gates
@@ -456,14 +455,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(data.path());
         crate::commands::workspace::load_workspace(&state, root.path().to_str().unwrap()).unwrap();
-        state
-            .trust_gate
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .grant()
-            .unwrap();
+        state.trust_gate().unwrap().grant().unwrap();
         let workspace_gate = gate(&state, None).unwrap();
         assert!(resolve_launch(&state, &workspace_gate, "missing")
             .unwrap_err()
@@ -499,14 +491,7 @@ mod tests {
             (launch.name.as_str(), launch.version.as_str()),
             ("Codex", "1.0")
         );
-        state
-            .trust_gate
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .revoke()
-            .unwrap();
+        state.trust_gate().unwrap().revoke().unwrap();
         assert!(gate(&state, None)
             .and_then(|gate| resolve_launch(&state, &gate, "codex"))
             .is_err());

@@ -14,7 +14,7 @@ pub use client::{LspClient, LspError, NotificationHandler, PendingRequest};
 pub use latest::LatestDiagnostics;
 pub use services::{
     biome_server_spec, language_id_for_path, resolve_workspace_tool, tsgo_server_spec,
-    vtsls_server_spec, LanguageServerSpec, LanguageServices,
+    vtsls_server_spec, LanguageServerSpec, LanguageServices, RetiredServers,
 };
 pub use session::{
     DiagnosticsMode, DiagnosticsSink, DocumentRef, LanguageServerProfile, LanguageServerSession,

@@ -21,15 +21,12 @@ pub(crate) fn enrich_import_edges(
     document_id: &str,
     session_generation: u32,
 ) -> usize {
-    let Some(services) = state.language_services() else {
+    // Servers, root and index from one scope: an edge is confirmed in the workspace it was read in.
+    let workspace = state.workspace();
+    let Some(services) = workspace.language_services() else {
         return 0;
     };
-    let Some(root) = state
-        .workspace_root
-        .lock()
-        .ok()
-        .and_then(|root| root.clone())
-    else {
+    let Some(root) = workspace.root() else {
         return 0;
     };
     let Some(document) = state
@@ -40,26 +37,23 @@ pub(crate) fn enrich_import_edges(
     else {
         return 0;
     };
-    let Ok(relative) = document.disk_path.strip_prefix(&root) else {
+    let Ok(relative) = document.disk_path.strip_prefix(root) else {
         return 0;
     };
     let importer = relative.to_string_lossy().replace('\\', "/");
-    let candidates: Vec<String> = state
-        .context_engine
-        .lock()
-        .ok()
-        .and_then(|engine| {
-            engine.as_ref().map(|engine| {
-                engine
-                    .symbol_edges_table()
-                    .iter()
-                    .filter(|edge| {
-                        edge.importer_file == importer
-                            && edge.confidence == context_engine::GraphEdgeConfidence::SyntacticAst
-                    })
-                    .map(|edge| edge.target_file.clone())
-                    .collect()
-            })
+    let candidates: Vec<String> = workspace
+        .context_engine()
+        .as_ref()
+        .map(|engine| {
+            engine
+                .symbol_edges_table()
+                .iter()
+                .filter(|edge| {
+                    edge.importer_file == importer
+                        && edge.confidence == context_engine::GraphEdgeConfidence::SyntacticAst
+                })
+                .map(|edge| edge.target_file.clone())
+                .collect()
         })
         .unwrap_or_default();
     if candidates.is_empty() {
@@ -112,9 +106,7 @@ pub(crate) fn enrich_import_edges(
             );
         }
     }
-    let Ok(mut engine) = state.context_engine.lock() else {
-        return 0;
-    };
+    let mut engine = workspace.context_engine();
     let Some(engine) = engine.as_mut() else {
         return 0;
     };
