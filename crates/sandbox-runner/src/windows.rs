@@ -504,8 +504,7 @@ fn verify_local_proxy_in_appcontainer(
         spec.limits.max_output_bytes = 16 * 1024;
         spec.args = vec![
             "--silent".into(),
-            "--output".into(),
-            "NUL".into(),
+            // Use the supervisor's bounded stdout pipe. AppContainer may deny opening NUL.
             "--connect-timeout".into(),
             "2".into(),
             "--max-time".into(),
