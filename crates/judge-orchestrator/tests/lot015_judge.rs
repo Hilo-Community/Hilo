@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use context_engine::ImpactAnalyzer;
@@ -39,14 +39,20 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {output:?}");
 }
 
+// All four fixtures launch real Node tools. Keep their subprocesses from competing with
+// the two-second first-verdict assertion on shared CI runners.
+static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     _dirs: [tempfile::TempDir; 3],
     pipeline: JudgePipeline,
     authority: Arc<HostAuthority>,
     analyzer: ImpactAnalyzer,
+    _serial: MutexGuard<'static, ()>,
 }
 
 fn fixture() -> Fixture {
+    let serial = FIXTURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -123,6 +129,7 @@ fn fixture() -> Fixture {
         pipeline,
         authority,
         analyzer,
+        _serial: serial,
     }
 }
 
