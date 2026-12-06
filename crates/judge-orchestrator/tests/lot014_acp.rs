@@ -2508,7 +2508,7 @@ fn windows_acp_provider_only_and_mcp_relay_succeed_when_live_hilo_netguard_is_ac
     };
     assert!(!report.to_string().contains("sk-live-windows-vault-secret"));
 
-    // Drive a real provider HTTP call + MCP relay call on the locked gateway port.
+    // Drive a real provider HTTP call on the locked gateway port.
     let base_url = report["gateway"]["baseUrl"].as_str().unwrap();
     let gw_addr: std::net::SocketAddr = base_url
         .strip_prefix("http://")
@@ -2521,18 +2521,17 @@ fn windows_acp_provider_only_and_mcp_relay_succeed_when_live_hilo_netguard_is_ac
     let provider_token = report["gateway"]["headers"]["x-hilo-session"]
         .as_str()
         .unwrap();
-    let mut gw_stream = std::net::TcpStream::connect(gw_addr).unwrap();
-    std::io::Write::write_all(
-        &mut gw_stream,
-        format!(
+    // The gateway streams the response, so read through connection close to include
+    // body chunks that arrive after the headers.
+    let response = raw_http_exchange(
+        gw_addr,
+        &format!(
             "POST /provider/openai/chat/completions HTTP/1.1\r\nHost: {gw_addr}\r\nx-hilo-session: {provider_token}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let (head, body) = read_http_head_and_body(&mut gw_stream);
+        ),
+    );
+    let (head, body) = response.split_once("\r\n\r\n").expect("HTTP response");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    assert!(body.contains("win-provider-ok"));
+    assert!(body.contains("win-provider-ok"), "{response}");
     mock_server.join().unwrap();
     session.stop();
 }
