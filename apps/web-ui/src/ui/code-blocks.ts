@@ -3,20 +3,155 @@
  * uses) and the header's Copy button.
  *
  * - Shiki runs with its JavaScript regex engine: the app's CSP allows no WebAssembly.
- * - Grammars load on demand, the first time a language is shown.
+ * - Grammars load on demand, the first time a language is shown. Only the languages listed in
+ *   `GRAMMARS` are shipped: importing Shiki's whole catalogue would put some 230 grammars (tens of
+ *   megabytes) in the app, most of them never shown. Other languages are shown plain.
  * - Shiki's HTML is never inserted: the spans are built here from its tokens, the text escaped and
  *   each colour checked to be a hex value, so a message can still only produce the markup the
  *   Markdown renderer allows.
  * - Colouring happens on the painted DOM, after the message is shown: results are cached by
  *   language and source, so a streaming message that repaints keeps its colours without flicker.
  */
-import type { HighlighterCore, ThemedTokenWithVariants } from "shiki/core";
+import type { HighlighterCore, LanguageRegistration, ThemedTokenWithVariants } from "shiki/core";
 import { UI_STRINGS } from "./ui-strings.js";
 
 /** Longer code is shown plain: tokenizing it would hold the UI thread. */
 const MAX_CODE_CHARS = 20_000;
 const MAX_CACHE = 300;
 const HEX = /^#[0-9a-f]{3,8}$/i;
+
+type GrammarModule = Promise<{ default: LanguageRegistration[] }>;
+
+/**
+ * The grammars the app ships, by Shiki name. Each import is written out so that the bundler emits
+ * a chunk for these and nothing else.
+ */
+const GRAMMARS: Record<string, () => GrammarModule> = {
+  astro: () => import("shiki/langs/astro.mjs"),
+  bat: () => import("shiki/langs/bat.mjs"),
+  c: () => import("shiki/langs/c.mjs"),
+  clojure: () => import("shiki/langs/clojure.mjs"),
+  cmake: () => import("shiki/langs/cmake.mjs"),
+  cpp: () => import("shiki/langs/cpp.mjs"),
+  csharp: () => import("shiki/langs/csharp.mjs"),
+  css: () => import("shiki/langs/css.mjs"),
+  dart: () => import("shiki/langs/dart.mjs"),
+  diff: () => import("shiki/langs/diff.mjs"),
+  dockerfile: () => import("shiki/langs/dockerfile.mjs"),
+  dotenv: () => import("shiki/langs/dotenv.mjs"),
+  elixir: () => import("shiki/langs/elixir.mjs"),
+  erlang: () => import("shiki/langs/erlang.mjs"),
+  fsharp: () => import("shiki/langs/fsharp.mjs"),
+  glsl: () => import("shiki/langs/glsl.mjs"),
+  go: () => import("shiki/langs/go.mjs"),
+  graphql: () => import("shiki/langs/graphql.mjs"),
+  groovy: () => import("shiki/langs/groovy.mjs"),
+  haskell: () => import("shiki/langs/haskell.mjs"),
+  hcl: () => import("shiki/langs/hcl.mjs"),
+  html: () => import("shiki/langs/html.mjs"),
+  ini: () => import("shiki/langs/ini.mjs"),
+  java: () => import("shiki/langs/java.mjs"),
+  javascript: () => import("shiki/langs/javascript.mjs"),
+  json: () => import("shiki/langs/json.mjs"),
+  json5: () => import("shiki/langs/json5.mjs"),
+  jsonc: () => import("shiki/langs/jsonc.mjs"),
+  jsx: () => import("shiki/langs/jsx.mjs"),
+  julia: () => import("shiki/langs/julia.mjs"),
+  kotlin: () => import("shiki/langs/kotlin.mjs"),
+  latex: () => import("shiki/langs/latex.mjs"),
+  less: () => import("shiki/langs/less.mjs"),
+  lua: () => import("shiki/langs/lua.mjs"),
+  makefile: () => import("shiki/langs/makefile.mjs"),
+  markdown: () => import("shiki/langs/markdown.mjs"),
+  mdx: () => import("shiki/langs/mdx.mjs"),
+  nginx: () => import("shiki/langs/nginx.mjs"),
+  nix: () => import("shiki/langs/nix.mjs"),
+  "objective-c": () => import("shiki/langs/objective-c.mjs"),
+  ocaml: () => import("shiki/langs/ocaml.mjs"),
+  perl: () => import("shiki/langs/perl.mjs"),
+  php: () => import("shiki/langs/php.mjs"),
+  powershell: () => import("shiki/langs/powershell.mjs"),
+  prisma: () => import("shiki/langs/prisma.mjs"),
+  proto: () => import("shiki/langs/proto.mjs"),
+  python: () => import("shiki/langs/python.mjs"),
+  r: () => import("shiki/langs/r.mjs"),
+  regexp: () => import("shiki/langs/regexp.mjs"),
+  ruby: () => import("shiki/langs/ruby.mjs"),
+  rust: () => import("shiki/langs/rust.mjs"),
+  scala: () => import("shiki/langs/scala.mjs"),
+  scss: () => import("shiki/langs/scss.mjs"),
+  shellscript: () => import("shiki/langs/shellscript.mjs"),
+  solidity: () => import("shiki/langs/solidity.mjs"),
+  sql: () => import("shiki/langs/sql.mjs"),
+  svelte: () => import("shiki/langs/svelte.mjs"),
+  swift: () => import("shiki/langs/swift.mjs"),
+  terraform: () => import("shiki/langs/terraform.mjs"),
+  toml: () => import("shiki/langs/toml.mjs"),
+  tsx: () => import("shiki/langs/tsx.mjs"),
+  typescript: () => import("shiki/langs/typescript.mjs"),
+  vim: () => import("shiki/langs/vim.mjs"),
+  vue: () => import("shiki/langs/vue.mjs"),
+  wgsl: () => import("shiki/langs/wgsl.mjs"),
+  xml: () => import("shiki/langs/xml.mjs"),
+  yaml: () => import("shiki/langs/yaml.mjs"),
+  zig: () => import("shiki/langs/zig.mjs"),
+};
+
+/** Fence names that mean one of `GRAMMARS` (Shiki's own aliases, and a few common spellings). */
+const ALIASES: Record<string, string> = {
+  bash: "shellscript",
+  batch: "bat",
+  "c#": "csharp",
+  "c++": "cpp",
+  cjs: "javascript",
+  clj: "clojure",
+  cmd: "bat",
+  console: "shellscript",
+  cs: "csharp",
+  cts: "typescript",
+  docker: "dockerfile",
+  env: "dotenv",
+  erl: "erlang",
+  "f#": "fsharp",
+  fs: "fsharp",
+  golang: "go",
+  gql: "graphql",
+  hs: "haskell",
+  jl: "julia",
+  js: "javascript",
+  kt: "kotlin",
+  kts: "kotlin",
+  make: "makefile",
+  md: "markdown",
+  mjs: "javascript",
+  mts: "typescript",
+  objc: "objective-c",
+  patch: "diff",
+  properties: "ini",
+  protobuf: "proto",
+  ps: "powershell",
+  ps1: "powershell",
+  pwsh: "powershell",
+  py: "python",
+  rb: "ruby",
+  regex: "regexp",
+  rs: "rust",
+  sh: "shellscript",
+  shell: "shellscript",
+  tex: "latex",
+  tf: "terraform",
+  tfvars: "terraform",
+  ts: "typescript",
+  vimscript: "vim",
+  yml: "yaml",
+  zsh: "shellscript",
+};
+
+/** The Shiki name of a fence's language, or null when the app ships no grammar for it. */
+export function grammarName(lang: string): string | null {
+  const name = ALIASES[lang] ?? lang;
+  return Object.hasOwn(GRAMMARS, name) ? name : null;
+}
 
 const cache = new Map<string, string>();
 const pendingHighlights = new WeakMap<HTMLElement, string>();
@@ -61,34 +196,26 @@ export function tokensToHtml(lines: ThemedTokenWithVariants[][]): string {
 }
 
 function loadHighlighter(): Promise<HighlighterCore> {
-  highlighter ??= Promise.all([
-    import("shiki/core"),
-    import("shiki/engine/javascript"),
-    import("shiki/themes"),
-  ]).then(([{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledThemes }]) =>
-    createHighlighterCore({
-      themes: [bundledThemes["github-dark"](), bundledThemes["github-light"]()],
-      langs: [],
-      engine: createJavaScriptRegexEngine(),
-    }),
+  highlighter ??= Promise.all([import("shiki/core"), import("shiki/engine/javascript")]).then(
+    ([{ createHighlighterCore }, { createJavaScriptRegexEngine }]) =>
+      createHighlighterCore({
+        // Written out, like the grammars, so that only these two themes are bundled.
+        themes: [import("shiki/themes/github-dark.mjs"), import("shiki/themes/github-light.mjs")],
+        langs: [],
+        engine: createJavaScriptRegexEngine(),
+      }),
   );
   return highlighter;
 }
 
-/** Loads the grammar of `lang` once; false when Shiki has none for it. */
-function loadLanguage(core: HighlighterCore, lang: string): Promise<boolean> {
-  let loading = languages.get(lang);
+/** Loads the grammar named `name` (one of `GRAMMARS`) once. */
+function loadLanguage(core: HighlighterCore, name: string): Promise<boolean> {
+  let loading = languages.get(name);
   if (!loading) {
-    loading = import("shiki/langs").then(async ({ bundledLanguages }) => {
-      const grammar = (bundledLanguages as Record<string, (() => Promise<unknown>) | undefined>)[
-        lang
-      ];
-      if (!grammar) return false;
-      await core.loadLanguage(grammar() as Parameters<HighlighterCore["loadLanguage"]>[0]);
-      return true;
-    });
-    loading.catch(() => languages.delete(lang));
-    languages.set(lang, loading);
+    const grammar = GRAMMARS[name];
+    loading = grammar ? core.loadLanguage(grammar()).then(() => true) : Promise.resolve(false);
+    loading.catch(() => languages.delete(name));
+    languages.set(name, loading);
   }
   return loading;
 }
@@ -98,11 +225,13 @@ export async function highlightCode(lang: string, source: string): Promise<strin
   const key = `${lang}\u0000${source}`;
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
+  const name = grammarName(lang);
+  if (name === null) return null;
   const core = await loadHighlighter();
-  if (!(await loadLanguage(core, lang))) return null;
+  if (!(await loadLanguage(core, name))) return null;
   const html = tokensToHtml(
     core.codeToTokensWithThemes(source.replace(/\n$/, ""), {
-      lang,
+      lang: name,
       themes: { dark: "github-dark", light: "github-light" },
     }),
   );

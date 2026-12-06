@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use host_core::{
     biome_server_spec, resolve_workspace_tool, DiagnosticSource, DocumentDiagnostics,
-    DocumentService, EditorSelection, EditorTransaction, LanguageServices, TextChange,
+    DocumentService, EditorSelection, EditorTransaction, LanguageServices, LspError, TextChange,
     TransactionOrigin, Utf16CodeUnitOffset, Utf16Span, WorkspaceTrustGate, CONTRACT_SCHEMA_VERSION,
 };
 
@@ -272,4 +272,47 @@ fn stopping_the_services_kills_the_server_process() {
     assert!(!fx
         .services
         .ensure_server(&biome_server_spec(repository_biome())));
+}
+
+#[test]
+fn retired_services_publish_nothing_more_and_their_server_still_ends() {
+    let fx = fixture(true);
+    fx.services
+        .try_ensure_server(&biome_server_spec(repository_biome()))
+        .unwrap_or_else(|error| panic!("language server did not start: {error}"));
+    let pids = fx.services.server_process_ids();
+    assert_eq!(pids.len(), 1);
+
+    // Retiring returns at once; the server is still alive until its shutdown runs.
+    let retired = fx.services.retire();
+    assert!(!retired.is_empty());
+    assert!(!fx.services.is_running(DiagnosticSource::Biome));
+    assert!(is_alive(pids[0]));
+
+    // A caller still holding the retired services cannot start a server on them again.
+    assert!(fx.services.is_retired());
+    assert!(matches!(
+        fx.services
+            .try_ensure_server(&biome_server_spec(repository_biome())),
+        Err(LspError::Retired)
+    ));
+    assert!(fx.services.server_process_ids().is_empty());
+
+    // Nothing reaches the sink any more, while the old server shuts down on its own thread.
+    fx.services
+        .document_opened(fx.documents.session(DOCUMENT_ID, GENERATION).unwrap());
+    let shutdown = std::thread::spawn(move || retired.shutdown());
+    assert!(fx
+        .diagnostics
+        .recv_timeout(Duration::from_millis(500))
+        .is_err());
+    shutdown.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while is_alive(pids[0]) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !is_alive(pids[0]),
+        "Biome survived RetiredServers::shutdown"
+    );
 }

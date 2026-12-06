@@ -177,10 +177,7 @@ fn resolve_workspace_gate(
                 .map_err(|_| "Workspace path is unavailable".to_string())
         })
         .transpose()?;
-    let active = state
-        .trust_gate
-        .lock()
-        .map_err(|_| "trust lock poisoned".to_string())?;
+    let active = state.trust_gate();
     let resolved = match target {
         None => active.clone(),
         Some(root) => match active.as_ref().filter(|g| g.workspace_root() == root) {
@@ -495,7 +492,7 @@ mod tests {
         {
             let state = test_state(data.path());
             load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
-            let gate = state.trust_gate.lock().unwrap().clone().unwrap();
+            let gate = state.trust_gate().unwrap();
             gate.grant().unwrap();
             let root = gate.workspace_root().to_path_buf();
             state
@@ -535,14 +532,7 @@ mod tests {
         // Run 2: fresh DesktopAppState; disk still has DISK_TEXT (missing the unsaved header).
         let restarted = test_state(data.path());
         load_workspace(&restarted, workspace.path().to_str().unwrap()).unwrap();
-        restarted
-            .trust_gate
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .grant()
-            .unwrap();
+        restarted.trust_gate().unwrap().grant().unwrap();
 
         let snap = recovery_snapshot(&restarted, None, Some("chat-1")).unwrap();
         assert_eq!(snap.proposals.len(), 1);

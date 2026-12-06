@@ -23,10 +23,7 @@ pub(crate) fn open_terminal(
     status_sink: Option<TerminalStatusSink>,
 ) -> Result<u32, String> {
     let gate = state
-        .trust_gate
-        .lock()
-        .map_err(|_| "workspace trust lock poisoned".to_string())?
-        .clone()
+        .trust_gate()
         .ok_or_else(|| "No workspace is open".to_string())?;
     let session = TerminalSession::spawn(
         &gate,
@@ -175,7 +172,7 @@ mod tests {
         load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
         assert!(open_terminal(&state, size, Arc::new(|_| {}), None).is_err());
 
-        let gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let gate = state.trust_gate().unwrap();
         apply_trust_decision(&gate, true).unwrap();
         let first = open_terminal(&state, size, Arc::new(|_| {}), None).unwrap();
         let shell = terminal(&state, first).unwrap();
@@ -201,7 +198,7 @@ mod tests {
 
         // Going back reuses the same gate, still trusted, and the shell is still there.
         load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
-        let shown = state.trust_gate.lock().unwrap().clone().unwrap();
+        let shown = state.trust_gate().unwrap();
         assert_eq!(shown.workspace_root(), gate.workspace_root());
         assert_eq!(shown.state(), host_core::WorkspaceTrustState::Trusted);
         assert!(!shell.has_exited());
@@ -229,11 +226,11 @@ mod tests {
         let state = test_state(data.path());
         let size = TerminalSize { cols: 80, rows: 24 };
         load_workspace(&state, first.path().to_str().unwrap()).unwrap();
-        let first_gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let first_gate = state.trust_gate().unwrap();
         apply_trust_decision(&first_gate, true).unwrap();
         let in_first = open_terminal(&state, size, Arc::new(|_| {}), None).unwrap();
         load_workspace(&state, second.path().to_str().unwrap()).unwrap();
-        let second_gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let second_gate = state.trust_gate().unwrap();
         apply_trust_decision(&second_gate, true).unwrap();
         let in_second = open_terminal(&state, size, Arc::new(|_| {}), None).unwrap();
 
@@ -259,7 +256,7 @@ mod unsupported_platform_tests {
         let workspace = tempfile::tempdir().unwrap();
         let state = test_state(data.path());
         load_workspace(&state, workspace.path().to_str().unwrap()).unwrap();
-        let gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let gate = state.trust_gate().unwrap();
         apply_trust_decision(&gate, true).unwrap();
         let size = TerminalSize { cols: 80, rows: 24 };
         assert!(open_terminal(&state, size, Arc::new(|_| {}), None).is_err());

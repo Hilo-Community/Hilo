@@ -35,6 +35,8 @@ pub enum LspError {
     StaleRevision { requested: u32, current: u32 },
     #[error("no language server provides this feature for the document")]
     NoServer,
+    #[error("the workspace of these language servers is no longer the open one")]
+    Retired,
     #[error("language server protocol violation: {0}")]
     Protocol(String),
 }

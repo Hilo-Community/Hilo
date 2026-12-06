@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -165,6 +166,26 @@ pub struct LanguageServices {
     gate: WorkspaceTrustGate,
     sink: DiagnosticsSink,
     state: Mutex<ServicesState>,
+    /// Set by [`Self::retire`]: whatever its servers still publish while they shut down is
+    /// dropped, so it cannot land among the diagnostics of the workspace that replaced it.
+    retired: Arc<AtomicBool>,
+}
+
+/// Servers taken out of a retired [`LanguageServices`], still to be shut down. Shutting one down
+/// waits for its answer, so this is meant to run off the caller's path.
+#[must_use = "the servers keep running until `shutdown` is called"]
+pub struct RetiredServers(Vec<Arc<LanguageServerSession>>);
+
+impl RetiredServers {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn shutdown(self) {
+        for session in self.0 {
+            session.shutdown();
+        }
+    }
 }
 
 impl std::fmt::Debug for LanguageServices {
@@ -178,10 +199,20 @@ impl std::fmt::Debug for LanguageServices {
 impl LanguageServices {
     #[must_use]
     pub fn new(gate: WorkspaceTrustGate, sink: DiagnosticsSink) -> Self {
+        let retired = Arc::new(AtomicBool::new(false));
+        let sink: DiagnosticsSink = {
+            let retired = Arc::clone(&retired);
+            Arc::new(move |batch| {
+                if !retired.load(Ordering::Acquire) {
+                    sink(batch);
+                }
+            })
+        };
         Self {
             gate,
             sink,
             state: Mutex::default(),
+            retired,
         }
     }
 
@@ -205,21 +236,72 @@ impl LanguageServices {
 
     /// Like [`Self::ensure_server`], but says why a server could not be started.
     ///
+    /// The server is launched without holding the state lock: starting one can take seconds
+    /// (retries included), and neither keystrokes nor [`Self::retire`] may wait for that.
+    ///
     /// # Errors
-    /// The trust gate refused, or the server could not be launched or initialized.
+    /// The services were retired, the trust gate refused, or the server could not be launched
+    /// or initialized.
     pub fn try_ensure_server(&self, spec: &LanguageServerSpec) -> Result<(), LspError> {
-        let mut state = self.state();
-        state.servers.retain(|server| server.session.is_alive());
         let source = spec.profile.source;
-        if state
-            .servers
-            .iter()
-            .any(|server| server.session.source() == source)
         {
-            return Ok(());
+            let mut state = self.state();
+            if self.is_retired() {
+                return Err(LspError::Retired);
+            }
+            state.servers.retain(|server| server.session.is_alive());
+            if state
+                .servers
+                .iter()
+                .any(|server| server.session.source() == source)
+            {
+                return Ok(());
+            }
         }
         let session = self.start_session(&spec.profile)?;
-        for (path, document) in &state.open {
+        let mut state = self.state();
+        // Checked again under the lock: `retire` takes the servers under it, so a session
+        // pushed after this point would never be shut down by whoever retired them.
+        let outcome = if self.is_retired() {
+            Err(LspError::Retired)
+        } else if state
+            .servers
+            .iter()
+            .any(|server| server.session.source() == source && server.session.is_alive())
+        {
+            Ok(()) // another caller started the same server meanwhile
+        } else {
+            Self::open_all(&session, spec, &state.open);
+            state.servers.push(RunningServer {
+                session: Arc::new(session),
+                language_ids: spec.language_ids.clone(),
+            });
+            return Ok(());
+        };
+        drop(state);
+        session.shutdown();
+        outcome
+    }
+
+    /// Whether [`Self::retire`] was called: such services start nothing more.
+    #[must_use]
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
+    /// The trust gate of this set of servers' workspace.
+    #[must_use]
+    pub fn gate(&self) -> &WorkspaceTrustGate {
+        &self.gate
+    }
+
+    /// Brings a freshly started server up to date with every open document it handles.
+    fn open_all(
+        session: &LanguageServerSession,
+        spec: &LanguageServerSpec,
+        open: &HashMap<PathBuf, OpenDocument>,
+    ) {
+        for (path, document) in open {
             if spec.language_ids.contains(&document.language_id) {
                 let _ = session.open_document(
                     DocumentRef {
@@ -234,11 +316,6 @@ impl LanguageServices {
                 );
             }
         }
-        state.servers.push(RunningServer {
-            session: Arc::new(session),
-            language_ids: spec.language_ids.clone(),
-        });
-        Ok(())
     }
 
     /// Starts a server, again if it disconnects while starting (see [`START_ATTEMPTS`]). Any
@@ -408,9 +485,33 @@ impl LanguageServices {
     /// Stops every server (trust revoked, workspace closed). Open documents are remembered so
     /// that servers started again later pick them up.
     pub fn stop(&self) {
-        for server in self.state().servers.drain(..) {
-            server.session.shutdown();
-        }
+        // Taken out under the lock, shut down outside it: a keystroke must not wait for them.
+        RetiredServers(self.take_servers()).shutdown();
+    }
+
+    /// Ends this set of servers for good (its workspace is no longer the shown one) without
+    /// waiting for them: from now on nothing they publish reaches the sink, and the returned
+    /// servers are shut down by whoever holds them.
+    pub fn retire(&self) -> RetiredServers {
+        // Set under the state lock, so that a server being started (see `try_ensure_server`)
+        // either lands in the list taken here or sees the flag and shuts itself down.
+        let mut state = self.state();
+        self.retired.store(true, Ordering::Release);
+        RetiredServers(
+            state
+                .servers
+                .drain(..)
+                .map(|server| server.session)
+                .collect(),
+        )
+    }
+
+    fn take_servers(&self) -> Vec<Arc<LanguageServerSession>> {
+        self.state()
+            .servers
+            .drain(..)
+            .map(|server| server.session)
+            .collect()
     }
 }
 

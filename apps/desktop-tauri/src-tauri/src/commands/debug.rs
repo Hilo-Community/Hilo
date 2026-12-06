@@ -115,12 +115,15 @@ pub(crate) fn start_debugging(
     exceptions: ExceptionBreakpoints,
     sink: DebugEventSink,
 ) -> Result<(), String> {
-    stop_debugging(state);
-    let gate = state
-        .trust_gate
-        .lock()
-        .map_err(|_| "workspace trust lock poisoned".to_string())?
-        .clone()
+    // The session belongs to this scope: if another workspace is opened while the adapter
+    // starts, it is stopped instead of being kept for the new one.
+    let workspace = state.workspace();
+    if let Some(previous) = workspace.take_debug_session() {
+        previous.stop();
+    }
+    let gate = workspace
+        .gate()
+        .cloned()
         .ok_or_else(|| "No workspace is open".to_string())?;
     let root = gate.workspace_root().to_path_buf();
     let launch = match target {
@@ -164,30 +167,19 @@ pub(crate) fn start_debugging(
     let node = locate_node().ok_or_else(|| "Node.js was not found".to_string())?;
     let session = DebugSession::launch(&gate, &node, &server, &launch, breakpoints, sink)
         .map_err(|error| error.to_string())?;
-    *state
-        .debug_session
-        .lock()
-        .map_err(|_| "debug session lock poisoned".to_string())? = Some(Arc::new(session));
-    Ok(())
+    workspace.install_debug_session(session)
 }
 
 fn session(state: &DesktopAppState) -> Result<Arc<DebugSession>, String> {
     state
-        .debug_session
-        .lock()
-        .map_err(|_| "debug session lock poisoned".to_string())?
-        .clone()
+        .workspace()
+        .debug_session()
         .ok_or_else(|| "Nothing is being debugged".to_string())
 }
 
-/// Ends the session, the debuggee and the adapter (also when the workspace changes).
+/// Ends the session, the debuggee and the adapter.
 pub(crate) fn stop_debugging(state: &DesktopAppState) {
-    let session = state
-        .debug_session
-        .lock()
-        .ok()
-        .and_then(|mut session| session.take());
-    if let Some(session) = session {
+    if let Some(session) = state.workspace().take_debug_session() {
         session.stop();
     }
 }
@@ -240,16 +232,15 @@ pub async fn debug_set_breakpoints_command(
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<DesktopAppState>();
-        let Ok(session) = session(&state) else {
+        // Session and root from one scope: the breakpoint is resolved in the debugged workspace.
+        let workspace = state.workspace();
+        let Some(session) = workspace.debug_session() else {
             return Ok(Value::Null); // sent with the next launch
         };
-        let root = state
-            .workspace_root
-            .lock()
-            .map_err(|_| "workspace root lock poisoned".to_string())?
-            .clone()
+        let root = workspace
+            .root()
             .ok_or_else(|| "No workspace is open".to_string())?;
-        let path = resolve_authorized_workspace_file(&root, &path)?;
+        let path = resolve_authorized_workspace_file(root, &path)?;
         session
             .set_breakpoints(&path, lines)
             .map_err(|error| error.to_string())
@@ -350,7 +341,7 @@ mod tests {
         assert!(
             start_debugging(&state, &file("app.js"), &breakpoints, none, sink.clone()).is_err()
         );
-        let gate = state.trust_gate.lock().unwrap().clone().unwrap();
+        let gate = state.trust_gate().unwrap();
         apply_trust_decision(&gate, true).unwrap();
         assert!(
             start_debugging(&state, &file("../app.js"), &breakpoints, none, sink.clone()).is_err()
@@ -378,6 +369,11 @@ mod tests {
         let running = session(&state).unwrap();
         load_workspace(&state, other.path().to_str().unwrap()).unwrap();
         assert!(session(&state).is_err());
+        // The switch does not wait for it: the adapter ends on its own thread, soon after.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while running.is_running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert!(!running.is_running());
     }
 }

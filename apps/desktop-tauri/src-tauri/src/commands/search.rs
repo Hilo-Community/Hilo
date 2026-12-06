@@ -62,27 +62,20 @@ fn search_workspace(
     query: &str,
     limit: usize,
 ) -> Result<Vec<DesktopSearchResult>, String> {
-    let root = state
-        .workspace_root
-        .lock()
-        .map_err(|_| "workspace root lock poisoned".to_string())?
-        .clone();
+    let workspace = state.workspace();
     // Lock order: bridge, then context engine. The documents are only needed to refresh the
     // unsaved-buffer overlay; the editor gets the bridge back before the query runs.
     let bridge = state
         .bridge
         .lock()
         .map_err(|_| "desktop document bridge lock poisoned".to_string())?;
-    let mut context_guard = state
-        .context_engine
-        .lock()
-        .map_err(|_| "context engine lock poisoned".to_string())?;
+    let mut context_guard = workspace.context_engine();
     let context_engine = context_guard
         .as_mut()
         .ok_or_else(|| "Workspace search is not initialized".to_string())?;
     context_engine
         .overlay_mut()
-        .sync_from_document_service(root.as_deref(), bridge.document_service());
+        .sync_from_document_service(workspace.root(), bridge.document_service());
     drop(bridge);
     let hits = context_engine.query_hybrid(query, limit.min(200));
     Ok(hits
@@ -153,9 +146,8 @@ fn analyze_document(
         .map(|symbol| (document_id, symbol.name.as_str()))
         .collect();
     let impacted_tests = state
-        .context_engine
-        .lock()
-        .map_err(|_| "context engine lock poisoned".to_string())?
+        .workspace()
+        .context_engine()
         .as_ref()
         .map(|engine| {
             engine
