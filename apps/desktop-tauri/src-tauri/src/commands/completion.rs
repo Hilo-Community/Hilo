@@ -53,9 +53,10 @@ pub(crate) fn local_acp_binary_path() -> Option<PathBuf> {
 pub(crate) fn local_acp_sandbox_status() -> (bool, String, bool) {
     #[cfg(windows)]
     {
-        let netguard_ready = sandbox_runner::AppContainerEngine::for_current_user().is_ok_and(
-            |engine| sandbox_runner::OsSandboxEngine::capabilities(&engine).supports_local_proxy,
-        );
+        let netguard_ready =
+            sandbox_runner::AppContainerEngine::for_current_user().is_ok_and(|engine| {
+                sandbox_runner::OsSandboxEngine::capabilities(&engine).supports_local_proxy
+            });
         if netguard_ready {
             (
                 true,
@@ -665,7 +666,9 @@ fn find_installed<'a>(
     installed: Option<&'a [InstalledModel]>,
     expected_tag: &str,
 ) -> Option<&'a InstalledModel> {
-    installed?.iter().find(|model| ollama::matches_model_tag(&model.name, expected_tag))
+    installed?
+        .iter()
+        .find(|model| ollama::matches_model_tag(&model.name, expected_tag))
 }
 
 fn build_model_options(
@@ -729,14 +732,16 @@ pub async fn inline_completion_status_command(
     let acp_registry = &completion.acp_registry;
     let active_acp = completion.acp_model_id_for_memory(&settings, available);
     let acp_models = build_model_options(acp_registry, installed_slice, available);
-    let acp_install_hint =
-        build_install_hint(acp_registry, active_acp.as_deref(), installed_slice);
+    let acp_install_hint = build_install_hint(acp_registry, active_acp.as_deref(), installed_slice);
     let active_acp_installed = active_acp
         .as_deref()
         .is_some_and(|id| acp_models.iter().any(|m| m.id == id && m.installed));
     let (adapter_available, (sandbox_ready, sandbox_detail, netguard_can_start)) =
         tauri::async_runtime::spawn_blocking(|| {
-            (local_acp_binary_path().is_some(), local_acp_sandbox_status())
+            (
+                local_acp_binary_path().is_some(),
+                local_acp_sandbox_status(),
+            )
         })
         .await
         .map_err(|error| error.to_string())?;

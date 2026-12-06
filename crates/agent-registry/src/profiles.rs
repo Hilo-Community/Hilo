@@ -161,7 +161,9 @@ fn valid_public_dns_host(host: &str) -> bool {
 /// `http://[::1]:<port>[/path]`). Rejects `https://`, `localhost`, non-loopback IPs,
 /// credentials, queries, fragments, and path traversal.
 pub fn parse_loopback_http_origin(raw: &str) -> Result<(String, u16, String), String> {
-    if raw.contains(['?', '#', '@', '\\', '\0']) || raw.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+    if raw.contains(['?', '#', '@', '\\', '\0'])
+        || raw.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
         return Err(format!(
             "local loopback destination must not contain credentials, query, fragment, or control characters: {raw}"
         ));
@@ -183,17 +185,17 @@ pub fn parse_loopback_http_origin(raw: &str) -> Result<(String, u16, String), St
         if ip != Ipv6Addr::LOCALHOST || addr != "::1" {
             return Err(format!("local loopback IPv6 host must be [::1]: {raw}"));
         }
-        let port = tail
-            .strip_prefix(':')
-            .ok_or_else(|| format!("local loopback destination requires an explicit port: {raw}"))?;
+        let port = tail.strip_prefix(':').ok_or_else(|| {
+            format!("local loopback destination requires an explicit port: {raw}")
+        })?;
         ("[::1]".to_owned(), port)
     } else {
-        let (addr, port) = authority
-            .rsplit_once(':')
-            .ok_or_else(|| format!("local loopback destination requires an explicit port: {raw}"))?;
-        let ip = addr
-            .parse::<Ipv4Addr>()
-            .map_err(|_| format!("local loopback host must be a literal loopback IP (never localhost): {raw}"))?;
+        let (addr, port) = authority.rsplit_once(':').ok_or_else(|| {
+            format!("local loopback destination requires an explicit port: {raw}")
+        })?;
+        let ip = addr.parse::<Ipv4Addr>().map_err(|_| {
+            format!("local loopback host must be a literal loopback IP (never localhost): {raw}")
+        })?;
         if ip != Ipv4Addr::LOCALHOST || addr != "127.0.0.1" {
             return Err(format!("local loopback IPv4 host must be 127.0.0.1: {raw}"));
         }
@@ -244,9 +246,7 @@ pub fn validate_provider_profile(provider: &ProviderProfile) -> Result<(), Strin
                 .strip_prefix("https://")
                 .unwrap_or_default();
             let authority = after_scheme.split('/').next().unwrap_or_default();
-            let host = authority
-                .rsplit_once(':')
-                .map_or(authority, |(h, _)| h);
+            let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
             if !valid_public_dns_host(host) {
                 return Err(format!(
                     "public provider {} upstream host must be a public DNS name",

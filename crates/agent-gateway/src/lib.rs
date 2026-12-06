@@ -10,9 +10,7 @@
 pub mod credentials;
 pub mod network;
 
-use agent_registry::profiles::{
-    parse_loopback_http_origin, ProviderLocality, ProviderProfile,
-};
+use agent_registry::profiles::{parse_loopback_http_origin, ProviderLocality, ProviderProfile};
 use bytes::Bytes;
 use credentials::HostCredentialProvider;
 use futures_util::{Stream, TryStreamExt};
@@ -501,7 +499,9 @@ async fn verify_provider_key_with_dialer(
     let profile = agent_registry::profiles::provider_profile(provider_id)
         .ok_or_else(|| String::from("Unknown provider"))?;
     if profile.locality != ProviderLocality::PublicHttps {
-        return Err(String::from("Local loopback providers do not use API keys."));
+        return Err(String::from(
+            "Local loopback providers do not use API keys.",
+        ));
     }
     let is_vertex_express_key = profile.id == "google" && key.starts_with("AQ.");
     let credential = credentials::HostCredential::from_secret(profile, key.clone())
@@ -544,7 +544,9 @@ async fn verify_provider_key_with_dialer(
             (client, verified_url)
         }
         UpstreamDialer::LocalLoopback => {
-            return Err(String::from("Local loopback providers do not use API keys."));
+            return Err(String::from(
+                "Local loopback providers do not use API keys.",
+            ));
         }
         UpstreamDialer::LoopbackMock(mock_addr) => {
             if !mock_addr.ip().is_loopback() || mock_addr.port() == 0 {
@@ -2052,8 +2054,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn local_loopback_provider_enforces_token_broker_no_redirects_no_traversal_and_no_keyring()
-    {
+    async fn local_loopback_provider_enforces_token_broker_no_redirects_no_traversal_and_no_keyring(
+    ) {
         let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ollama_addr = source.local_addr().unwrap();
         let canary = TcpListener::bind("127.0.0.1:0").await.unwrap();

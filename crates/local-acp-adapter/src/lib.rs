@@ -313,7 +313,10 @@ fn resolve_acp_path(cwd: &str, raw_path: &str) -> String {
     if candidate.is_absolute() {
         trimmed.to_owned()
     } else {
-        Path::new(cwd).join(candidate).to_string_lossy().into_owned()
+        Path::new(cwd)
+            .join(candidate)
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -381,8 +384,12 @@ fn extract_prompt_text(params: &Value) -> String {
 
 fn tool_kind(name: &str) -> &'static str {
     match name {
-        "read_file" | "search_codebase" | "get_symbol_definition" | "get_impact_graph"
-        | "get_diagnostics" | "build_context_bundle" => "read",
+        "read_file"
+        | "search_codebase"
+        | "get_symbol_definition"
+        | "get_impact_graph"
+        | "get_diagnostics"
+        | "build_context_bundle" => "read",
         "write_file" | "propose_edit" => "edit",
         _ => "other",
     }
@@ -447,7 +454,9 @@ fn read_bounded_line_sync(
 ) -> Result<usize, String> {
     out.clear();
     loop {
-        let available = reader.fill_buf().map_err(|e| format!("stdin read failed: {e}"))?;
+        let available = reader
+            .fill_buf()
+            .map_err(|e| format!("stdin read failed: {e}"))?;
         if available.is_empty() {
             return Ok(out.len());
         }
@@ -489,7 +498,9 @@ where
                         }
                     }
                     Err(_) => {
-                        let _ = line_tx.send(Err("input contained invalid UTF-8".into())).await;
+                        let _ = line_tx
+                            .send(Err("input contained invalid UTF-8".into()))
+                            .await;
                         break;
                     }
                 },
@@ -654,7 +665,12 @@ where
                     session_counter += 1;
                     let session_id = format!("local-acp-{session_counter}");
                     let model = default_model.clone();
-                    session = Some(SessionState::new(session_id.clone(), cwd, model.clone(), mcp));
+                    session = Some(SessionState::new(
+                        session_id.clone(),
+                        cwd,
+                        model.clone(),
+                        mcp,
+                    ));
                     let _ = wire
                         .reply_ok(
                             &id,
@@ -722,15 +738,9 @@ where
                     if let Ok(mut slot) = active_cancel.lock() {
                         *slot = Some(turn_cancel.clone());
                     }
-                    let outcome = handle_prompt(
-                        &http_client,
-                        &wire,
-                        gw,
-                        sess,
-                        prompt_text,
-                        &turn_cancel,
-                    )
-                    .await;
+                    let outcome =
+                        handle_prompt(&http_client, &wire, gw, sess, prompt_text, &turn_cancel)
+                            .await;
                     if let Ok(mut slot) = active_cancel.lock() {
                         slot.take();
                     }
@@ -1435,7 +1445,9 @@ mod tests {
                     });
                     let stall = futures_util::stream::once(async move {
                         tokio::time::sleep(Duration::from_secs(30)).await;
-                        Ok::<_, std::io::Error>(Frame::data(Bytes::from_static(b"data: [DONE]\n\n")))
+                        Ok::<_, std::io::Error>(Frame::data(Bytes::from_static(
+                            b"data: [DONE]\n\n",
+                        )))
                     });
                     use futures_util::StreamExt;
                     Ok::<_, Infallible>(

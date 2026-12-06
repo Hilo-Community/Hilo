@@ -261,7 +261,11 @@ pub async fn stream_chat_completion(
             .ok()
             .and_then(|v| {
                 v.get("error")
-                    .and_then(|e| e.get("message").and_then(Value::as_str).or_else(|| e.as_str()))
+                    .and_then(|e| {
+                        e.get("message")
+                            .and_then(Value::as_str)
+                            .or_else(|| e.as_str())
+                    })
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| preview.trim().to_owned());

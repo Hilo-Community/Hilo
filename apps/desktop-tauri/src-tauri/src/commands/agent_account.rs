@@ -478,8 +478,7 @@ pub(super) fn runtime_with_key_reader(
         .as_ref()
         .or_else(|| profile.providers.first());
     let provider = provider_id.and_then(|id| provider_profile(id));
-    let is_local_loopback =
-        provider.is_some_and(|p| p.locality == ProviderLocality::LocalLoopback);
+    let is_local_loopback = provider.is_some_and(|p| p.locality == ProviderLocality::LocalLoopback);
     let key = if !is_local_loopback
         && matches!(preferences.mode, AccountMode::Auto | AccountMode::ApiKey)
     {
