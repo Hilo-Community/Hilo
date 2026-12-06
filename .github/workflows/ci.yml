@@ -151,16 +151,14 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --workspace --no-fail-fast
 
-      # The elevated runner creates directories owned by Administrators. Exercise AppContainer
-      # under the standard-user token Hilo runs with so temporary worktrees have a user owner.
+      # Build using the runner's credentials so Cargo can write to its cache. Only the test
+      # executables need a standard-user token for AppContainer's temporary directory ownership.
       - name: Run Cargo workspace tests as a standard user
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-Type -Path .github/scripts/StandardUserRunner.cs
-          $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
-          $code = [StandardUserRunner]::RunNormalUser($cargo, "test --workspace --no-fail-fast", $PWD.Path)
-          if ($code -ne 0) { throw "Cargo workspace tests failed with exit code $code" }
+          $runner = Join-Path $env:GITHUB_WORKSPACE ".github/scripts/run-windows-test.ps1"
+          cargo --config "target.'cfg(windows)'.runner = ['pwsh', '-NoProfile', '-File', '$runner']" test --workspace --no-fail-fast
 
       - name: Verify protocol-types bindings are up-to-date (Zero Drift)
         run: |
