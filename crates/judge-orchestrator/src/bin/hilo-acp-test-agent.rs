@@ -34,6 +34,8 @@ fn main() {
                 };
                 let out = std::process::Command::new(runtime_bin)
                     .arg("--helper-runtime")
+                    // Reuse the sandbox's stdin pipe. AppContainer can deny opening NUL.
+                    .stdin(std::process::Stdio::inherit())
                     .output()
                     .expect("fake-runtime must be reachable via synthetic PATH");
                 assert!(out.status.success());

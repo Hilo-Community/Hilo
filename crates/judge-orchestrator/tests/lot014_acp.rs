@@ -1352,7 +1352,12 @@ fn short_command_runs_in_read_only_sandbox_with_confined_synthetic_path_and_runt
         .resolved_intents
         .values()
         .find(|outcome| outcome.summary.contains("runtime-ok=from-fake-runtime"))
-        .expect("expected runtime-ok=from-fake-runtime in brokered terminal output");
+        .unwrap_or_else(|| {
+            panic!(
+                "expected runtime output in brokered terminal: {:?}",
+                snapshot.resolved_intents
+            )
+        });
     assert!(terminal_outcome.succeeded);
     session.stop();
     assert_eq!(f.disk(), "disk text");

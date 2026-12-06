@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,15 +25,22 @@ fn system32() -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32")
 }
 
+// The handle canary is process-wide. Other tests launch processes from this same harness.
+static TERMINAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 struct Layout {
     _base: tempfile::TempDir,
     work: PathBuf,
     outside: PathBuf,
     home: PathBuf,
     journal: PathBuf,
+    _serial: MutexGuard<'static, ()>,
 }
 
 fn layout() -> Layout {
+    let serial = TERMINAL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let base = tempfile::tempdir().unwrap();
     let root = base.path().canonicalize().unwrap();
     let work = root.join("work");
@@ -52,6 +59,7 @@ fn layout() -> Layout {
         outside,
         home,
         journal,
+        _serial: serial,
     }
 }
 
@@ -200,8 +208,7 @@ fn no_host_inheritable_handles_leak_into_conhost_or_appcontainer() {
     stdin.flush().unwrap();
     recv_until_contains(&rx, "CANARY_SESSION_LIVE", Duration::from_secs(10));
 
-    // Confirm both the interactive child and its AppContainer token are live right now.
-    assert!(!gone(pid), "interactive child should still be running");
+    // Confirm the child has an AppContainer token while the canaries are open.
     let sid = sandbox_windows::process_appcontainer_sid_string(pid)
         .unwrap()
         .expect("interactive child must run inside an AppContainer token");
@@ -213,6 +220,7 @@ fn no_host_inheritable_handles_leak_into_conhost_or_appcontainer() {
     // Drop the Host's inheritable handles while `conhost.exe` and the `AppContainer` child are alive.
     drop(canary_a);
     drop(canary_b);
+    assert!(!gone(pid), "interactive child should still be running");
 
     // Exclusive re-open + removal must succeed immediately: zero leaked references in `conhost.exe`
     // or in the `AppContainer` child!
