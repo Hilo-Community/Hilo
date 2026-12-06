@@ -2365,10 +2365,15 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
         prepared_network.lock().unwrap().is_none(),
         "child process must never be prepared or spawned when pre-spawn self-test fails"
     );
-    assert!(
-        std::net::TcpStream::connect(probed_addr).is_err(),
-        "ephemeral gateway listener must be closed immediately on self-test failure"
-    );
+    if let Ok(stream) = std::net::TcpStream::connect(probed_addr) {
+        // Linux can connect a socket to itself when the chosen source port matches
+        // the closed destination port. Only a distinct peer indicates a listener.
+        assert_eq!(
+            stream.local_addr().unwrap(),
+            probed_addr,
+            "ephemeral gateway listener must be closed immediately on self-test failure"
+        );
+    }
     assert!(f
         .repository
         .snapshot("task")
