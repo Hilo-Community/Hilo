@@ -148,9 +148,113 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Cargo workspace tests
+        if: runner.os != 'Windows'
         run: cargo test --workspace --no-fail-fast
+
+      # Build using the runner's credentials so Cargo can write to its cache. Only the test
+      # executables need a standard-user token for AppContainer's temporary directory ownership.
+      - name: Run Cargo workspace tests as a standard user
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $runner = Join-Path $env:GITHUB_WORKSPACE ".github/scripts/run-windows-test.ps1"
+          cargo --config "target.'cfg(windows)'.runner = ['pwsh', '-NoProfile', '-File', '$runner']" test --workspace --no-fail-fast
 
       - name: Verify protocol-types bindings are up-to-date (Zero Drift)
         run: |
           cargo test --package host-core export_bindings
           git diff --exit-code packages/protocol-types
+
+  windows-netguard-isolation:
+    name: LOT 14-C Windows AppContainer + hilo-netguard WFP (E2E)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build hilo-netguard service & Windows test binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --bin hilo-netguard
+          cargo test --no-run --package hilo-netguard --test windows_netguard
+          cargo test --no-run --package sandbox-runner --test windows
+          cargo test --no-run --package judge-orchestrator --test lot014_acp --bin hilo-acp-test-agent
+
+      - name: Run elevated WFP startup purge & Named Pipe ownership tests
+        shell: pwsh
+        env:
+          HILO_REQUIRE_LIVE_NETGUARD: "1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --package hilo-netguard --test windows_netguard -- --nocapture --test-threads=1
+
+      - name: Sign binaries, start HiloNetguard SCM service (LocalSystem), and run standard-user E2E kernel tests
+        shell: pwsh
+        env:
+          HILO_REQUIRE_LIVE_NETGUARD: "1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Hilo CI Ephemeral Authenticode" -CertStoreLocation "Cert:\LocalMachine\My"
+          $certPath = Join-Path $env:RUNNER_TEMP "hilo-ci-codesign.cer"
+          Export-Certificate -Cert $cert -FilePath $certPath | Out-Null
+          Import-Certificate -FilePath $certPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
+          Import-Certificate -FilePath $certPath -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
+
+          $serviceExe = (Resolve-Path "target\debug\hilo-netguard.exe").Path
+          $sigSvc = Set-AuthenticodeSignature -FilePath $serviceExe -Certificate $cert
+          if ($sigSvc.Status -ne "Valid") { throw "Failed to sign hilo-netguard.exe: $($sigSvc.Status)" }
+
+          sc.exe create HiloNetguard binPath= "`"$serviceExe`"" type= own start= demand obj= LocalSystem | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "sc.exe create HiloNetguard failed ($LASTEXITCODE)" }
+          sc.exe start HiloNetguard | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "sc.exe start HiloNetguard failed ($LASTEXITCODE)" }
+
+          Add-Type -Path .github/scripts/StandardUserRunner.cs
+
+          # Ask Cargo where it put each test executable: the layout under `target\` changes between
+          # Cargo versions (`target\debug\deps` before, `target\debug\build\<pkg>\<hash>\out` now).
+          function Get-TestExecutable([string]$Package, [string]$Test) {
+            $exe = cargo test --no-run --package $Package --test $Test --message-format=json |
+              ForEach-Object { $_ | ConvertFrom-Json } |
+              Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq $Test -and $_.executable } |
+              Select-Object -Last 1 -ExpandProperty executable
+            if ($LASTEXITCODE -ne 0 -or -not $exe) { throw "Could not locate the $Package --test $Test executable" }
+            return $exe
+          }
+
+          $signedDir = New-Item -ItemType Directory -Force -Path "target\ci-signed"
+          $signedHilo = Join-Path $signedDir.FullName "Hilo.exe"
+
+          # 1. Run `sandbox-runner` live ProviderOnly + WFP kernel isolation test as signed standard-user `Hilo.exe`.
+          $srTestExe = Get-TestExecutable "sandbox-runner" "windows"
+          Copy-Item -Force $srTestExe $signedHilo
+          $sigClient = Set-AuthenticodeSignature -FilePath $signedHilo -Certificate $cert
+          if ($sigClient.Status -ne "Valid") { throw "Failed to sign Hilo.exe (sandbox-runner): $($sigClient.Status)" }
+          $code = [StandardUserRunner]::RunNormalUser($signedHilo, "--exact provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_other_ports_dns_and_wan --nocapture", $PWD.Path)
+          if ($code -ne 0) { throw "Standard-user ProviderOnly sandbox-runner E2E test failed with exit code $code" }
+
+          # 2. Run `judge-orchestrator` live ACP ProviderOnly + MCP relay test as signed standard-user `Hilo.exe`.
+          $acpTestExe = Get-TestExecutable "judge-orchestrator" "lot014_acp"
+          Copy-Item -Force $acpTestExe $signedHilo
+          $sigAcp = Set-AuthenticodeSignature -FilePath $signedHilo -Certificate $cert
+          if ($sigAcp.Status -ne "Valid") { throw "Failed to sign Hilo.exe (lot014_acp): $($sigAcp.Status)" }
+          $codeAcp = [StandardUserRunner]::RunNormalUser($signedHilo, "--exact windows_acp_provider_only_and_mcp_relay_succeed_when_live_hilo_netguard_is_active --nocapture", $PWD.Path)
+          if ($codeAcp -ne 0) { throw "Standard-user ACP ProviderOnly E2E test failed with exit code $codeAcp" }
+
+      - name: Stop & remove HiloNetguard service and ephemeral certificate
+        if: always()
+        shell: pwsh
+        run: |
+          sc.exe stop HiloNetguard 2>$null | Out-Null
+          sc.exe delete HiloNetguard 2>$null | Out-Null
+          Get-ChildItem "Cert:\LocalMachine\My", "Cert:\LocalMachine\Root", "Cert:\LocalMachine\TrustedPublisher" |
+            Where-Object { $_.Subject -eq "CN=Hilo CI Ephemeral Authenticode" } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+

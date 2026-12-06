@@ -8,10 +8,14 @@ pub mod acp;
 pub mod broker;
 pub mod budget;
 pub mod judge;
+pub mod persistence;
 pub mod policy;
 pub mod task;
 
-pub use task::{IntentOutcome, Lease, Millis, RepositoryError, TaskSnapshot, TaskStateRepository};
+pub use task::{
+    DurableIntentRecord, DurableIntentState, IntentOutcome, Lease, Millis,
+    ReconciliationResolution, RepositoryError, TaskSnapshot, TaskStateRepository,
+};
 
 use serde::{Deserialize, Serialize};
 

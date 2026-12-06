@@ -24,6 +24,7 @@ import { authChoiceCard, authenticationCards } from "./auth-panel.js";
 import { ConversationView } from "./conversation-view.js";
 import { formatDuration } from "./duration.js";
 import { OptionBar } from "./option-bar.js";
+import { RecoveryView } from "./recovery-view.js";
 import { type AgentHandle, type AgentHost, type AgentState, AgentStore } from "./store.js";
 import { TerminalLoginView } from "./terminal-login-view.js";
 import { isWorktreePath } from "./tool-details.js";
@@ -64,6 +65,7 @@ export class AgentPanel {
   private readonly notes = new Map<string, ChatNote>();
   private readonly start: HTMLButtonElement;
   private readonly output: HTMLElement;
+  private readonly recoveryView: RecoveryView;
   /** The thin overlay scrollbar of the conversation, on the panel's right edge. */
   private readonly scrollbar: ThinScrollbar;
   /** Follows the answer as it is written, and brings a sent message to the top. */
@@ -107,6 +109,7 @@ export class AgentPanel {
     this.start.className = "hilo-agent-connect";
     this.output = doc.createElement("div");
     this.output.className = "hilo-agent-output";
+    this.recoveryView = new RecoveryView(doc);
     // A file the agent mentions (`[App.jsx](<src/App.jsx:6>)`) opens in the editor at that line.
     const openReference = (event: Event) => {
       // A web address the user clicked opens in their browser, never inside the app.
@@ -173,7 +176,14 @@ export class AgentPanel {
     this.signInBar = doc.createElement("div");
     this.signInBar.className = "hilo-agent-auth-bar";
     this.signInBar.hidden = true;
-    this.element.append(this.output, this.signInBar, this.status, this.composer.element, meta);
+    this.element.append(
+      this.recoveryView.element,
+      this.output,
+      this.signInBar,
+      this.status,
+      this.composer.element,
+      meta,
+    );
     this.scrollbar = attachThinScrollbar(this.element, this.output, "y", {
       alignToScroller: true,
       followContent: true,
@@ -198,10 +208,24 @@ export class AgentPanel {
         queueMicrotask(() => this.flushQueued());
     });
     this.render();
-    if (history?.restore) {
-      this.restoring = this.keeper?.restore((text) => {
-        if (!this.disposed) this.composer.restoreDraft(text);
-      });
+    const transcriptRestore = history?.restore
+      ? this.keeper?.restore((text) => {
+          if (!this.disposed) this.composer.restoreDraft(text);
+        })
+      : undefined;
+    const recoveryLoad = host.recovery
+      ? host.recovery
+          .snapshot({
+            ...(history?.cwd ? { expectedWorkspace: history.cwd } : {}),
+            ...(history?.chatId ? { conversationId: history.chatId } : {}),
+          })
+          .then((snapshot) => {
+            if (!this.disposed) this.store.setRecoverySnapshot(snapshot);
+          })
+          .catch(() => undefined)
+      : undefined;
+    if (transcriptRestore || recoveryLoad) {
+      this.restoring = Promise.all([transcriptRestore, recoveryLoad]).then(() => undefined);
     }
     // A change of tool call density (Settings) redraws what is already on screen.
     const view = doc.defaultView;
@@ -210,7 +234,12 @@ export class AgentPanel {
       observer.observe(doc.documentElement, { attributeFilter: ["data-tool-density"] });
       this.stopDensityWatch = () => observer.disconnect();
     }
-    if (autoStart) void this.begin();
+    if (autoStart) void this.beginAfterRecovery();
+  }
+  private async beginAfterRecovery(): Promise<void> {
+    await this.restoring;
+    if (this.disposed || this.store.getState().reconcilableIntents.length > 0) return;
+    await this.begin();
   }
   /**
    * Attaches a note to the next message, as a card above the text. Returns how to take it back
@@ -302,6 +331,7 @@ export class AgentPanel {
    * chat itself always looks like a normal, connected one.
    */
   activate(): void {
+    if (this.store.getState().reconcilableIntents.length > 0) return;
     if ((!this.handle || this.lost) && !this.store.getState().error) void this.begin();
   }
   /** Whether the Host can sign this agent out (the panel's menu offers it only then). */
@@ -417,6 +447,40 @@ export class AgentPanel {
     const s = this.store.getState();
     if (s.busy) this.scroll.setStreaming(true);
     this.renderControls(s);
+    this.recoveryView.render(
+      s.restoredProposals,
+      s.reconcilableIntents,
+      (label, click, className) => this.button(label, click, className),
+      {
+        openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
+        verifyProposal: (setId) =>
+          this.run(async () => {
+            const recovery = this.host.recovery;
+            if (!recovery) return;
+            const outcome = await recovery.verifyProposal(setId, this.history?.cwd);
+            if (outcome.type === "staleBaseMismatch") {
+              this.store.markProposalStaleMismatch(outcome.setId, outcome.mismatch);
+            } else {
+              this.store.removeRestoredProposal(setId);
+            }
+          }),
+        dismissProposal: (setId) =>
+          this.run(async () => {
+            await this.host.recovery?.dismissProposal(setId, this.history?.cwd);
+            this.store.removeRestoredProposal(setId);
+          }),
+        reconcileIntent: (taskId, idempotencyKey, resolution) =>
+          this.run(async () => {
+            await this.host.recovery?.reconcileIntent({
+              taskId,
+              idempotencyKey,
+              resolution,
+              ...(this.history?.cwd ? { expectedWorkspace: this.history.cwd } : {}),
+            });
+            this.store.removeReconcilableIntent(taskId, idempotencyKey);
+          }),
+      },
+    );
     this.conversation.render(this.output, s, (label, click) => this.button(label, click), {
       openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
       answer: (id, allow) =>
@@ -448,7 +512,9 @@ export class AgentPanel {
         s.plan.length +
         s.tools.length +
         s.permissions.length +
-        s.elicitations.length >
+        s.elicitations.length +
+        s.restoredProposals.length +
+        s.reconcilableIntents.length >
         0 || s.terminalAuth !== null;
     this.element.dataset.mode = started ? "chat" : "empty";
     this.composer.update({

@@ -9,6 +9,78 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(windows)]
+const WIN_APPCONTAINER_NODE_PRELOAD: &str = r#""use strict";
+const fs = require("node:fs");
+const cp = require("node:child_process");
+const path = require("node:path");
+const mod = require("node:module");
+if (fs.realpathSync && fs.realpathSync.native) {
+  const nativeSync = fs.realpathSync.native.bind(fs);
+  nativeSync.native = nativeSync;
+  fs.realpathSync = nativeSync;
+}
+if (fs.realpath && fs.realpath.native) {
+  const nativeCb = fs.realpath.native.bind(fs);
+  nativeCb.native = nativeCb;
+  fs.realpath = nativeCb;
+}
+if (fs.promises && fs.realpath && fs.realpath.native) {
+  fs.promises.realpath = (p, opts) =>
+    new Promise((resolve, reject) => {
+      fs.realpath.native(p, opts, (err, resolved) => (err ? reject(err) : resolve(resolved)));
+    });
+}
+const origSpawn = cp.spawn;
+cp.spawn = function patchedSpawn(file, args, options) {
+  if (
+    typeof file === "string" &&
+    /(?:^|[\\/])copilot\.exe$/i.test(file) &&
+    process.env.COPILOT_CACHE_HOME
+  ) {
+    try {
+      const pkgJsonPath = path.join(path.dirname(file), "package.json");
+      const ver = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")).version;
+      const pkgDir = path.join(
+        process.env.COPILOT_CACHE_HOME,
+        "pkg",
+        `${process.platform}-${process.arch}`,
+        ver
+      );
+      const entry = path.join(pkgDir, "index.js");
+      if (!fs.existsSync(entry)) {
+        cp.spawnSync(file, ["--acp"], { stdio: "ignore", timeout: 15000 });
+      }
+      if (fs.existsSync(entry)) {
+        const actualArgs = Array.isArray(args) ? args : [];
+        const actualOpts = (Array.isArray(args) ? options : args) || {};
+        const baseEnv = actualOpts.env || process.env;
+        return origSpawn.call(
+          this,
+          process.execPath,
+          ["--preserve-symlinks", "--preserve-symlinks-main", entry, ...actualArgs],
+          {
+            ...actualOpts,
+            env: {
+              ...baseEnv,
+              COPILOT_CLI_BINARY_VERSION: ver,
+              COPILOT_CLI_RESOLVED_DIST_DIR: pkgDir,
+            },
+          }
+        );
+      }
+    } catch {}
+  }
+  return origSpawn.apply(this, arguments);
+};
+if (typeof mod.syncBuiltinESMExports === "function") {
+  mod.syncBuiltinESMExports();
+}
+"#;
+
+#[cfg(windows)]
+const WIN_NODE_PRELOAD_FILE: &str = ".hilo-appcontainer-node.cjs";
+
 pub struct PrivateAgentHome {
     path: PathBuf,
     environment: BTreeMap<OsString, OsString>,
@@ -144,6 +216,28 @@ impl PrivateAgentHome {
         let mut environment = BTreeMap::new();
         environment.insert("HOME".into(), path.clone().into_os_string());
         environment.insert("USERPROFILE".into(), path.clone().into_os_string());
+        #[cfg(windows)]
+        {
+            // Windows AppContainers cannot `lstat` drive roots (`C:\`), which Node's JS
+            // `realpathSync` does unless redirected to `realpathSync.native` (`GetFinalPathNameByHandleW`).
+            // `sandbox-windows` already rejects symlinks, junctions and hard links before spawn.
+            let preload = beneath(&path, WIN_NODE_PRELOAD_FILE, false)?;
+            fs::write(&preload, WIN_APPCONTAINER_NODE_PRELOAD)?;
+            let preload_str = preload.to_string_lossy().replace('\\', "/");
+            if !preload_str.contains(['"', '\'', '\r', '\n', '\0']) {
+                let mut node_opts = String::from("--preserve-symlinks --require ");
+                if preload_str.contains(' ') {
+                    node_opts.push('"');
+                    node_opts.push_str(&preload_str);
+                    node_opts.push('"');
+                } else {
+                    node_opts.push_str(&preload_str);
+                }
+                environment.insert("NODE_OPTIONS".into(), node_opts.into());
+            } else {
+                environment.insert("NODE_OPTIONS".into(), "--preserve-symlinks".into());
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::fs::MetadataExt;

@@ -23,7 +23,11 @@ pub mod command_line;
 #[cfg(windows)]
 mod acl;
 #[cfg(windows)]
+mod conpty;
+#[cfg(windows)]
 mod container;
+#[cfg(windows)]
+mod dpapi;
 #[cfg(windows)]
 mod job;
 #[cfg(windows)]
@@ -33,6 +37,15 @@ mod process;
 #[cfg(windows)]
 mod win;
 
+#[cfg(windows)]
+pub use conpty::{
+    mark_handle_inheritable, process_appcontainer_sid_string, spawn_conpty, ConPtySize,
+    PseudoConsole, SpawnedConPty,
+};
+#[cfg(windows)]
+pub use container::profile_exists;
+#[cfg(windows)]
+pub use dpapi::{dpapi_protect_user, dpapi_unprotect_user};
 #[cfg(windows)]
 pub use job::SupervisedJob;
 #[cfg(windows)]

@@ -46,14 +46,18 @@ The kernel prevents reading source directly to bypass a denied ACP request. Appr
 terminal commands can read the task snapshot but cannot write it. Agents loading their own code
 modules from the task worktree need a standalone/system-installed executable instead.
 
-`AgentNetwork::Offline` is supported. `ProviderOnly { destination }` always refuses before spawn:
-`LocalProxyOnly` restricts an OS endpoint but does not itself authenticate or filter provider
-destinations. No destination-filtering Host proxy exists yet. macOS cannot silently use its
-proxy capability to open provider egress; Linux and Windows cannot silently open the network.
-
-`AgentCredentials::Unauthenticated` is explicit. `HostMediated` refuses with an authentication
-error; no agent login, key or home mount is invented. Choosing a provider authentication mechanism
-is still the user's decision. Real provider agents are not claimed operational in this task.
+`AgentNetwork::Offline` and `AgentCredentials::Unauthenticated` are the strict defaults. When the
+Host configures `AgentNetwork::ProviderOnly { destination }` together with
+`AgentCredentials::HostMediated` and a `HostCredentialProvider`, `AcpSessionSupervisor` validates
+the exact `https://` public DNS origin against the reviewed `ProviderProfile`, starts a unified L7
+reverse-proxy (`crates/agent-gateway`) on `127.0.0.1:<ephemeral>` serving both
+`/provider/<provider_id>/...` and `POST /hilo-mcp` behind separate constant-time CSPRNG
+`ProxyBearerToken`s, and requires `SandboxRunner::verify_local_proxy_isolation` to prove pre-spawn
+that outbound traffic is locked to that single loopback port (on Windows via the optional signed
+`hilo-netguard` dynamic WFP service, failing closed before `spawn` when `hilo-netguard` is absent). Forward `HTTP CONNECT` proxying and `3xx` upstream redirects are
+unconditionally blocked. Every outbound provider request is authorized, budget-reserved and
+durably settled through `ToolBroker` (`network_egress`); real provider credentials stay in Host
+memory and never enter child environment variables or arguments.
 
 ## Brokered operations
 
@@ -91,8 +95,14 @@ is still the user's decision. Real provider agents are not claimed operational i
 1. ACP filesystem writes normally mean a file was written. Here the response follows policy
    approval and proposal recording only. Client capability metadata declares
    `writesAreProposals`; no application is implied (the Judge applies a change only once the user accepts it).
-2. `terminal/create` needs an absolute `command`: the sandbox never searches `PATH`, so an agent
-   asking for `npm` is refused until the Host resolves programs itself.
+2. `terminal/create` resolves short commands (such as `npm`, `git`, `cargo`) deterministically
+   through the Host's `ToolchainResolver` against approved immutable tool entries without ever
+   reading the Host's `PATH`. `ResolvedCommand` (canonical path, BLAKE3 binary digest, args,
+   read-only runtime mounts and confined synthetic `PATH`) is bound into `HostAuthority`
+   approvals and re-verified before `spawn`. The synthetic `PATH` is strictly confined to
+   `run_sandbox_command` and never propagated to the ACP agent daemon. Unregistered commands,
+   relative/traversal paths, escaping symlinks, mutable locations and agent-supplied `env`
+   entries are refused fail-closed.
 3. No stdio MCP server is ever registered: the agent would spawn it outside the ToolBroker.
    Instead, when the agent advertises `mcpCapabilities.http` and the session has a gateway,
    `session/new.mcpServers` holds one HTTP entry (`hilo`) served by the gateway at `/hilo-mcp`
@@ -106,19 +116,39 @@ is still the user's decision. Real provider agents are not claimed operational i
 4. Files larger than 64 KiB (one journaled summary) cannot be read or proposed; they are refused,
    never cut.
 5. Windows offline ACP sessions use an AppContainer with run-scoped read/execute ACLs for the
-   task snapshot and package shares, and write access only to private runtime directories.
+   user-owned task snapshot and package shares, and write access only to private runtime
+   directories. Non-user-owned system directories (such as `System32` or `Program Files`) are
+   never passed to `SetNamedSecurityInfoW`: `sandbox-windows` checks read/execute access for
+   the AppContainer SID via read-only `AuthzAccessCheck` and refuses fail-closed otherwise.
    Read grants are split around forbidden content, which never inherits a share grant; a
-   writable share overlapping forbidden content is rejected. Every ACL change is journaled
-   for recovery after a Host crash.
-   Windows provider-proxy access and interactive ACP login remain unavailable: the backend
-   must enforce the exact proxy endpoint and attach ConPTY to the AppContainer before these
-   capabilities can be enabled. There is no user-token fallback. Native behavior needs Windows CI.
-6. The runner's Unix process-group supervision is inherited. Its documented limitation for a
-   descendant deliberately calling `setsid` remains relevant on macOS; tests verify real ordinary
-   child trees and abrupt-host supervision, not arbitrary hostile process-group escape resistance.
-7. Proposals/conversation/terminal caches are session-local. Durable broker records survive a
-   restart; restoring an ACP conversation or pending proposal after a restart is not implemented.
-   Unknown external outcomes retain their recorded intent and require reconciliation; no retry.
+   writable share overlapping forbidden content is rejected. Every user-owned ACL change and
+   AppContainer profile is atomically journaled for recovery after a Host crash (`TerminateProcess`).
+   In `ProviderOnly` mode (LOT 14-C), `sandbox-windows` delegates to the signed `hilo-netguard`
+   dynamic WFP service (`FWPM_SESSION_FLAG_DYNAMIC`) to verify caller PID ownership of the
+   `127.0.0.1:<port>` gateway via `GetNamedPipeClientProcessId` + `GetExtendedTcpTable` and commit
+   per-SID `BLOCK` + single-port `PERMIT` rules before `NetworkIsolationSetAppContainerConfig` and
+   before `CreateProcessW`; if `hilo-netguard` is absent, `Offline` remains 100% functional while
+   `ProviderOnly` refuses fail-closed before `spawn`. One-shot interactive CLI login (`LOT 14-E`)
+   runs strictly in a dedicated `ConPTY` + `AppContainer` + `JobObject` with an explicit
+   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 1-handle `\\.\NUL` whitelist (`spawn_conpty`), without
+   touching synchronous ACP stdio (`SandboxedChild`) or `terminal/create`. There is no user-token
+   fallback.
+6. Process-tree supervision: Linux uses `CLONE_NEWPID` (`bwrap --unshare-pid --die-with-parent`),
+   Windows uses `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and macOS combines `killpg`
+   with a pre-reap descendant walk (`ps -Ao pid=,ppid=`) plus a bounded pipe drain grace in
+   `acp::executor`. A double-forked descendant calling `setsid()` whose intermediate parent
+   already exited before `kill` remains the documented kernel boundary on macOS due to the
+   absence of PID namespaces.
+7. Dormant `ProposedEdit` batches are persisted atomically (`tmp` + `fsync` + `rename`) per
+   workspace under a strict 16 MiB disk quota (`HLPD` v1), protected at rest without elevation
+   (`0600` owner-only permissions on Unix; user-scoped DPAPI `CryptProtectData` without
+   `CRYPTPROTECT_LOCAL_MACHINE` on Windows). Restored batches wake up strictly in `DormantPending`
+   and require an explicit user action that re-verifies both `WorkspaceTrustGate` and full-file
+   BLAKE3 against the Host reader (`Rope` or disk) before entering `LOT-015` Judge verification;
+   any divergence (such as a lost unsaved `Rope` buffer) transitions to `StaleBaseMismatch` and
+   blocks application. Uncertain `ToolBroker` `InFlight` intents found on restart transition to
+   `RequiresReconciliation` with zero automatic retry and release their locked budget reservations
+   and leases upon explicit `ReconciledCompleted` / `ReconciledAborted` settlement (`LOT 14-D`).
 
 ## Bounds and UI
 
@@ -174,5 +204,16 @@ was restored exactly (checked with `cmp`) before the final checks:
   terminal output; stop cutting a terminal result to fit a journaled summary.
 - Inject raw Markdown; allow unsafe UI locations; make the diff editable; remove the editor
   DOM during a panel repaint.
+- Disable exact `LOT-013` `destination` origin validation (M1); follow an outbound HTTP `302`
+  redirect (M2); leak the real `HostMediated` secret into `proxy_bearer_token` or the child
+  environment (M3); disable `proxy_bearer_token` verification on the loopback listener (M4).
+- `LOT 14-D` (`tests/lot014d_persistence_and_reconciliation.rs`): ignore full-file BLAKE3
+  divergence and let the Judge evaluate/apply a `StaleBaseMismatch` proposal (M1); automatically
+  re-execute an `InFlight` `ToolBroker` intent on startup (M2); omit releasing the locked budget
+  reservation on `RequiresReconciliation -> ReconciledAborted` (M3); bypass the workspace
+  `WorkspaceTrustGate` check on a restored proposal (M4).
+- `LOT 14-E` (`crates/sandbox-runner/tests/lot014e_conpty.rs`): omit `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`
+  while keeping `bInheritHandles = 1` in `sandbox_windows::spawn_conpty` (`no_host_inheritable_handles_leak_into_conhost_or_appcontainer`
+  fails with `ERROR_SHARING_VIOLATION` on the leaked Host canary handle).
 
 Optional vector/model inference tests are outside this scoped task.

@@ -4,8 +4,8 @@ Every new direct dependency is pinned exactly in Cargo.toml; transitive versions
 in Cargo.lock. This crate contains no unsafe code.
 
 - `hyper 1.12.0`, `hyper-util 0.1.21`, `http-body-util 0.1.5`: HTTP/1 framing, bounded request
-  bodies, streaming responses and CONNECT upgrades. Reuses versions already in the workspace
-  lockfile. No hand-written HTTP parser or TLS interception.
+  bodies and bounded streaming responses. Reuses versions already in the workspace lockfile. No
+  hand-written HTTP parser, no `HTTP CONNECT` upgrades and no TLS interception.
 - `reqwest 0.12.28`: upstream HTTPS with rustls and bundled roots, streamed request/response
   bodies. Default features, environment proxies, redirects and decompression are disabled.
   DNS is resolved and checked by the Host, then pinned using `resolve_to_addrs` for that

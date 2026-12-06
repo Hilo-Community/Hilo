@@ -6,7 +6,7 @@ mod sign_in;
 mod tools;
 
 use connection::{Connection, Incoming, IncomingPacket, SessionPacket, Transport};
-use launch::{sandbox_spec, spawn_agent, LaunchExecutor};
+use launch::{build_egress_broker_gate, sandbox_spec, spawn_agent, LaunchExecutor};
 
 use super::{
     auth::{self, AgentCredentials, AuthMethod, AuthenticationPlan},
@@ -14,6 +14,7 @@ use super::{
     mcp_relay::{self, McpRelay},
     options::{self, AgentOption},
     protocol::*,
+    toolchain::ToolchainResolver,
 };
 use crate::{
     broker::{BrokerError, ExecutionError, ExecutionReport, ToolBroker, ToolExecutor},
@@ -41,11 +42,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AgentNetwork {
+    #[default]
     Offline,
-    ProviderOnly { destination: String },
-    Proxy { address: std::net::SocketAddr },
+    ProviderOnly {
+        destination: String,
+    },
 }
 
 pub struct AcpLaunch {
@@ -82,6 +85,8 @@ pub struct AcpHost {
     /// and the commands it asks for may read them, never write: without this the links resolve
     /// outside the sandbox and a build or a test cannot find its packages.
     pub shared_read_only_paths: Vec<PathBuf>,
+    /// Hermetic Host toolchain registry for resolving `terminal/create` short commands without `PATH`.
+    pub toolchain: Arc<ToolchainResolver>,
     pub clock: Arc<dyn Fn() -> Millis + Send + Sync>,
     pub events: EventSink,
     /// The Host's local MCP server as a standard HTTP MCP server, offered in `session/new` when
@@ -91,6 +96,11 @@ pub struct AcpHost {
     /// tools it has), sent once with the first prompt of each session. The Host's facts, not
     /// the user's words: it is never shown as part of the user's message.
     pub prompt_context: Option<String>,
+    /// Host credential vault / OS keychain used exclusively for `AgentCredentials::HostMediated`.
+    pub credentials: Option<Arc<dyn agent_gateway::credentials::HostCredentialProvider>>,
+    /// Test-only loopback socket override for mock provider servers in integration tests.
+    #[doc(hidden)]
+    pub test_mock_upstream: Option<std::net::SocketAddr>,
 }
 
 enum Control {
@@ -117,6 +127,7 @@ pub struct AcpSessionSupervisor {
     thread: Option<JoinHandle<()>>,
     permissions: Arc<Mutex<BTreeMap<String, String>>>,
     elicitation_urls: Arc<Mutex<BTreeMap<String, String>>>,
+    gateway_metrics: Option<Arc<agent_gateway::GatewayMetrics>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -140,21 +151,141 @@ impl AcpSessionSupervisor {
 
     pub fn start_with_preferences(
         mut host: AcpHost,
-        launch: AcpLaunch,
+        mut launch: AcpLaunch,
         resume_session_id: Option<String>,
         preferred_options: Vec<AcpOptionPreference>,
     ) -> Result<Self, AcpError> {
         host.gate
             .authorize(GatedCapability::WorkspaceLocalBinary)
             .map_err(|e| AcpError::Launch(e.to_string()))?;
-        if matches!(launch.credentials, AgentCredentials::HostMediated { .. }) {
-            return Err(AcpError::Launch(
-                "Host-mediated authentication requires a session proxy".into(),
-            ));
-        }
-        if let AgentNetwork::ProviderOnly { destination } = launch.network {
-            return Err(AcpError::Launch(format!("provider-only egress to {destination} cannot be enforced: sandbox-runner accepts only Denied or LocalProxyOnly; a Host destination-filtering proxy is missing")));
-        }
+
+        let (proxy_address, gateway_metrics) = match (&launch.network, &launch.credentials) {
+            (
+                AgentNetwork::Offline,
+                AgentCredentials::Unauthenticated
+                | AgentCredentials::Gateway { .. }
+                | AgentCredentials::Account { .. },
+            ) => (None, None),
+            (
+                AgentNetwork::ProviderOnly { destination },
+                AgentCredentials::HostMediated {
+                    provider_id,
+                    base_url_env,
+                    token_env,
+                    base_url_suffix,
+                },
+            ) => {
+                if !host.signed.spec.policy.network_allowed {
+                    return Err(AcpError::Launch(
+                        "LOT-013 task policy denies network egress".into(),
+                    ));
+                }
+                let provider =
+                    agent_registry::profiles::provider_profile(provider_id).ok_or_else(|| {
+                        AcpError::Launch(format!("unknown provider profile {provider_id}"))
+                    })?;
+                let validated_dest =
+                    agent_gateway::ValidatedDestination::from_contract(destination, provider)
+                        .map_err(AcpError::Launch)?;
+                let cred_provider = host.credentials.clone().ok_or_else(|| {
+                    AcpError::Launch(
+                        "Host-mediated authentication requires a HostCredentialProvider".into(),
+                    )
+                })?;
+                if base_url_env.is_empty() != token_env.is_empty()
+                    || base_url_env.len() > 8
+                    || token_env.len() > 8
+                    || base_url_env
+                        .iter()
+                        .chain(token_env.iter())
+                        .any(|var| !auth::valid_gateway_env_name(var))
+                {
+                    return Err(AcpError::Launch(
+                        "invalid gateway environment variable manifest".into(),
+                    ));
+                }
+                if let Some(suffix) = base_url_suffix.as_deref() {
+                    if !auth::valid_gateway_base_url_suffix(suffix) {
+                        return Err(AcpError::Launch("invalid gateway base URL suffix".into()));
+                    }
+                }
+                let broker_gate = build_egress_broker_gate(
+                    host.repository.clone(),
+                    host.authority.clone(),
+                    host.lease.clone(),
+                    host.signed.clone(),
+                    host.clock.clone(),
+                );
+                let mut config = agent_gateway::L7ProviderConfig::new(
+                    validated_dest,
+                    cred_provider,
+                    broker_gate,
+                );
+                if let Some(mock_addr) = host.test_mock_upstream {
+                    config = config
+                        .with_loopback_mock_for_testing(mock_addr)
+                        .map_err(|e| AcpError::Launch(e.to_string()))?;
+                }
+                let gateway = agent_gateway::AgentGateway::start(config)
+                    .map_err(|e| AcpError::Launch(e.to_string()))?;
+                let address = gateway.endpoint().address;
+                // Mandatory pre-spawn kernel network lock self-test (Invariant #4).
+                // On failure, `gateway` drops immediately here before any process is spawned.
+                host.runner
+                    .verify_local_proxy_isolation(address)
+                    .map_err(|e| {
+                        AcpError::Launch(format!("pre-spawn sandbox network self-test failed: {e}"))
+                    })?;
+
+                if host.mcp_relay.is_none() {
+                    let slot = gateway.mcp_relay();
+                    host.mcp_relay = Some(McpRelay {
+                        url: slot.url().to_owned(),
+                        authorization: slot.authorization(),
+                        install: Box::new(move |handler| slot.install(handler)),
+                    });
+                }
+
+                let mut base_url = gateway.endpoint().provider_base_url();
+                if let Some(suffix) = base_url_suffix.as_deref() {
+                    base_url.push_str(suffix);
+                }
+                let session_token = gateway.endpoint().session_token().to_owned();
+                let env_fallback = !base_url_env.is_empty();
+                for var in base_url_env.clone() {
+                    launch
+                        .environment
+                        .insert(var.into(), base_url.clone().into());
+                }
+                for var in token_env.clone() {
+                    launch
+                        .environment
+                        .insert(var.into(), session_token.clone().into());
+                }
+                launch.credentials = AgentCredentials::Gateway {
+                    protocol: provider.protocol.clone(),
+                    base_url,
+                    headers: BTreeMap::from([("x-hilo-session".into(), session_token)]),
+                    provider_name: provider.name.clone(),
+                    environment_fallback: env_fallback,
+                };
+                let metrics = gateway.metrics();
+                host.session_resources.push(Box::new(gateway));
+                (Some(address), Some(metrics))
+            }
+            (AgentNetwork::ProviderOnly { destination }, _) => {
+                return Err(AcpError::Launch(format!(
+                    "provider-only egress to {destination} requires HostMediated credentials"
+                )));
+            }
+            (_, AgentCredentials::HostMediated { .. }) => {
+                return Err(AcpError::Launch(
+                    "Host-mediated authentication requires ProviderOnly network and a session proxy"
+                        .into(),
+                ));
+            }
+        };
+
         let root = host
             .worktree_root
             .canonicalize()
@@ -167,13 +298,14 @@ impl AcpSessionSupervisor {
             host.runner.clone(),
             launch.limits,
             host.shared_read_only_paths.clone(),
+            host.toolchain.clone(),
             host.events.clone(),
         ));
         let program = launch
             .program
             .canonicalize()
             .map_err(|e| AcpError::Launch(e.to_string()))?;
-        let base_spec = sandbox_spec(&host, &launch, root, &program)?;
+        let base_spec = sandbox_spec(&host, &launch, root, &program, proxy_address)?;
         let spawned = spawn_agent(&host, &base_spec, "launch")?;
         *executor.agent.lock().expect("agent lock") = Some(spawned.child.clone());
         let (controls, control_rx) = mpsc::sync_channel(MAX_PENDING_REQUESTS);
@@ -190,6 +322,8 @@ impl AcpSessionSupervisor {
                 host,
                 worker_executor,
                 spawned.connection,
+                spawned.stderr_tail,
+                spawned.readers.into_iter().collect(),
                 SessionUi {
                     permissions: worker_permissions,
                     elicitation_urls: worker_urls,
@@ -202,9 +336,6 @@ impl AcpSessionSupervisor {
             session.preferred_options = preferred_options.into_iter().take(8).collect();
             let result = session.run(control_rx);
             session.finish(result);
-            for reader in spawned.readers {
-                let _ = reader.join();
-            }
         });
         Ok(Self {
             login_terminal,
@@ -214,6 +345,7 @@ impl AcpSessionSupervisor {
             thread: Some(thread),
             permissions,
             elicitation_urls,
+            gateway_metrics,
         })
     }
 
@@ -345,6 +477,9 @@ impl AcpSessionSupervisor {
     pub fn process_ids(&self) -> Vec<u32> {
         self.executor.process_ids()
     }
+    pub fn gateway_metrics(&self) -> Option<agent_gateway::GatewaySnapshot> {
+        self.gateway_metrics.as_ref().map(|m| m.snapshot())
+    }
 }
 impl Drop for AcpSessionSupervisor {
     fn drop(&mut self) {
@@ -377,7 +512,8 @@ struct Session {
     login_size: Option<(u16, u16)>,
     login_terminal: Arc<Mutex<Option<Box<dyn sandbox_runner::SandboxedTerminal>>>>,
     login_input: Option<ChildInput>,
-    restart_readers: Vec<JoinHandle<()>>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
+    readers: Vec<JoinHandle<()>>,
     terminal_authenticated: bool,
     host: AcpHost,
     executor: Arc<AgentToolExecutor>,
@@ -407,10 +543,13 @@ struct Session {
     credentials: AgentCredentials,
 }
 impl Session {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         mut host: AcpHost,
         executor: Arc<AgentToolExecutor>,
         connection: Connection,
+        stderr_tail: Arc<Mutex<Vec<u8>>>,
+        readers: Vec<JoinHandle<()>>,
         ui: SessionUi,
         credentials: AgentCredentials,
         base_spec: SandboxSpec,
@@ -441,7 +580,8 @@ impl Session {
             login_size: None,
             login_terminal: ui.login_terminal,
             login_input: None,
-            restart_readers: vec![],
+            stderr_tail,
+            readers,
             terminal_authenticated: matches!(
                 &credentials,
                 AgentCredentials::Account {
@@ -474,6 +614,38 @@ impl Session {
             credentials,
         }
     }
+    fn sanitized_stderr_excerpt(&self) -> Option<String> {
+        let raw = self.stderr_tail.lock().ok()?.clone();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut text = strip_ansi(&String::from_utf8_lossy(&raw));
+        if let AgentCredentials::Gateway { headers, .. } = &self.credentials {
+            for value in headers.values() {
+                if value.len() >= 8 {
+                    text = text.replace(value.as_str(), "[redacted]");
+                }
+            }
+        }
+        let cleaned = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() {
+            return None;
+        }
+        const MAX_CHARS: usize = 240;
+        if cleaned.chars().count() > MAX_CHARS {
+            let truncated: String = cleaned.chars().take(MAX_CHARS).collect();
+            Some(format!("{truncated}…"))
+        } else {
+            Some(cleaned)
+        }
+    }
+
     /// Ends the session after its loop returned: stops what is still running, then records how
     /// the task ended and tells the panel.
     fn finish(mut self, result: Result<(), AcpError>) {
@@ -481,7 +653,7 @@ impl Session {
         let cancelled = self.executor.cancelled.load(Ordering::SeqCst);
         self.executor.stop();
         self.stop_terminal();
-        for reader in self.restart_readers.drain(..) {
+        for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
         // Every intent was recorded by the broker. Unknown outcomes stay recorded for
@@ -500,10 +672,11 @@ impl Session {
             TaskState::Cancelled
         };
         // Ending between turns is ordinary (the chat reconnects on its next message); ending in
-        // the middle of one, or with an error, is a failure the user must see.
+        // the middle of one, before the session became ready, or with an error, is a failure the
+        // user must see.
         let interrupted = self.prompt_active && !cancelled;
         let failed = result.is_err() || interrupted;
-        let reason = result.err().map_or_else(
+        let mut reason = result.err().map_or_else(
             || {
                 if cancelled {
                     "Session stopped".into()
@@ -515,6 +688,13 @@ impl Session {
             },
             |e| e.to_string(),
         );
+        if failed {
+            if let Some(detail) = self.sanitized_stderr_excerpt() {
+                if !reason.contains(&detail) {
+                    reason = format!("{reason}: {detail}");
+                }
+            }
+        }
         if let Err(error) =
             self.host
                 .repository
@@ -682,7 +862,14 @@ impl Session {
                     self.message(packet)?;
                     deadline = Instant::now() + timeout;
                 }
-                Incoming::Closed => return Ok(()),
+                Incoming::Closed => {
+                    if (self.session_id.is_none() || self.preparing_session)
+                        && !self.executor.cancelled.load(Ordering::SeqCst)
+                    {
+                        return Err(bad("Agent exited before becoming ready"));
+                    }
+                    return Ok(());
+                }
                 Incoming::Idle => {}
             }
         }
@@ -783,6 +970,9 @@ impl Session {
         self.permissions.lock().expect("permissions lock").clear();
         let pending = std::mem::take(&mut self.pending);
         for (id, item) in pending {
+            if let Some(call) = item.call.as_ref() {
+                self.executor.clear_resolved(&call.idempotency_key);
+            }
             let result = if item.call.is_none() {
                 Ok(json!({"outcome":{"outcome":"cancelled"}}))
             } else {
@@ -1020,6 +1210,44 @@ impl Session {
             Err(reason) => self.reply(&message, Err(reason)),
         }
     }
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn tool_call(

@@ -385,10 +385,39 @@
         "google": ["COPILOT_PROVIDER_BASE_URL"]
       },
       "tokenVariables": {
-        "github": ["COPILOT_GITHUB_TOKEN"],
+        "github": ["COPILOT_PROVIDER_API_KEY"],
         "openai": ["COPILOT_PROVIDER_API_KEY"],
         "anthropic": ["COPILOT_PROVIDER_API_KEY"],
         "google": ["COPILOT_PROVIDER_API_KEY"]
+      },
+      "providerBaseUrlSuffixes": {
+        "google": "/v1beta"
+      },
+      "providerEnvironment": {
+        "github": {
+          "COPILOT_OFFLINE": "true",
+          "COPILOT_PROVIDER_TYPE": "openai",
+          "COPILOT_MODEL": "gpt-4.1",
+          "COPILOT_PROVIDER_VISION": "true"
+        },
+        "openai": {
+          "COPILOT_OFFLINE": "true",
+          "COPILOT_PROVIDER_TYPE": "openai",
+          "COPILOT_MODEL": "gpt-4.1",
+          "COPILOT_PROVIDER_VISION": "true"
+        },
+        "anthropic": {
+          "COPILOT_OFFLINE": "true",
+          "COPILOT_PROVIDER_TYPE": "anthropic",
+          "COPILOT_MODEL": "claude-sonnet-4-20250514",
+          "COPILOT_PROVIDER_VISION": "true"
+        },
+        "google": {
+          "COPILOT_OFFLINE": "true",
+          "COPILOT_PROVIDER_TYPE": "google",
+          "COPILOT_MODEL": "gemini-2.5-flash",
+          "COPILOT_PROVIDER_VISION": "true"
+        }
       },
       "accountMethods": ["copilot-login"]
     },

@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
-use crate::acl::Grant;
+use crate::acl::{is_owned_by_current_user, verify_appcontainer_read_execute, Grant};
 use crate::command_line::{build_command_line, build_environment_block};
 use crate::container::Container;
 use crate::job::{Job, KILLED_EXIT_CODE};
@@ -58,6 +58,13 @@ pub struct LaunchConfig {
     pub limits: JobLimits,
     /// Name of the per-run AppContainer profile: unique, 1 to 64 of `[A-Za-z0-9._-]`.
     pub container_name: String,
+    /// Optional private scratch directory purged on crash recovery.
+    pub scratch_dir: Option<PathBuf>,
+    /// When `Some(port)`, locks this AppContainer SID in dynamic WFP to `127.0.0.1:<port>`
+    /// through `hilo-netguard` before `CreateProcessW` (fails closed if unreachable/rejected).
+    pub loopback_proxy_port: Option<u16>,
+    /// Optional Named Pipe override for `hilo-netguard` (`None` uses `DEFAULT_PIPE_NAME`).
+    pub netguard_pipe: Option<OsString>,
     /// Whether the Host writes to the process; otherwise its stdin is at end of file.
     pub stdin_piped: bool,
 }
@@ -97,18 +104,22 @@ pub struct Process {
     changes: Mutex<Option<Changes>>,
 }
 
-/// What a run changed outside its process, undone when dropped: the access granted to
-/// directories, then the profile. The journal entry is removed only if all of it was undone;
-/// otherwise the next recovery tries again.
+/// What a run changed outside its process, undone when dropped: `hilo-netguard` loopback/WFP
+/// lease first, then directory ACL grants, then the AppContainer profile. The journal entry is
+/// removed only if all ACL and profile changes were undone; otherwise the next recovery retries.
 #[derive(Debug, Default)]
-struct Changes {
+pub(crate) struct Changes {
     journal: Option<JournalEntry>,
     container: Option<Container>,
+    netguard: Option<hilo_netguard::client::NetguardSession>,
     grants: Vec<Grant>,
 }
 
 impl Drop for Changes {
     fn drop(&mut self) {
+        if let Some(netguard) = self.netguard.take() {
+            let _ = netguard.close();
+        }
         let mut undone = true;
         for grant in self.grants.drain(..) {
             undone &= grant.revoke().is_ok();
@@ -164,13 +175,13 @@ fn keep_private(handle: &OwnedHandle) -> io::Result<()> {
 }
 
 /// The attribute list of `CreateProcessW`, deleted when dropped.
-struct AttributeList {
+pub(crate) struct AttributeList {
     /// `u64` units, so that the buffer is aligned for the pointers the list stores.
     buffer: Vec<u64>,
 }
 
 impl AttributeList {
-    fn new(count: u32) -> io::Result<Self> {
+    pub(crate) fn new(count: u32) -> io::Result<Self> {
         let mut size = 0usize;
         // SAFETY: the documented way to ask for the size: a null list. The call reports an
         // insufficient buffer, which is expected, and fills `size`.
@@ -187,7 +198,7 @@ impl AttributeList {
         Ok(Self { buffer })
     }
 
-    fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+    pub(crate) fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.buffer.as_mut_ptr().cast()
     }
 
@@ -196,7 +207,7 @@ impl AttributeList {
     /// # Safety
     /// `value` must point to a `T` of the type `attribute` expects, and stay valid and unmoved
     /// until `CreateProcessW` has returned: the list stores the pointer, not a copy.
-    unsafe fn set<T>(&mut self, attribute: u32, value: *const T) -> io::Result<()> {
+    pub(crate) unsafe fn set<T>(&mut self, attribute: u32, value: *const T) -> io::Result<()> {
         // SAFETY: the list was initialised by `new`; the caller guarantees `value`.
         check_bool(unsafe {
             UpdateProcThreadAttribute(
@@ -205,6 +216,31 @@ impl AttributeList {
                 attribute as usize,
                 value.cast::<c_void>(),
                 mem::size_of::<T>(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        })
+    }
+
+    /// Attaches a pseudoconsole (`HPCON` is passed by value as `lpValue`, not by reference).
+    ///
+    /// # Safety
+    /// `hpc` must be a live `HPCON` returned by `CreatePseudoConsole` that stays open until
+    /// `CreateProcessW` has returned.
+    pub(crate) unsafe fn set_pseudoconsole(
+        &mut self,
+        hpc: windows_sys::Win32::System::Console::HPCON,
+    ) -> io::Result<()> {
+        let ptr = self.as_mut_ptr();
+        // SAFETY: the list was initialised by `new`; the caller guarantees `hpc` is a live
+        // `HPCON` outliving `CreateProcessW`, passed by value per the Win32 ConPTY contract.
+        check_bool(unsafe {
+            UpdateProcThreadAttribute(
+                ptr,
+                0,
+                windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                hpc as *const c_void,
+                mem::size_of::<windows_sys::Win32::System::Console::HPCON>(),
                 ptr::null_mut(),
                 ptr::null(),
             )
@@ -239,20 +275,50 @@ fn check_config(config: &LaunchConfig) -> io::Result<()> {
     Ok(())
 }
 
+enum ReadGrantKind {
+    UserOwned { path: PathBuf, shallow: bool },
+    ExternalVerified { path: PathBuf },
+}
+
 /// AppContainer access is grant-gated: a deny on the package SID cannot carve a hole
-/// in a recursive allow. Split shares around exclusions, granting their ancestors
-/// only on the directory itself. Every resulting ACL mutation is journaled.
-fn read_grants(config: &LaunchConfig) -> io::Result<Vec<(PathBuf, bool)>> {
+/// in a recursive allow. User-owned shares are split around exclusions and journaled;
+/// non-user-owned system directories are never passed to `SetNamedSecurityInfoW` and are
+/// instead verified read-only for AppContainer read/execute access (fail-closed).
+fn read_grants(config: &LaunchConfig) -> io::Result<Vec<ReadGrantKind>> {
     let denied = config
         .denied_read_paths
         .iter()
         .map(std::fs::canonicalize)
         .collect::<io::Result<Vec<_>>>()?;
-    for writable in &config.writable_dirs {
-        let writable = std::fs::canonicalize(writable)?;
+    let writable_canon = config
+        .writable_dirs
+        .iter()
+        .map(std::fs::canonicalize)
+        .collect::<io::Result<Vec<_>>>()?;
+    for denied_path in &denied {
+        if !is_owned_by_current_user(denied_path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "a forbidden read path is not owned by the current user: {}",
+                    denied_path.display()
+                ),
+            ));
+        }
+    }
+    for writable in &writable_canon {
+        if !is_owned_by_current_user(writable)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "a writable share is not owned by the current user: {}",
+                    writable.display()
+                ),
+            ));
+        }
         if denied
             .iter()
-            .any(|path| path.starts_with(&writable) || writable.starts_with(path))
+            .any(|path| path.starts_with(writable) || writable.starts_with(path))
         {
             return Err(invalid_input(
                 "a writable share overlaps a forbidden read path",
@@ -269,6 +335,23 @@ fn read_grants(config: &LaunchConfig) -> io::Result<Vec<(PathBuf, bool)>> {
         if denied.iter().any(|denied| path.starts_with(denied)) {
             continue;
         }
+        if !is_owned_by_current_user(&path)? {
+            if denied.iter().any(|denied| denied.starts_with(&path)) {
+                return Err(invalid_input(
+                    "a non-user-owned directory cannot contain forbidden worktree paths",
+                ));
+            }
+            if writable_canon
+                .iter()
+                .any(|writable| writable.starts_with(&path) || path.starts_with(writable))
+            {
+                return Err(invalid_input(
+                    "a writable share overlaps a non-user-owned read-only directory",
+                ));
+            }
+            grants.push(ReadGrantKind::ExternalVerified { path });
+            continue;
+        }
         let shallow = denied.iter().any(|denied| denied.starts_with(&path));
         if shallow {
             // Check before walking: reparse points must never widen the share.
@@ -277,7 +360,7 @@ fn read_grants(config: &LaunchConfig) -> io::Result<Vec<(PathBuf, bool)>> {
                 pending.push(entry?.path());
             }
         }
-        grants.push((path, shallow));
+        grants.push(ReadGrantKind::UserOwned { path, shallow });
     }
     Ok(grants)
 }
@@ -305,11 +388,19 @@ fn pipes() -> io::Result<Pipes> {
     })
 }
 
-/// Starts `config.program` inside a fresh AppContainer and Job Object.
-///
-/// The process is created suspended, placed in the job, then resumed: it never runs outside the
-/// job. It inherits nothing from the Host but its three pipes.
-pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
+/// Validated buffers, journaled ACL grants, AppContainer SID and Job Object prepared before
+/// `CreateProcessW`. Dropping `changes` on any launch failure rolls everything back cleanly.
+pub(crate) struct PreparedContainer {
+    pub(crate) program: Vec<u16>,
+    pub(crate) command_line: Vec<u16>,
+    pub(crate) cwd: Vec<u16>,
+    pub(crate) environment: Vec<u16>,
+    pub(crate) sid: Arc<crate::container::Sid>,
+    pub(crate) job: Arc<Job>,
+    pub(crate) changes: Changes,
+}
+
+pub(crate) fn prepare_container(config: &LaunchConfig) -> io::Result<PreparedContainer> {
     check_config(config)?;
     let read_grants = read_grants(config)?;
     let program = wide_nul(config.program.as_os_str())?;
@@ -330,7 +421,10 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
     let changed_paths: Vec<_> = config
         .writable_dirs
         .iter()
-        .chain(read_grants.iter().map(|(path, _)| path))
+        .chain(read_grants.iter().filter_map(|grant| match grant {
+            ReadGrantKind::UserOwned { path, .. } => Some(path),
+            ReadGrantKind::ExternalVerified { .. } => None,
+        }))
         .chain(&config.denied_read_paths)
         .cloned()
         .collect();
@@ -338,6 +432,7 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
         &config.journal_dir,
         &config.container_name,
         &changed_paths,
+        config.scratch_dir.as_deref(),
     )?);
     let container = changes
         .container
@@ -348,13 +443,20 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
         changes.grants.push(Grant::prepare(dir, &sid)?);
         changes.grants[index].full_access()?;
     }
-    for (dir, shallow) in &read_grants {
-        let index = changes.grants.len();
-        changes.grants.push(Grant::prepare(dir, &sid)?);
-        if *shallow {
-            changes.grants[index].read_only_shallow()?;
-        } else {
-            changes.grants[index].read_only()?;
+    for grant in &read_grants {
+        match grant {
+            ReadGrantKind::UserOwned { path, shallow } => {
+                let index = changes.grants.len();
+                changes.grants.push(Grant::prepare(path, &sid)?);
+                if *shallow {
+                    changes.grants[index].read_only_shallow()?;
+                } else {
+                    changes.grants[index].read_only()?;
+                }
+            }
+            ReadGrantKind::ExternalVerified { path } => {
+                verify_appcontainer_read_execute(path, &sid)?;
+            }
         }
     }
     for path in &config.denied_read_paths {
@@ -362,12 +464,43 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
         changes.grants.push(Grant::prepare(path, &sid)?);
         changes.grants[index].deny_read()?;
     }
+    if let Some(port) = config.loopback_proxy_port {
+        if port == 0 {
+            return Err(invalid_input("loopback proxy port must be non-zero"));
+        }
+        let pipe = config
+            .netguard_pipe
+            .as_deref()
+            .unwrap_or_else(|| OsStr::new(hilo_netguard::protocol::DEFAULT_PIPE_NAME));
+        let sid_bytes = sid.to_bytes()?;
+        // Mandatory fail-closed lock in `hilo-netguard` strictly BEFORE `CreateProcessW`.
+        changes.netguard = Some(hilo_netguard::client::NetguardSession::open(
+            pipe, &sid_bytes, port,
+        )?);
+    }
     let job = Arc::new(Job::create(&config.limits)?);
+    Ok(PreparedContainer {
+        program,
+        command_line,
+        cwd,
+        environment,
+        sid,
+        job,
+        changes,
+    })
+}
+
+/// Starts `config.program` inside a fresh AppContainer and Job Object.
+///
+/// The process is created suspended, placed in the job, then resumed: it never runs outside the
+/// job. It inherits nothing from the Host but its three pipes.
+pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
+    let mut prepared = prepare_container(config)?;
     let pipes = pipes()?;
 
     let inherited = pipes.child.each_ref().map(AsRawHandle::as_raw_handle);
     let capabilities = SECURITY_CAPABILITIES {
-        AppContainerSid: sid.as_ptr(),
+        AppContainerSid: prepared.sid.as_ptr(),
         Capabilities: ptr::null_mut(),
         CapabilityCount: 0,
         Reserved: 0,
@@ -399,8 +532,8 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
     // is in the job.
     check_bool(unsafe {
         CreateProcessW(
-            program.as_ptr(),
-            command_line.as_mut_ptr(),
+            prepared.program.as_ptr(),
+            prepared.command_line.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
             1,
@@ -408,8 +541,8 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
                 | CREATE_SUSPENDED
                 | CREATE_UNICODE_ENVIRONMENT
                 | CREATE_NO_WINDOW,
-            environment.as_ptr().cast(),
-            cwd.as_ptr(),
+            prepared.environment.as_ptr().cast(),
+            prepared.cwd.as_ptr(),
             ptr::from_ref(&startup).cast::<STARTUPINFOW>(),
             &mut info,
         )
@@ -417,15 +550,11 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
     // Take ownership of both handles before anything else can fail.
     let handle = owned_handle(info.hProcess);
     let thread = owned_handle(info.hThread);
-    let process = Process {
-        handle: handle?,
-        pid: info.dwProcessId,
-        job,
-        changes: Mutex::new(Some(changes)),
-    };
+    let process =
+        Process::new_supervised(handle?, info.dwProcessId, prepared.job, prepared.changes);
     // From here, an error drops `process`, which kills the still-suspended process.
     let thread = thread?;
-    process.job.assign(&process.handle)?;
+    process.assign_to_job()?;
     // SAFETY: `thread` is the live primary thread of the suspended process.
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         return Err(io::Error::last_os_error());
@@ -442,6 +571,24 @@ pub fn spawn(config: &LaunchConfig) -> io::Result<Spawned> {
 }
 
 impl Process {
+    pub(crate) fn new_supervised(
+        handle: OwnedHandle,
+        pid: u32,
+        job: Arc<Job>,
+        changes: Changes,
+    ) -> Self {
+        Self {
+            handle,
+            pid,
+            job,
+            changes: Mutex::new(Some(changes)),
+        }
+    }
+
+    pub(crate) fn assign_to_job(&self) -> io::Result<()> {
+        self.job.assign(&self.handle)
+    }
+
     /// The process id.
     #[must_use]
     pub fn id(&self) -> u32 {

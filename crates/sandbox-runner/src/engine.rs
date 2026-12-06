@@ -44,6 +44,21 @@ pub trait OsSandboxEngine: Send + Sync + 'static {
     /// after the fact (a log, a trace) collects them here and records them in `audit`. It must
     /// not block: start a thread for slow work. The default reports nothing.
     fn collect_denials(&self, _run: &RunInfo, _audit: Arc<dyn AuditSink>) {}
+
+    /// Whether this engine provides an isolated interactive PTY for one-shot CLI sign-in
+    /// (`SandboxedTerminal`), strictly decoupled from ACP stdio and `terminal/create`.
+    fn supports_interactive_terminal(&self) -> bool {
+        false
+    }
+
+    /// Proves dynamically on this Host that `NetworkPolicy::LocalProxyOnly(allowed_proxy)` permits
+    /// outbound TCP to `allowed_proxy` (`127.0.0.1:<port>`) while blocking outbound TCP to any
+    /// other port (`127.0.0.1:<other_port>`). Default is fail-closed.
+    fn verify_local_proxy(&self, _allowed_proxy: std::net::SocketAddr) -> Result<(), SandboxError> {
+        Err(SandboxError::NetworkPolicyNotEnforceable {
+            engine: self.capabilities().name,
+        })
+    }
 }
 
 /// How a prepared run is started.

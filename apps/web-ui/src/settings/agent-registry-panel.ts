@@ -1,6 +1,6 @@
 import type { PromptInput } from "@hilo/editor-cm6";
 import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
-import { AgentUnlinkPanel } from "./agent-account-panel.js";
+import { AgentAccountPanel, AgentUnlinkPanel } from "./agent-account-panel.js";
 import { SPINNER_ICON, agentMark } from "./agent-marks.js";
 import {
   type AgentRegistryHost,
@@ -52,7 +52,10 @@ export class AgentRegistryPanel {
     this.closeMenu();
     this.list.querySelector<HTMLElement>(`[data-key="${id}:more"]`)?.focus();
   };
-  private readonly accounts = new Map<string, AgentUnlinkPanel>();
+  private readonly accounts = new Map<
+    string,
+    { kind: "account"; panel: AgentAccountPanel } | { kind: "unlink"; panel: AgentUnlinkPanel }
+  >();
 
   constructor(
     doc: Document,
@@ -280,31 +283,72 @@ export class AgentRegistryPanel {
     }
     card.append(actions);
     if (installed && this.host.account) {
-      more.unshift(
-        this.button(
-          text.unlink,
-          uiText.unlinkAgent(installed.name),
-          `${agent.id}:unlink`,
-          () => {
-            const open = this.accounts.get(installed.id);
-            if (open) {
-              open.dispose();
-              this.accounts.delete(installed.id);
-            } else if (this.host.account) {
-              const close = () => {
-                panel.dispose();
-                this.accounts.delete(installed.id);
-              };
-              const panel = new AgentUnlinkPanel(doc, this.host.account, installed, close);
-              this.accounts.set(installed.id, panel);
-              card.append(panel.element);
+      const accountHost = this.host.account;
+      const openEntry = this.accounts.get(installed.id);
+      const notifyMutated = () => {
+        for (const [id, entry] of this.accounts) {
+          if (id !== installed.id && entry.kind === "account") entry.panel.reload();
+        }
+      };
+      const accountButton = this.button(
+        text.account,
+        uiText.accountAgent(installed.name),
+        `${agent.id}:account`,
+        () => {
+          const current = this.accounts.get(installed.id);
+          if (current) {
+            current.panel.dispose();
+            this.accounts.delete(installed.id);
+            if (current.kind === "account") {
+              this.render();
+              return;
             }
-          },
-          { disabled: busy },
-        ),
+          }
+          const close = () => {
+            panel.dispose();
+            if (this.accounts.get(installed.id)?.panel === panel) {
+              this.accounts.delete(installed.id);
+              this.render();
+            }
+          };
+          const panel = new AgentAccountPanel(doc, accountHost, installed, close, notifyMutated);
+          this.accounts.set(installed.id, { kind: "account", panel });
+          this.render();
+        },
+        { disabled: busy },
       );
-      const account = this.accounts.get(installed.id);
-      if (account) card.append(account.element);
+      accountButton.setAttribute("aria-expanded", String(openEntry?.kind === "account"));
+      const unlinkButton = this.button(
+        text.unlink,
+        uiText.unlinkAgent(installed.name),
+        `${agent.id}:unlink`,
+        () => {
+          const current = this.accounts.get(installed.id);
+          if (current) {
+            current.panel.dispose();
+            this.accounts.delete(installed.id);
+            if (current.kind === "unlink") {
+              this.render();
+              return;
+            }
+          }
+          const close = () => {
+            panel.dispose();
+            if (this.accounts.get(installed.id)?.panel === panel) {
+              this.accounts.delete(installed.id);
+              this.render();
+            }
+          };
+          const panel = new AgentUnlinkPanel(doc, accountHost, installed, close, notifyMutated);
+          this.accounts.set(installed.id, { kind: "unlink", panel });
+          this.render();
+        },
+        { disabled: busy },
+      );
+      unlinkButton.setAttribute("aria-expanded", String(openEntry?.kind === "unlink"));
+      actions.append(accountButton);
+      more.unshift(unlinkButton);
+      if (openEntry) card.append(openEntry.panel.element);
     }
     if (more.length) actions.append(this.moreMenu(agent.id, agent.name, more));
     return card;
@@ -388,7 +432,7 @@ export class AgentRegistryPanel {
     const rows = visibleRows(state);
     for (const [id, account] of this.accounts) {
       if (!state.installed.some((agent) => agent.id === id)) {
-        account.dispose();
+        account.panel.dispose();
         this.accounts.delete(id);
       }
     }
@@ -437,7 +481,7 @@ export class AgentRegistryPanel {
 
   destroy(): void {
     this.closeMenu();
-    for (const account of this.accounts.values()) account.dispose();
+    for (const account of this.accounts.values()) account.panel.dispose();
     this.accounts.clear();
     this.search.destroy();
     this.unsubscribe();

@@ -1,6 +1,6 @@
 //! Host-side account configuration. The webview never receives provider keys or session tokens.
 use crate::state::DesktopAppState;
-use agent_gateway::{AgentGateway, GatewayMode};
+use agent_gateway::credentials::{CredentialError, HostCredential, HostCredentialProvider};
 use agent_registry::{
     accounts::{AccountMode, AccountPreferences},
     private_home::PrivateAgentHome,
@@ -14,6 +14,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tauri::{Emitter, Manager};
 use zeroize::Zeroizing;
@@ -34,6 +35,7 @@ pub struct AgentAccountStatus {
     auth_methods: Vec<serde_json::Value>,
     known_profile: bool,
     runtime_notes: Vec<String>,
+    netguard_can_start: bool,
 }
 
 #[tauri::command]
@@ -51,7 +53,9 @@ pub async fn agent_account_status_command(
             .account(&launch.installation_id)
             .map_err(|e| e.to_string())?;
         let profile = agent_profile(&agent_id);
-        let runtime_notes = profile
+        // Only Windows appends the netguard note below.
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut runtime_notes: Vec<String> = profile
             .runtimes
             .iter()
             .filter(|runtime| {
@@ -60,6 +64,21 @@ pub async fn agent_account_status_command(
             })
             .map(|runtime| runtime.reason.clone())
             .collect();
+        #[allow(unused_mut)]
+        let mut netguard_can_start = false;
+        #[cfg(windows)]
+        if !profile.providers.is_empty() {
+            let netguard_ready = sandbox_runner::AppContainerEngine::for_current_user()
+                .is_ok_and(|engine| {
+                    sandbox_runner::OsSandboxEngine::capabilities(&engine).supports_local_proxy
+                });
+            if !netguard_ready {
+                netguard_can_start = true;
+                runtime_notes.push(
+                    "Windows sandbox network service (hilo-netguard) is not running: API keys can be verified and saved here, but starting an online sandboxed agent session requires hilo-netguard (or Offline mode).".into(),
+                );
+            }
+        }
         let providers = profile
             .providers
             .iter()
@@ -78,10 +97,32 @@ pub async fn agent_account_status_command(
             auth_methods: account.auth_methods,
             known_profile: !profile.providers.is_empty(),
             runtime_notes,
+            netguard_can_start,
         })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn agent_netguard_start_command(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let engine = sandbox_runner::AppContainerEngine::for_current_user()
+                .map_err(|e| e.to_string())?;
+            engine.start_netguard().map_err(|e| e.to_string())?;
+            let _ = app.emit("agent-registry-changed", ());
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("hilo-netguard is only supported on Windows.".into())
+    }
 }
 
 #[tauri::command]
@@ -92,16 +133,38 @@ pub async fn agent_provider_key_command(
 ) -> Result<(), String> {
     // Wrap immediately: no logs, state snapshots, return payloads, or file persistence.
     let key = key.map(Zeroizing::new);
-    tauri::async_runtime::spawn_blocking(move || {
-        match key {
-            Some(key) => agent_gateway::credentials::store_key(&provider, key)?,
-            None => agent_gateway::credentials::remove_key(&provider)?,
+    match key {
+        Some(key) => {
+            agent_gateway::verify_provider_key(&provider, &key).await?;
+            let provider_for_store = provider.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                agent_gateway::credentials::store_key(&provider_for_store, key)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
         }
-        let _ = app.emit("agent-registry-changed", ());
-        Ok(())
+        None => {
+            tauri::async_runtime::spawn_blocking(move || {
+                agent_gateway::credentials::remove_key(&provider)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+    }
+    let _ = app.emit("agent-registry-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_provider_key_test_command(provider: String) -> Result<(), String> {
+    let provider_for_read = provider.clone();
+    let key = tauri::async_runtime::spawn_blocking(move || {
+        agent_gateway::credentials::read_key(&provider_for_read)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??
+    .ok_or_else(|| String::from("No saved API key found in OS credential store."))?;
+    agent_gateway::verify_provider_key(&provider, &key).await
 }
 
 #[tauri::command]
@@ -202,10 +265,6 @@ pub async fn agent_account_sign_out_command(
     .map_err(|e| e.to_string())?
 }
 
-/// The system certificate bundle, readable inside the macOS sandbox.
-#[cfg(target_os = "macos")]
-const MACOS_CA_BUNDLE: &str = "/private/etc/ssl/cert.pem";
-
 /// What the Host sets up so an agent can sign in through the user's browser from the sandbox.
 struct BrowserLogin {
     ports: Vec<u16>,
@@ -293,6 +352,25 @@ fn browser_login_support(
     }))
 }
 
+struct ReaderCredentialProvider<F> {
+    read_key: F,
+}
+
+impl<F> HostCredentialProvider for ReaderCredentialProvider<F>
+where
+    F: Fn(&str) -> Result<Option<Zeroizing<String>>, String> + Send + Sync,
+{
+    fn resolve_credential(&self, provider_id: &str) -> Result<HostCredential, CredentialError> {
+        let profile = provider_profile(provider_id)
+            .ok_or_else(|| CredentialError::UnknownProvider(provider_id.into()))?;
+        match (self.read_key)(provider_id) {
+            Ok(Some(secret)) => HostCredential::from_secret(profile, secret),
+            Ok(None) => Err(CredentialError::NotFound(provider_id.into())),
+            Err(reason) => Err(CredentialError::StoreUnavailable(reason)),
+        }
+    }
+}
+
 pub(super) struct AgentRuntime {
     pub home: PathBuf,
     pub preference_domains: Vec<String>,
@@ -309,7 +387,7 @@ pub(super) struct AgentRuntime {
     pub environment: BTreeMap<OsString, OsString>,
     pub credentials: AgentCredentials,
     pub network: AgentNetwork,
-    pub gateway: Option<AgentGateway>,
+    pub credential_provider: Option<Arc<dyn HostCredentialProvider>>,
 }
 
 pub(super) fn runtime(
@@ -335,9 +413,9 @@ pub(super) fn runtime_with_key_reader(
     agent_id: &str,
     launch: &LaunchCommand,
     preferences: &AccountPreferences,
-    account_authenticated: bool,
+    _account_authenticated: bool,
     toolchains: HostToolchains,
-    read_key: impl Fn(&str) -> Result<Option<Zeroizing<String>>, String>,
+    read_key: impl Fn(&str) -> Result<Option<Zeroizing<String>>, String> + Send + Sync + 'static,
 ) -> Result<AgentRuntime, String> {
     let profile = agent_profile(agent_id);
     let home = PrivateAgentHome::open(app_data, &launch.installation_id, &profile)
@@ -407,39 +485,45 @@ pub(super) fn runtime_with_key_reader(
     } else {
         None
     };
-    let (credentials, gateway) = match preferences.mode {
-        AccountMode::Offline => (AgentCredentials::Unauthenticated, None),
+    let (credentials, network, credential_provider) = match preferences.mode {
+        AccountMode::Offline => (
+            AgentCredentials::Unauthenticated,
+            AgentNetwork::Offline,
+            None,
+        ),
         AccountMode::ApiKey | AccountMode::Auto if key.is_some() => {
             let provider = provider.ok_or("Choose an approved provider in Settings")?;
-            let gateway = AgentGateway::start(GatewayMode::Key {
-                provider: provider.clone(),
-                key: key.ok_or("Provider key is missing")?,
-            })
-            .map_err(|e| e.to_string())?;
-            let endpoint = gateway.endpoint();
-            let fallback = match (
+            drop(key);
+            if let Some(provider_env) = profile.provider_environment.get(&provider.id) {
+                for (env_key, env_value) in provider_env {
+                    environment.insert(env_key.into(), env_value.into());
+                }
+            }
+            let (base_url_env, token_env) = match (
                 profile.base_url_variables.get(&provider.id),
                 profile.token_variables.get(&provider.id),
             ) {
-                (Some(base), Some(token)) => {
-                    for variable in base {
-                        environment.insert(variable.into(), endpoint.base_url().into());
-                    }
-                    for variable in token {
-                        environment.insert(variable.into(), endpoint.token.clone().into());
-                    }
-                    true
+                (Some(base), Some(token)) if !base.is_empty() && !token.is_empty() => {
+                    (base.clone(), token.clone())
                 }
-                _ => false,
+                _ => (Vec::new(), Vec::new()),
             };
-            let credentials = AgentCredentials::Gateway {
-                protocol: provider.protocol.clone(),
-                base_url: endpoint.base_url(),
-                headers: BTreeMap::from([("x-hilo-session".into(), endpoint.token.clone())]),
-                provider_name: provider.name.clone(),
-                environment_fallback: fallback,
+            let base_url_suffix = profile
+                .provider_base_url_suffixes
+                .get(&provider.id)
+                .cloned();
+            let credentials = AgentCredentials::HostMediated {
+                provider_id: provider.id.clone(),
+                base_url_env,
+                token_env,
+                base_url_suffix,
             };
-            (credentials, Some(gateway))
+            let network = AgentNetwork::ProviderOnly {
+                destination: provider.upstream.clone(),
+            };
+            let cred_provider: Arc<dyn HostCredentialProvider> =
+                Arc::new(ReaderCredentialProvider { read_key });
+            (credentials, network, Some(cred_provider))
         }
         AccountMode::ApiKey => {
             return Err("Save a provider API key in Settings before starting this agent".into())
@@ -449,52 +533,18 @@ pub(super) fn runtime_with_key_reader(
                 .map(|provider| provider.account_hosts.clone())
                 .unwrap_or_default();
             hosts.extend(preferences.extra_allowed_hosts.iter().cloned());
-            hosts.sort();
-            hosts.dedup();
             if hosts.is_empty() {
-                return Err("Network is denied for this unknown agent: its sign-in hosts have not been reviewed".into());
+                return Err(
+                    "Network is denied for this unknown agent: its sign-in hosts have not been reviewed"
+                        .into(),
+                );
             }
-            let gateway = AgentGateway::start(GatewayMode::Account {
-                allowed_hosts: hosts.clone(),
-            })
-            .map_err(|e| e.to_string())?;
-            for key in [
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "ALL_PROXY",
-                "http_proxy",
-                "https_proxy",
-                "all_proxy",
-            ] {
-                environment.insert(key.into(), gateway.endpoint().proxy_url().into());
-            }
-            // Explicitly clear proxy bypass lists. The OS still denies direct network access.
-            environment.insert("NO_PROXY".into(), "".into());
-            environment.insert("no_proxy".into(), "".into());
-            environment.insert("NODE_USE_ENV_PROXY".into(), "1".into());
-            // macOS: TLS clients that use the platform verifier need trustd and securityd (the
-            // keychain daemon), which the sandbox does not expose. Point them at the system's
-            // certificate bundle instead (readable in the sandbox): no keychain access needed.
-            #[cfg(target_os = "macos")]
-            for key in ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"] {
-                environment.insert(key.into(), MACOS_CA_BUNDLE.into());
-            }
-            (
-                AgentCredentials::Account {
-                    use_stored_credentials: account_authenticated,
-                    method_id: preferences.method_id.clone(),
-                    preferred_methods: profile.account_methods.clone(),
-                    browser_hosts: hosts,
-                },
-                Some(gateway),
-            )
+            return Err(
+                "Forward HTTP CONNECT proxy is disabled; save a provider API key in Settings for Host-mediated L7 access or switch to Offline mode"
+                    .into(),
+            );
         }
     };
-    let network = gateway
-        .as_ref()
-        .map_or(AgentNetwork::Offline, |gateway| AgentNetwork::Proxy {
-            address: gateway.endpoint().address,
-        });
     Ok(AgentRuntime {
         home: home.path().into(),
         preference_domains: profile.preference_domains,
@@ -508,7 +558,7 @@ pub(super) fn runtime_with_key_reader(
         environment,
         credentials,
         network,
-        gateway,
+        credential_provider,
     })
 }
 
@@ -558,44 +608,22 @@ mod tests {
                 .values()
                 .all(|value| !value.to_string_lossy().contains("fake-real-provider-key")));
             assert_home_has_no_key(&runtime.home, "fake-real-provider-key");
-            assert!(matches!(runtime.network, AgentNetwork::Proxy { .. }));
-            if agent == "claude-acp" {
-                assert_ne!(
-                    runtime
-                        .environment
-                        .get(std::ffi::OsStr::new("ANTHROPIC_AUTH_TOKEN"))
-                        .unwrap(),
-                    "fake-real-provider-key"
-                );
-            }
-            if agent == "qwen-code" {
-                assert_ne!(
-                    runtime
-                        .environment
-                        .get(std::ffi::OsStr::new("OPENAI_API_KEY"))
-                        .unwrap(),
-                    "fake-real-provider-key"
-                );
-            }
-            if agent == "bob" {
-                assert_ne!(
-                    runtime
-                        .environment
-                        .get(std::ffi::OsStr::new("BOB_API_KEY"))
-                        .unwrap(),
-                    "fake-real-provider-key"
-                );
-            }
+            assert!(matches!(
+                runtime.network,
+                AgentNetwork::ProviderOnly { ref destination } if destination.starts_with("https://")
+            ));
+            assert!(matches!(
+                runtime.credentials,
+                AgentCredentials::HostMediated { .. }
+            ));
+            assert!(runtime.credential_provider.is_some());
             drop(runtime);
-            // Each installation has its own setup in production; isolate the two fixture homes.
+            // Each installation has its own setup in production; isolate the fixture homes.
             PrivateAgentHome::clear(app.path(), "agent@1").unwrap();
         }
-        for (agent, expected_host) in [
-            ("qwen-code", "chat.qwen.ai"),
-            ("bob", "bob.ibm.com"),
-            ("github-copilot-cli", "github.com"),
-        ] {
-            let account_runtime = runtime_with_key_reader(
+        // Account / forward-CONNECT proxy mode without a Host-mediated key fails closed.
+        for agent in ["qwen-code", "bob", "github-copilot-cli"] {
+            let account_result = runtime_with_key_reader(
                 app.path(),
                 agent,
                 &launch(),
@@ -603,27 +631,11 @@ mod tests {
                 false,
                 HostToolchains::default(),
                 |_| Ok(None),
-            )
-            .unwrap();
-            assert_eq!(
-                account_runtime
-                    .environment
-                    .get(std::ffi::OsStr::new("NODE_USE_ENV_PROXY"))
-                    .and_then(|v| v.to_str()),
-                Some("1")
             );
-            assert!(matches!(
-                account_runtime.network,
-                AgentNetwork::Proxy { .. }
-            ));
-            assert!(matches!(
-                account_runtime.credentials,
-                AgentCredentials::Account {
-                    ref browser_hosts,
-                    ..
-                } if browser_hosts.iter().any(|host| host == expected_host)
-            ));
-            drop(account_runtime);
+            assert!(account_result
+                .err()
+                .unwrap()
+                .contains("Forward HTTP CONNECT proxy is disabled"));
             PrivateAgentHome::clear(app.path(), "agent@1").unwrap();
         }
     }
@@ -654,7 +666,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(runtime.network, AgentNetwork::Offline));
-        assert!(runtime.gateway.is_none());
+        assert!(runtime.credential_provider.is_none());
         assert!(runtime.read_only_paths.is_empty());
         assert!(!runtime.rust_toolchain);
     }
@@ -712,5 +724,86 @@ mod tests {
             runtime.environment.get(std::ffi::OsStr::new("HOME")),
             Some(&runtime.home.clone().into_os_string())
         );
+    }
+    #[test]
+    fn copilot_host_mediated_runtime_injects_provider_environment_and_google_suffix() {
+        let app = tempfile::tempdir().unwrap();
+        let google_runtime = runtime_with_key_reader(
+            app.path(),
+            "github-copilot-cli",
+            &launch(),
+            &AccountPreferences {
+                mode: AccountMode::ApiKey,
+                provider: Some("google".into()),
+                ..Default::default()
+            },
+            false,
+            HostToolchains::default(),
+            |_| Ok(Some(Zeroizing::new("fake-google-key".into()))),
+        )
+        .unwrap();
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_OFFLINE"))
+                .and_then(|v| v.to_str()),
+            Some("true")
+        );
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_PROVIDER_TYPE"))
+                .and_then(|v| v.to_str()),
+            Some("google")
+        );
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_MODEL"))
+                .and_then(|v| v.to_str()),
+            Some("gemini-2.5-flash")
+        );
+        assert_eq!(
+            google_runtime
+                .environment
+                .get(std::ffi::OsStr::new("COPILOT_PROVIDER_VISION"))
+                .and_then(|v| v.to_str()),
+            Some("true")
+        );
+        assert!(matches!(
+            google_runtime.credentials,
+            AgentCredentials::HostMediated {
+                ref provider_id,
+                ref base_url_env,
+                ref token_env,
+                ref base_url_suffix,
+            } if provider_id == "google"
+                && base_url_env == &["COPILOT_PROVIDER_BASE_URL"]
+                && token_env == &["COPILOT_PROVIDER_API_KEY"]
+                && base_url_suffix.as_deref() == Some("/v1beta")
+        ));
+        drop(google_runtime);
+        PrivateAgentHome::clear(app.path(), "agent@1").unwrap();
+
+        let offline_runtime = runtime_with_key_reader(
+            app.path(),
+            "github-copilot-cli",
+            &launch(),
+            &AccountPreferences {
+                mode: AccountMode::Offline,
+                provider: Some("google".into()),
+                ..Default::default()
+            },
+            false,
+            HostToolchains::default(),
+            |_| panic!("offline mode must not read keys"),
+        )
+        .unwrap();
+        assert!(!offline_runtime
+            .environment
+            .contains_key(std::ffi::OsStr::new("COPILOT_MODEL")));
+        assert!(!offline_runtime
+            .environment
+            .contains_key(std::ffi::OsStr::new("COPILOT_PROVIDER_TYPE")));
     }
 }

@@ -10,6 +10,26 @@ export function createTauriAgentHost(invoke: Invoke, channel: () => AgentChannel
       save: (chatId, json) => invoke("agent_transcript_save_command", { chatId, payload: json }),
       remove: (chatId) => invoke("agent_transcript_delete_command", { chatId }),
     },
+    recovery: {
+      snapshot: (query) => invoke("agent_recovery_snapshot_command", query ?? {}),
+      verifyProposal: (setId, expectedWorkspace) =>
+        invoke("agent_restored_proposal_verify_command", {
+          setId,
+          ...(expectedWorkspace ? { expectedWorkspace } : {}),
+        }),
+      dismissProposal: (setId, expectedWorkspace) =>
+        invoke("agent_restored_proposal_dismiss_command", {
+          setId,
+          ...(expectedWorkspace ? { expectedWorkspace } : {}),
+        }),
+      reconcileIntent: ({ taskId, idempotencyKey, resolution, expectedWorkspace }) =>
+        invoke("agent_broker_reconcile_command", {
+          taskId,
+          idempotencyKey,
+          resolution,
+          ...(expectedWorkspace ? { expectedWorkspace } : {}),
+        }),
+    },
     openLink: (url) => invoke("agent_open_link_command", { url }),
     signOut: (installedAgentId) =>
       invoke("agent_account_sign_out_command", { agentId: installedAgentId }),

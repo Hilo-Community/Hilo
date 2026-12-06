@@ -160,11 +160,19 @@ impl AgentRegistry {
             .map(|entry| entry.card(&node))
             .collect();
         agents.sort_by_key(|card| card.name.to_lowercase());
+        let accounts = self.store.accounts().unwrap_or_default();
         let installed = self
             .store
             .installations()?
             .iter()
-            .map(InstalledAgent::from)
+            .map(|installation| {
+                let mut item = InstalledAgent::from(installation);
+                if let Some(account) = accounts.get(&installation.id) {
+                    item.connection_state = account.connection.state;
+                    item.connection_detail = account.connection.detail.clone();
+                }
+                item
+            })
             .collect();
         Ok(Listing {
             agents,
@@ -278,7 +286,13 @@ impl AgentRegistry {
                             reason,
                         }
                     })?;
-                    let mut all = vec![path_of(script).to_string_lossy().into_owned()];
+                    let mut all = Vec::new();
+                    #[cfg(windows)]
+                    all.extend([
+                        "--preserve-symlinks".to_owned(),
+                        "--preserve-symlinks-main".to_owned(),
+                    ]);
+                    all.push(path_of(script).to_string_lossy().into_owned());
                     all.extend(args.iter().cloned());
                     (toolchain.node, all)
                 }
@@ -388,10 +402,55 @@ impl AgentRegistry {
             return Err(RegistryError::UnknownInstallation(installation_id.into()));
         }
         let mut accounts = self.store.accounts()?;
+        let account = accounts.entry(installation_id.into()).or_default();
+        account.terminal_authenticated = success;
+        account.connection.state = if success {
+            accounts::AcpConnectionState::Connected
+        } else {
+            accounts::AcpConnectionState::Disconnected
+        };
+        account.connection.detail = Some(if success {
+            "Connected · Terminal sign-in".into()
+        } else {
+            "Terminal sign-in failed".into()
+        });
+        account.connection.updated_at_ms = Some(store::now_ms());
+        self.store.save_accounts(&accounts)
+    }
+
+    pub fn record_connection_status(
+        &self,
+        installation_id: &str,
+        mut connection: accounts::AcpConnectionStatus,
+    ) -> Result<(), RegistryError> {
+        let _lock = self.busy.lock().expect("registry lock");
+        if !self
+            .store
+            .installations()?
+            .iter()
+            .any(|item| item.id == installation_id)
+        {
+            return Err(RegistryError::UnknownInstallation(installation_id.into()));
+        }
+        if connection.provider.as_ref().is_some_and(|p| p.len() > 64) {
+            return Err(RegistryError::Install(
+                "Invalid ACP connection status provider".into(),
+            ));
+        }
+        if let Some(detail) = &mut connection.detail {
+            if detail.len() > 512 {
+                let end = (0..=512)
+                    .rfind(|&i| detail.is_char_boundary(i))
+                    .unwrap_or(0);
+                detail.truncate(end);
+            }
+        }
+        connection.updated_at_ms = Some(connection.updated_at_ms.unwrap_or_else(store::now_ms));
+        let mut accounts = self.store.accounts()?;
         accounts
             .entry(installation_id.into())
             .or_default()
-            .terminal_authenticated = success;
+            .connection = connection;
         self.store.save_accounts(&accounts)
     }
 }

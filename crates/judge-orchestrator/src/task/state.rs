@@ -14,11 +14,28 @@ pub(super) struct Task {
 }
 
 impl Task {
-    /// Flush before changing memory; reservations of a replaced worker cannot hold a new one.
+    /// Total budget currently spent or locked by in-memory and durable in-flight reservations.
+    pub(super) fn engaged_budget(&self) -> BudgetUsage {
+        let in_mem = self
+            .reservations
+            .values()
+            .fold(self.snapshot.budget_spent, |sum, usage| sum.add(*usage));
+        self.snapshot
+            .durable_intents
+            .values()
+            .fold(in_mem, |sum, intent| sum.add(intent.reserved_budget))
+    }
+
+    /// Flush before changing memory; reservations of a replaced or released worker are cleared.
     pub(super) fn commit(&mut self, record: Record) -> Result<(), RepositoryError> {
         self.journal.append(&record)?;
-        if matches!(&record, Record::LeaseGranted { generation, .. } if *generation != self.snapshot.generation)
-        {
+        let clear_reservations = match &record {
+            Record::LeaseGranted { generation, .. } => *generation != self.snapshot.generation,
+            Record::LeaseReleased { .. } => true,
+            Record::StateChanged { to, .. } => to.is_terminal(),
+            _ => false,
+        };
+        if clear_reservations {
             self.reservations.clear();
         }
         apply(&mut self.snapshot, record);

@@ -23,4 +23,32 @@ it("only sends an installed id to Rust and streams events to the panel", async (
   await handle.stop();
   expect(invoke).toHaveBeenCalledWith("agent_prompt_command", { id: 7, text: "hello" });
   expect(invoke).toHaveBeenCalledWith("agent_stop_command", { id: 7 });
+
+  await host.recovery?.snapshot({ expectedWorkspace: "/ws", conversationId: "chat-1" });
+  await host.recovery?.verifyProposal("set-1", "/ws");
+  await host.recovery?.dismissProposal("set-1", "/ws");
+  await host.recovery?.reconcileIntent({
+    taskId: "task-1",
+    idempotencyKey: "key-1",
+    resolution: "reconciledAborted",
+    expectedWorkspace: "/ws",
+  });
+  expect(invoke).toHaveBeenCalledWith("agent_recovery_snapshot_command", {
+    expectedWorkspace: "/ws",
+    conversationId: "chat-1",
+  });
+  expect(invoke).toHaveBeenCalledWith("agent_restored_proposal_verify_command", {
+    setId: "set-1",
+    expectedWorkspace: "/ws",
+  });
+  expect(invoke).toHaveBeenCalledWith("agent_restored_proposal_dismiss_command", {
+    setId: "set-1",
+    expectedWorkspace: "/ws",
+  });
+  expect(invoke).toHaveBeenCalledWith("agent_broker_reconcile_command", {
+    taskId: "task-1",
+    idempotencyKey: "key-1",
+    resolution: "reconciledAborted",
+    expectedWorkspace: "/ws",
+  });
 });

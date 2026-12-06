@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 path-util.workspace = true
+agent-registry.workspace = true
+agent-gateway.workspace = true
 host-core.workspace = true
 context-engine.workspace = true
 sandbox-runner.workspace = true
@@ -24,6 +26,9 @@ bincode.workspace = true
 getrandom = "=0.3.4"
 constant_time_eq = "=0.4.2"
 url = "=2.5.8"
+
+[target.'cfg(windows)'.dependencies]
+sandbox-windows.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

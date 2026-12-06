@@ -3,7 +3,7 @@
 use super::record::Record;
 use super::{Lease, Millis, TaskStateRepository};
 use crate::budget::{BudgetError, BudgetUsage};
-use host_core::TaskState;
+use host_core::{TaskState, ToolCall};
 
 impl TaskStateRepository {
     pub(crate) fn reserve_budget(
@@ -21,11 +21,7 @@ impl TaskStateRepository {
             ) {
                 return Err(super::RepositoryError::NotRunning(task.snapshot.state).into());
             }
-            let total = task
-                .reservations
-                .values()
-                .fold(task.snapshot.budget_spent, |sum, usage| sum.add(*usage))
-                .add(estimate);
+            let total = task.engaged_budget().add(estimate);
             if !total.fits(task.snapshot.spec.budget_limits.into()) {
                 if task.snapshot.pending_intents.is_empty() {
                     task.commit(Record::BudgetSpent {
@@ -41,6 +37,65 @@ impl TaskStateRepository {
             task.next_reservation = id.checked_add(1).ok_or(BudgetError::Exhausted)?;
             task.reservations.insert(id, estimate);
             Ok(id)
+        })
+    }
+
+    /// Atomically reserves `estimate` and records the external tool call as `InFlight` in one
+    /// durable journal frame so the budget reservation survives a Host crash until reconciliation.
+    pub(crate) fn begin_in_flight_intent(
+        &self,
+        lease: &Lease,
+        call: &ToolCall,
+        call_digest: &str,
+        estimate: BudgetUsage,
+        now: Millis,
+    ) -> Result<(), BudgetError> {
+        self.with_task(lease.task_id(), |task| {
+            task.check_lease(lease, now)?;
+            task.check_live()?;
+            let state = task.snapshot.state;
+            if !matches!(state, TaskState::Running | TaskState::Verifying) {
+                return Err(super::RepositoryError::NotRunning(state).into());
+            }
+            if task
+                .snapshot
+                .pending_intents
+                .contains_key(&call.idempotency_key)
+            {
+                return Err(
+                    super::RepositoryError::IntentPending(call.idempotency_key.clone()).into(),
+                );
+            }
+            if task
+                .snapshot
+                .resolved_intents
+                .contains_key(&call.idempotency_key)
+            {
+                return Err(
+                    super::RepositoryError::IntentResolved(call.idempotency_key.clone()).into(),
+                );
+            }
+            let total = task.engaged_budget().add(estimate);
+            if !total.fits(task.snapshot.spec.budget_limits.into()) {
+                if task.snapshot.pending_intents.is_empty() {
+                    task.commit(Record::BudgetSpent {
+                        generation: lease.generation(),
+                        usage: BudgetUsage::default(),
+                        paused: true,
+                        at: now,
+                    })?;
+                }
+                return Err(BudgetError::Exhausted);
+            }
+            task.commit(Record::IntentInFlightRecorded {
+                generation: lease.generation(),
+                key: call.idempotency_key.clone(),
+                call_digest: call_digest.to_string(),
+                call: call.clone(),
+                reserved: estimate,
+                at: now,
+            })?;
+            Ok(())
         })
     }
 

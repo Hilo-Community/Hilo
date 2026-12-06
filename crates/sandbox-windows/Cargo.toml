@@ -20,13 +20,17 @@ missing_safety_doc = "deny"
 multiple_unsafe_ops_per_block = "warn"
 
 [target.'cfg(windows)'.dependencies]
+hilo-netguard.workspace = true
 # Microsoft's raw bindings, nothing else. Reviewed in DEPENDENCIES.md.
 windows-sys = { version = "=0.61.2", default-features = false, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",

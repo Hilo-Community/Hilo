@@ -16,9 +16,12 @@
 //!   shares are split around forbidden content so it receives no inherited grants. All changed
 //!   paths are journaled before mutation and the
 //!   SID's entries are revoked on cleanup or crash recovery. Host permissions are preserved.
-//! * **Network:** no capability is granted, so there is no network at all, loopback included.
-//!   `NetworkPolicy::LocalProxyOnly` is therefore refused (as on Linux): LOT-014 hands the
-//!   agent another channel.
+//! * **Network:** in `Offline` mode (`NetworkPolicy::Denied`), no capability is granted, so there
+//!   is no network at all, loopback included, and no service or elevation is required. In
+//!   `ProviderOnly` (`NetworkPolicy::LocalProxyOnly`), `AppContainerEngine` delegates to the
+//!   signed `hilo-netguard` dynamic WFP service to lock the run's SID exclusively to the caller's
+//!   `127.0.0.1:<port>` gateway before `LoopbackExempt` and before `CreateProcessW`; if
+//!   `hilo-netguard` is absent or rejects the request, launch fails closed before `spawn`.
 //! * **Limits:** memory, process count and CPU time come from the Job Object and are enforced.
 //! * **Programs started by `cmd`:** found through the `PATH` of the request, as build tools do.
 //!   `cmd` refuses a program named by its absolute path ("Access is denied"): it walks every
@@ -36,7 +39,7 @@ use sandbox_windows::{JobLimits, LaunchConfig};
 
 use crate::engine::{EngineCapabilities, Launch, OsSandboxEngine};
 use crate::error::SandboxError;
-use crate::spec::{ResourceLimits, ValidatedSpec};
+use crate::spec::{NetworkPolicy, ResourceLimits, ValidatedSpec};
 use crate::supervisor::{new_run_id, run_to_completion, RunOutput, SandboxedChild, TmpDir};
 use crate::OsSandboxKind;
 
@@ -133,6 +136,7 @@ fn deny_all_but(
 #[derive(Debug, Clone)]
 pub struct AppContainerEngine {
     journal_dir: PathBuf,
+    netguard_pipe: OsString,
 }
 
 impl AppContainerEngine {
@@ -151,7 +155,27 @@ impl AppContainerEngine {
     pub fn with_journal_dir(journal_dir: impl Into<PathBuf>) -> Self {
         Self {
             journal_dir: journal_dir.into(),
+            netguard_pipe: hilo_netguard::launcher::default_pipe_for_current_process(),
         }
+    }
+
+    /// Overrides the `hilo-netguard` Named Pipe path (used by tests to isolate active vs absent
+    /// service scenarios deterministically).
+    #[must_use]
+    pub fn with_netguard_pipe(mut self, pipe: impl Into<OsString>) -> Self {
+        self.netguard_pipe = pipe.into();
+        self
+    }
+
+    /// Requests Windows UAC elevation to start `hilo-netguard` and verifies that its Named Pipe
+    /// responds and authorizes this Host process before returning `Ok(())`.
+    pub fn start_netguard(&self) -> Result<(), SandboxError> {
+        hilo_netguard::launcher::ensure_running_for_current_process(&self.netguard_pipe)
+            .map_err(SandboxError::unavailable)
+    }
+
+    fn netguard_available(&self) -> bool {
+        hilo_netguard::client::ping(&self.netguard_pipe)
     }
 
     fn launch_config(&self, spec: &ValidatedSpec) -> Result<LaunchConfig, SandboxError> {
@@ -161,14 +185,43 @@ impl AppContainerEngine {
                     .into(),
             ));
         }
+        let loopback_proxy_port = match spec.network {
+            NetworkPolicy::Denied => None,
+            NetworkPolicy::LocalProxyOnly(addr) => {
+                if addr.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                    || addr.port() == 0
+                {
+                    return Err(SandboxError::InvalidSpec(
+                        "the Windows local proxy must be 127.0.0.1:<non-zero-port>".into(),
+                    ));
+                }
+                if !self.netguard_available() {
+                    return Err(SandboxError::NetworkPolicyNotEnforceable {
+                        engine: "appcontainer",
+                    });
+                }
+                Some(addr.port())
+            }
+        };
+        let container_name = format!(
+            "{}{}",
+            hilo_netguard::protocol::HILO_ACP_PROFILE_PREFIX,
+            spec.run_id
+        );
+        if container_name.len() > 64 {
+            return Err(SandboxError::InvalidSpec(
+                "AppContainer run identifier exceeds 64-character profile limit".into(),
+            ));
+        }
         let root = plain(&spec.worktree_root);
         let mut denied_read_paths: Vec<_> = spec.denied_read_paths.iter().map(plain).collect();
         if spec.mediate_worktree_reads {
             let keep = [plain(&spec.program), plain(&spec.tmp_dir)];
             deny_all_but(&spec.worktree_root, &keep, &mut denied_read_paths)?;
         }
+        let scratch_plain = plain(&spec.tmp_dir);
         let writable_dirs = std::iter::once(if spec.worktree_read_only {
-            plain(&spec.tmp_dir)
+            scratch_plain.clone()
         } else {
             root.clone()
         })
@@ -182,7 +235,7 @@ impl AppContainerEngine {
             program: plain(&spec.program),
             args: spec.args.clone(),
             cwd: plain(&spec.cwd),
-            env: environment_for(&spec.env, &plain(&spec.tmp_dir), !spec.worktree_read_only),
+            env: environment_for(&spec.env, &scratch_plain, !spec.worktree_read_only),
             writable_dirs,
             read_only_dirs,
             denied_read_paths,
@@ -192,7 +245,10 @@ impl AppContainerEngine {
                 max_memory_bytes: spec.limits.max_memory_bytes,
                 max_cpu_time: spec.limits.max_cpu_time,
             },
-            container_name: format!("hilo-{}", spec.run_id),
+            container_name,
+            scratch_dir: (!scratch_plain.as_os_str().is_empty()).then_some(scratch_plain),
+            loopback_proxy_port,
+            netguard_pipe: Some(self.netguard_pipe.clone()),
             stdin_piped: false,
         })
     }
@@ -206,8 +262,12 @@ impl OsSandboxEngine for AppContainerEngine {
             enforces_memory_limit: true,
             enforces_process_limit: true,
             enforces_cpu_limit: true,
-            supports_local_proxy: false,
+            supports_local_proxy: self.netguard_available(),
         }
+    }
+
+    fn supports_interactive_terminal(&self) -> bool {
+        cfg!(target_os = "windows")
     }
 
     /// First undoes the runs of a Host that died before cleaning up (see
@@ -220,6 +280,10 @@ impl OsSandboxEngine for AppContainerEngine {
             ))
         })?;
         self_test(&self.journal_dir)
+    }
+
+    fn verify_local_proxy(&self, allowed_proxy: std::net::SocketAddr) -> Result<(), SandboxError> {
+        verify_local_proxy_in_appcontainer(self, allowed_proxy)
     }
 
     fn prepare(&self, spec: &ValidatedSpec) -> Result<Launch, SandboxError> {
@@ -283,7 +347,14 @@ impl Probe {
             denied_read_paths: Vec::new(),
             journal_dir: self.journal_dir.clone(),
             limits: JobLimits::default(),
-            container_name: format!("hilo-selftest-{}", new_run_id()),
+            container_name: format!(
+                "{}selftest-{}",
+                hilo_netguard::protocol::HILO_ACP_PROFILE_PREFIX,
+                new_run_id()
+            ),
+            scratch_dir: Some(tmp.path().to_path_buf()),
+            loopback_proxy_port: None,
+            netguard_pipe: None,
             stdin_piped: false,
         };
         let mut child = SandboxedChild::spawn_prepared(
@@ -375,6 +446,120 @@ fn self_test(journal_dir: &Path) -> Result<(), SandboxError> {
             url,
         ));
     }
+    Ok(())
+}
+
+/// Pre-spawn `ProviderOnly` kernel self-test on Windows: launches a throw-away `AppContainer`
+/// locked via `hilo-netguard` to `allowed_proxy` (`127.0.0.1:<port>`) and proves that:
+/// 1. `127.0.0.1:<allowed_port>` IS reachable from inside the `AppContainer`.
+/// 2. Another Host loopback listener `127.0.0.1:<forbidden_port>` is BLOCKED at the kernel ALE
+///    layer (catches missing WFP `BLOCK` filter when `LoopbackExempt` is active).
+/// 3. IPv6 loopback `[::1]:<allowed_port>` and external IPv4 (`1.1.1.1:80`) are BLOCKED.
+fn verify_local_proxy_in_appcontainer(
+    engine: &AppContainerEngine,
+    allowed_proxy: std::net::SocketAddr,
+) -> Result<(), SandboxError> {
+    use crate::spec::SandboxSpec;
+
+    if allowed_proxy.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        || allowed_proxy.port() == 0
+    {
+        return Err(SandboxError::InvalidSpec(
+            "AppContainer local-proxy self-test requires 127.0.0.1:<port>".into(),
+        ));
+    }
+    if !engine.netguard_available() {
+        return Err(SandboxError::NetworkPolicyNotEnforceable {
+            engine: "appcontainer",
+        });
+    }
+
+    let unavailable = |reason: &str| {
+        SandboxError::unavailable(format!(
+            "AppContainer local-proxy self-test failed: {reason}"
+        ))
+    };
+    let io_err = |err: std::io::Error| unavailable(&err.to_string());
+
+    let system_root =
+        std::env::var_os("SystemRoot").ok_or_else(|| unavailable("SystemRoot is not set"))?;
+    let curl = Path::new(&system_root).join("System32").join("curl.exe");
+    let system32 = Path::new(&system_root).join("System32");
+
+    let base = std::env::temp_dir().join(format!("hilo-proxy-probe-{}", new_run_id()));
+    fs::create_dir_all(&base).map_err(io_err)?;
+    let _cleanup = ProbeDir(base.clone());
+    let base_canon = base.canonicalize().map_err(io_err)?;
+
+    let forbidden = TcpListener::bind(("127.0.0.1", 0)).map_err(io_err)?;
+    forbidden.set_nonblocking(true).map_err(io_err)?;
+    let forbidden_port = forbidden.local_addr().map_err(io_err)?.port();
+
+    let run_curl = |url: &str| -> Result<RunOutput, SandboxError> {
+        let mut spec = SandboxSpec::new(&base_canon, &curl);
+        spec.worktree_read_only = true;
+        spec.read_only_paths = vec![system32.clone()];
+        spec.network = NetworkPolicy::LocalProxyOnly(allowed_proxy);
+        spec.limits.wall_timeout = Duration::from_secs(10);
+        spec.limits.max_output_bytes = 16 * 1024;
+        spec.args = vec![
+            "--silent".into(),
+            // Use the supervisor's bounded stdout pipe. AppContainer may deny opening NUL.
+            "--connect-timeout".into(),
+            "2".into(),
+            "--max-time".into(),
+            "2".into(),
+            url.into(),
+        ];
+        let mut validated = spec.validate()?;
+        let tmp = TmpDir::create(&validated.worktree_root)?;
+        validated.tmp_dir = tmp.path().to_path_buf();
+        validated.run_id = new_run_id();
+        let launch = engine.prepare(&validated)?;
+        let mut child = SandboxedChild::spawn_prepared(launch, tmp, None, false, None)?;
+        run_to_completion(&mut child, &spec.limits)
+    };
+
+    // 1. Positive control: `127.0.0.1:<allowed_port>` must complete TCP connect (`curl` exit 7 =
+    //    `CURLE_COULDNT_CONNECT`; exit 0 / 28 / 52 means TCP handshake succeeded).
+    let allowed_url = format!("http://127.0.0.1:{}/", allowed_proxy.port());
+    let allowed_out = run_curl(&allowed_url).map_err(|e| unavailable(&e.to_string()))?;
+    let tcp_connected = match allowed_out.termination {
+        crate::supervisor::Termination::Exited {
+            code: Some(code), ..
+        } => code == 0 || code == 28 || code == 52,
+        _ => false,
+    };
+    if !tcp_connected {
+        return Err(unavailable(&format!(
+            "sandboxed probe could not connect to allowed gateway {allowed_url}: {:?}",
+            allowed_out.termination
+        )));
+    }
+
+    // 2. Negative control: another Host loopback port (`127.0.0.1:<forbidden_port>`) must be
+    //    blocked at the kernel WFP layer (must NOT connect, `forbidden.accept()` must fail).
+    let forbidden_url = format!("http://127.0.0.1:{forbidden_port}/");
+    let forbidden_out = run_curl(&forbidden_url).map_err(|e| unavailable(&e.to_string()))?;
+    if forbidden.accept().is_ok() || forbidden_out.termination.success() {
+        return Err(unavailable(
+            "sandboxed probe reached an unauthorized loopback port (WFP BLOCK missing)",
+        ));
+    }
+
+    // 3. Negative control: IPv6 loopback `[::1]:<allowed_port>` and external IP `1.1.1.1:80`.
+    for blocked_url in [
+        format!("http://[::1]:{}/", allowed_proxy.port()),
+        "http://1.1.1.1:80/".to_string(),
+    ] {
+        let out = run_curl(&blocked_url).map_err(|e| unavailable(&e.to_string()))?;
+        if out.termination.success() {
+            return Err(unavailable(&format!(
+                "sandboxed probe reached forbidden destination {blocked_url}"
+            )));
+        }
+    }
+
     Ok(())
 }
 
