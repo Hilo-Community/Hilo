@@ -283,6 +283,229 @@ async fn the_budget_is_reserved_before_the_runtime_is_contacted() {
     assert_eq!(ollama.connections(), 0);
 }
 
+#[tokio::test]
+async fn daemon_status_handles_running_stopped_invalid_and_oversized_responses() {
+    use model_gateway::ollama::{daemon_status, installed_models, InstalledModel};
+    use tokio::io::AsyncWriteExt;
+
+    let running = FakeServer::start_custom(|req, mut stream| async move {
+        let body = if req.starts_with("GET /api/version ") {
+            r#"{"version":"0.6.5"}"#
+        } else {
+            r#"{"models":[{"name":"qwen2.5-coder:1.5b-base","size":986000000},{"name":"qwen2.5-coder:1.5b","size":986000123}]}"#
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+    })
+    .await;
+    let endpoint = format!("http://{}", running.address);
+    let status = daemon_status(&endpoint).await.expect("daemon running");
+    assert_eq!(status.version.as_deref(), Some("0.6.5"));
+    assert_eq!(
+        status.models,
+        vec![
+            InstalledModel {
+                name: "qwen2.5-coder:1.5b-base".into(),
+                size_bytes: Some(986_000_000),
+            },
+            InstalledModel {
+                name: "qwen2.5-coder:1.5b".into(),
+                size_bytes: Some(986_000_123),
+            },
+        ]
+    );
+    assert_eq!(
+        installed_models(&endpoint).await,
+        Some(vec![
+            "qwen2.5-coder:1.5b-base".into(),
+            "qwen2.5-coder:1.5b".into(),
+        ])
+    );
+
+    assert!(daemon_status(&format!("http://{}", closed_port()))
+        .await
+        .is_none());
+
+    let invalid = FakeServer::start("not-json", Duration::ZERO).await;
+    assert!(daemon_status(&format!("http://{}", invalid.address))
+        .await
+        .is_none());
+
+    let oversized = FakeServer::start_custom(|_req, mut stream| async move {
+        let body = format!(r#"{{"models":[],"pad":"{}"}}"#, "x".repeat(300 * 1024));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+    })
+    .await;
+    assert!(daemon_status(&format!("http://{}", oversized.address))
+        .await
+        .is_none());
+}
+
+#[tokio::test]
+async fn pull_model_streams_ndjson_progress_and_handles_errors_cancellation_and_line_bounds() {
+    use model_gateway::ollama::{pull_model, OllamaError, PullProgress, MAX_LINE_BYTES};
+    use tokio::io::AsyncWriteExt;
+
+    let mut entry = ModelRegistry::local_chat().entries()[0].clone();
+
+    // 1. Multi-line NDJSON progress
+    let ok_server = FakeServer::start_custom(|_req, mut stream| async move {
+        let header = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+        let _ = stream.write_all(header.as_bytes()).await;
+        for line in [
+            "{\"status\":\"pulling manifest\"}\n",
+            "{\"status\":\"downloading\",\"digest\":\"sha256:abc\",\"total\":1000,\"completed\":400}\n",
+            "{\"status\":\"downloading\",\"digest\":\"sha256:abc\",\"total\":1000,\"completed\":1000}\n",
+            "{\"status\":\"success\"}\n",
+        ] {
+            let chunk = format!("{:x}\r\n{line}\r\n", line.len());
+            let _ = stream.write_all(chunk.as_bytes()).await;
+        }
+        let _ = stream.write_all(b"0\r\n\r\n").await;
+    })
+    .await;
+    entry.endpoint = format!("http://{}", ok_server.address);
+    let mut events = Vec::new();
+    pull_model(&entry, &CancellationToken::new(), |progress| {
+        events.push(progress);
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        vec![
+            PullProgress {
+                status: "pulling manifest".into(),
+                digest: None,
+                completed: None,
+                total: None,
+            },
+            PullProgress {
+                status: "downloading".into(),
+                digest: Some("sha256:abc".into()),
+                completed: Some(400),
+                total: Some(1000),
+            },
+            PullProgress {
+                status: "downloading".into(),
+                digest: Some("sha256:abc".into()),
+                completed: Some(1000),
+                total: Some(1000),
+            },
+            PullProgress {
+                status: "success".into(),
+                digest: None,
+                completed: None,
+                total: None,
+            },
+        ]
+    );
+    let req = ok_server.requests.lock().unwrap()[0].clone();
+    assert!(req.starts_with("POST /api/pull "));
+    let (_, payload) = req.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(body["model"], "qwen2.5-coder:1.5b");
+    assert_eq!(body["stream"], true);
+
+    // 2. JSON error inside HTTP 200 NDJSON stream
+    let err_server = FakeServer::start(
+        "{\"status\":\"pulling manifest\"}\n{\"error\":\"pull model manifest: file does not exist\"}\n",
+        Duration::ZERO,
+    )
+    .await;
+    entry.endpoint = format!("http://{}", err_server.address);
+    let err = pull_model(&entry, &CancellationToken::new(), |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        OllamaError::Api("pull model manifest: file does not exist".into())
+    );
+
+    // 3. Cancellation mid-stream
+    let slow_server = FakeServer::start_custom(|_req, mut stream| async move {
+        let header = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+        let _ = stream.write_all(header.as_bytes()).await;
+        let line = "{\"status\":\"downloading\",\"total\":100,\"completed\":10}\n";
+        let chunk = format!("{:x}\r\n{line}\r\n", line.len());
+        let _ = stream.write_all(chunk.as_bytes()).await;
+        let _ = stream.flush().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    })
+    .await;
+    entry.endpoint = format!("http://{}", slow_server.address);
+    let cancel = CancellationToken::new();
+    let cancel_trigger = cancel.clone();
+    let started = Instant::now();
+    let err = pull_model(&entry, &cancel, move |_| {
+        cancel_trigger.cancel();
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err, OllamaError::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    // 4. Exceeding MAX_LINE_BYTES fails closed
+    let huge_server = FakeServer::start_custom(|_req, mut stream| async move {
+        let huge = format!("{{\"status\":\"{}\"}}\n", "a".repeat(MAX_LINE_BYTES + 128));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{huge}",
+            huge.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+    })
+    .await;
+    entry.endpoint = format!("http://{}", huge_server.address);
+    let err = pull_model(&entry, &CancellationToken::new(), |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OllamaError::Protocol(_)));
+}
+
+#[tokio::test]
+async fn delete_model_succeeds_on_200_and_reports_404_errors() {
+    use model_gateway::ollama::{delete_model, OllamaError};
+    use tokio::io::AsyncWriteExt;
+
+    let mut entry = ModelRegistry::local_chat().entries()[0].clone();
+
+    let ok_server = FakeServer::start_custom(|_req, mut stream| async move {
+        let response = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let _ = stream.write_all(response.as_bytes()).await;
+    })
+    .await;
+    entry.endpoint = format!("http://{}", ok_server.address);
+    delete_model(&entry).await.unwrap();
+    let req = ok_server.requests.lock().unwrap()[0].clone();
+    assert!(req.starts_with("DELETE /api/delete "));
+    let (_, payload) = req.split_once("\r\n\r\n").unwrap();
+    let body: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(body["model"], "qwen2.5-coder:1.5b");
+
+    let missing_server = FakeServer::start_custom(|_req, mut stream| async move {
+        let body = r#"{"error":"model 'qwen2.5-coder:1.5b' not found"}"#;
+        let response = format!(
+            "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+    })
+    .await;
+    entry.endpoint = format!("http://{}", missing_server.address);
+    let err = delete_model(&entry).await.unwrap_err();
+    assert_eq!(
+        err,
+        OllamaError::Api("model 'qwen2.5-coder:1.5b' not found".into())
+    );
+}
+
 /// Real runtime benchmark (LOT-014 blocking): needs `ollama pull qwen2.5-coder:1.5b-base`.
 /// Run with `cargo test -p model-gateway --test lot014_gateway -- --ignored --nocapture`.
 ///

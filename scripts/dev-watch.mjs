@@ -53,6 +53,15 @@ if (process.platform === "win32") {
   }
 }
 
+// Build the sibling `target/debug/hilo-local-acp[.exe]` adapter binary before Vite opens port 1420.
+const localAcpBuild = spawnSync("cargo", ["build", "--bin", "hilo-local-acp"], {
+  cwd: root,
+  stdio: "inherit",
+});
+if (localAcpBuild.status !== 0) {
+  process.exit(localAcpBuild.status ?? 1);
+}
+
 const jobs = [
   { name: "tsc", args: ["exec", "tsc", "-b", "--watch", "--preserveWatchOutput"], cwd: root },
   {

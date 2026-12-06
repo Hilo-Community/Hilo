@@ -29,6 +29,7 @@ dependencies = [
  "constant_time_eq",
  "futures-util",
  "getrandom 0.3.4",
+ "host-core",
  "http-body-util",
  "hyper 1.12.0",
  "hyper-util",
@@ -4163,6 +4164,23 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "local-acp-adapter"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper 1.12.0",
+ "hyper-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "url",
+]
 
 [[package]]
 name = "lock_api"

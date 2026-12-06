@@ -4,7 +4,7 @@ use agent_gateway::credentials::{CredentialError, HostCredential, HostCredential
 use agent_registry::{
     accounts::{AccountMode, AccountPreferences},
     private_home::PrivateAgentHome,
-    profiles::{agent_profile, provider_profile, AgentProfile},
+    profiles::{agent_profile, provider_profile, AgentProfile, ProviderLocality},
     toolchains::{host_toolchains, HostToolchains},
     LaunchCommand,
 };
@@ -113,6 +113,7 @@ pub async fn agent_netguard_start_command(app: tauri::AppHandle) -> Result<(), S
                 .map_err(|e| e.to_string())?;
             engine.start_netguard().map_err(|e| e.to_string())?;
             let _ = app.emit("agent-registry-changed", ());
+            let _ = app.emit(super::completion::LOCAL_AI_CHANGED_EVENT, ());
             Ok(())
         })
         .await
@@ -477,7 +478,11 @@ pub(super) fn runtime_with_key_reader(
         .as_ref()
         .or_else(|| profile.providers.first());
     let provider = provider_id.and_then(|id| provider_profile(id));
-    let key = if matches!(preferences.mode, AccountMode::Auto | AccountMode::ApiKey) {
+    let is_local_loopback =
+        provider.is_some_and(|p| p.locality == ProviderLocality::LocalLoopback);
+    let key = if !is_local_loopback
+        && matches!(preferences.mode, AccountMode::Auto | AccountMode::ApiKey)
+    {
         match provider {
             Some(provider) => read_key(&provider.id)?,
             None => None,
@@ -491,6 +496,37 @@ pub(super) fn runtime_with_key_reader(
             AgentNetwork::Offline,
             None,
         ),
+        AccountMode::ApiKey | AccountMode::Auto if is_local_loopback => {
+            let provider = provider.ok_or("Choose an approved provider in Settings")?;
+            if let Some(provider_env) = profile.provider_environment.get(&provider.id) {
+                for (env_key, env_value) in provider_env {
+                    environment.insert(env_key.into(), env_value.into());
+                }
+            }
+            let (base_url_env, token_env) = match (
+                profile.base_url_variables.get(&provider.id),
+                profile.token_variables.get(&provider.id),
+            ) {
+                (Some(base), Some(token)) if !base.is_empty() && !token.is_empty() => {
+                    (base.clone(), token.clone())
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
+            let base_url_suffix = profile
+                .provider_base_url_suffixes
+                .get(&provider.id)
+                .cloned();
+            let credentials = AgentCredentials::HostMediated {
+                provider_id: provider.id.clone(),
+                base_url_env,
+                token_env,
+                base_url_suffix,
+            };
+            let network = AgentNetwork::ProviderOnly {
+                destination: provider.upstream.clone(),
+            };
+            (credentials, network, None)
+        }
         AccountMode::ApiKey | AccountMode::Auto if key.is_some() => {
             let provider = provider.ok_or("Choose an approved provider in Settings")?;
             drop(key);
@@ -805,5 +841,39 @@ mod tests {
         assert!(!offline_runtime
             .environment
             .contains_key(std::ffi::OsStr::new("COPILOT_PROVIDER_TYPE")));
+    }
+
+    #[test]
+    fn local_ollama_acp_uses_loopback_provider_without_touching_keyring() {
+        let app = tempfile::tempdir().unwrap();
+        let runtime = runtime_with_key_reader(
+            app.path(),
+            "local-ollama-acp",
+            &launch(),
+            &AccountPreferences::default(),
+            false,
+            HostToolchains::default(),
+            |_| panic!("local loopback provider must never query OS keyring"),
+        )
+        .unwrap();
+        assert_eq!(
+            runtime.network,
+            AgentNetwork::ProviderOnly {
+                destination: "http://127.0.0.1:11434/v1".into()
+            }
+        );
+        assert!(runtime.credential_provider.is_none());
+        assert!(matches!(
+            runtime.credentials,
+            AgentCredentials::HostMediated {
+                ref provider_id,
+                ref base_url_env,
+                ref token_env,
+                ref base_url_suffix,
+            } if provider_id == "local-ollama"
+                && base_url_env == &["HILO_LOCAL_ACP_BASE_URL"]
+                && token_env == &["HILO_LOCAL_ACP_TOKEN"]
+                && base_url_suffix.is_none()
+        ));
     }
 }

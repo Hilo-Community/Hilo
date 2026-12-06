@@ -143,6 +143,7 @@ export class ChatGrid {
   private readonly newPanelMenu: NewPanelMenu;
   private readonly restoredChats: Set<string>;
   private readonly stopOpenRequests: (() => void) | undefined;
+  private readonly stopNativeStatusChanges: (() => void) | undefined;
   private readonly stopPanelShortcuts: () => void;
   private focusedTerminalId: string | null = null;
   /** Moves a panel by its header. */
@@ -159,7 +160,12 @@ export class ChatGrid {
       host: AgentHost;
       openLocation: (path: string, line: number) => Promise<void>;
     } | null = null,
-    private readonly settings?: { select(): void; close(): void; selectWorkspace(): void },
+    private readonly settings?: {
+      select(): void;
+      selectAgents?(): void;
+      close(): void;
+      selectWorkspace(): void;
+    },
     registry?: AgentRegistryHost,
     /** Opens the project picker; the empty state offers it when no project is open. */
     private readonly openProject?: () => void,
@@ -173,6 +179,14 @@ export class ChatGrid {
     );
     this.newPanelMenu = new NewPanelMenu(doc, registry);
     this.stopOpenRequests = registry?.onOpenRequested?.((agent) => this.openAgent(agent));
+    this.stopNativeStatusChanges = nativeChat?.onStatusChanged?.(() => {
+      for (const pane of this.nativePanes.values()) {
+        if (!pane.requestId) {
+          pane.status.replaceChildren();
+          pane.status.hidden = true;
+        }
+      }
+    });
     const onPanelShortcut = (event: KeyboardEvent) => this.runPanelShortcut(event);
     doc.addEventListener("keydown", onPanelShortcut);
     this.stopPanelShortcuts = () => doc.removeEventListener("keydown", onPanelShortcut);
@@ -401,6 +415,7 @@ export class ChatGrid {
     this.resizeObserver?.disconnect();
     this.newPanelMenu.destroy();
     this.stopOpenRequests?.();
+    this.stopNativeStatusChanges?.();
     this.stopPanelShortcuts();
     for (const pane of this.panes.values()) pane.destroy();
     this.panes.clear();
@@ -768,7 +783,7 @@ export class ChatGrid {
     const doc = this.grid.ownerDocument;
     const wrapper = doc.createElement("div");
     wrapper.className = "hilo-agent-panel hilo-native-chat-composer";
-    const status = doc.createElement("p");
+    const status = doc.createElement("div");
     status.className = "hilo-agent-status";
     status.setAttribute("role", "status");
     status.hidden = true;
@@ -782,6 +797,28 @@ export class ChatGrid {
     const pane: NativePane = { wrapper, status, composer, requestId: undefined };
     this.nativePanes.set(chatId, pane);
     return pane;
+  }
+
+  private renderNativeStatusError(pane: NativePane, error: unknown): void {
+    const doc = this.grid.ownerDocument;
+    const message = error instanceof Error ? error.message : String(error);
+    const text = doc.createElement("p");
+    text.textContent = message;
+    pane.status.replaceChildren(text);
+    const needsOllamaSetup = /ollama|not found|not running|not enough memory|model/i.test(message);
+    if (needsOllamaSetup && this.settings) {
+      const openSettings = doc.createElement("button");
+      openSettings.type = "button";
+      openSettings.className = "hilo-agent-connect";
+      openSettings.dataset.action = "open-agents-settings";
+      openSettings.textContent = "Open Agents Settings";
+      openSettings.addEventListener("click", () => {
+        if (this.settings?.selectAgents) this.settings.selectAgents();
+        else this.settings?.select();
+      });
+      pane.status.append(openSettings);
+    }
+    pane.status.hidden = false;
   }
 
   private updateNativeComposer(chatId: string): void {
@@ -801,6 +838,7 @@ export class ChatGrid {
     if (!host || !pane || pane.requestId) return;
     const requestId = crypto.randomUUID();
     pane.requestId = requestId;
+    pane.status.replaceChildren();
     pane.status.hidden = true;
     this.appendNativeMessage(chatId, "user", text);
     pane.composer.clearSent(text);
@@ -820,8 +858,7 @@ export class ChatGrid {
         this.appendNativeMessage(chatId, "assistant", reply);
     } catch (error) {
       if (pane.requestId === requestId) {
-        pane.status.textContent = String(error);
-        pane.status.hidden = false;
+        this.renderNativeStatusError(pane, error);
       }
     } finally {
       if (pane.requestId === requestId) {

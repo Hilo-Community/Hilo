@@ -10,10 +10,13 @@
 pub mod credentials;
 pub mod network;
 
-use agent_registry::profiles::ProviderProfile;
+use agent_registry::profiles::{
+    parse_loopback_http_origin, ProviderLocality, ProviderProfile,
+};
 use bytes::Bytes;
 use credentials::HostCredentialProvider;
 use futures_util::{Stream, TryStreamExt};
+use host_core::AuthorizedDestination;
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited, StreamBody};
 use hyper::{
     body::{Frame, Incoming},
@@ -146,11 +149,12 @@ impl GatewayMetrics {
     }
 }
 
-/// Exact HTTPS destination validated against both the signed `LOT-013` contract and the reviewed
-/// `ProviderProfile`.
+/// Exact destination validated against both the signed `LOT-013` contract and the reviewed
+/// `ProviderProfile` (`PublicHttps` public DNS origin or `LocalLoopback` literal loopback origin).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedDestination {
     pub provider_id: String,
+    pub locality: ProviderLocality,
     pub host: String,
     pub port: u16,
     pub base_path: String,
@@ -158,8 +162,16 @@ pub struct ValidatedDestination {
 }
 
 impl ValidatedDestination {
-    /// Validates that `destination` is an exact `https://` public DNS origin with an explicit or
-    /// default HTTPS port and matches `provider.upstream` in `(scheme, host, port, base_path)`.
+    #[must_use]
+    pub fn scheme(&self) -> &'static str {
+        match self.locality {
+            ProviderLocality::PublicHttps => "https",
+            ProviderLocality::LocalLoopback => "http",
+        }
+    }
+
+    /// Validates that `destination` strictly satisfies `provider.locality` and matches
+    /// `provider.upstream` in `(scheme, host, port, base_path)`.
     pub fn from_contract(destination: &str, provider: &ProviderProfile) -> Result<Self, String> {
         if provider.id.is_empty()
             || !provider
@@ -169,33 +181,65 @@ impl ValidatedDestination {
         {
             return Err("invalid provider identifier".into());
         }
-        let (contract_host, contract_port, contract_base) = parse_https_origin(destination)?;
-        let (profile_host, profile_port, profile_base) = parse_https_origin(&provider.upstream)?;
-        if contract_host != profile_host
-            || contract_port != profile_port
-            || contract_base != profile_base
-        {
-            return Err(format!(
-                "LOT-013 destination {destination} does not match approved provider origin {}",
-                provider.upstream
-            ));
+        match provider.locality {
+            ProviderLocality::PublicHttps => {
+                let (contract_host, contract_port, contract_base) =
+                    parse_https_origin(destination)?;
+                let (profile_host, profile_port, profile_base) =
+                    parse_https_origin(&provider.upstream)?;
+                if contract_host != profile_host
+                    || contract_port != profile_port
+                    || contract_base != profile_base
+                {
+                    return Err(format!(
+                        "LOT-013 destination {destination} does not match approved provider origin {}",
+                        provider.upstream
+                    ));
+                }
+                let authority = if contract_port == 443 {
+                    contract_host.clone()
+                } else {
+                    format!("{contract_host}:{contract_port}")
+                };
+                let canonical_base_url = format!("https://{authority}{contract_base}");
+                Ok(Self {
+                    provider_id: provider.id.clone(),
+                    locality: ProviderLocality::PublicHttps,
+                    host: contract_host,
+                    port: contract_port,
+                    base_path: contract_base,
+                    canonical_base_url,
+                })
+            }
+            ProviderLocality::LocalLoopback => {
+                let (contract_host, contract_port, contract_base) =
+                    parse_loopback_http_origin(destination)?;
+                let (profile_host, profile_port, profile_base) =
+                    parse_loopback_http_origin(&provider.upstream)?;
+                if contract_host != profile_host
+                    || contract_port != profile_port
+                    || contract_base != profile_base
+                {
+                    return Err(format!(
+                        "LOT-013 destination {destination} does not match approved local loopback origin {}",
+                        provider.upstream
+                    ));
+                }
+                let canonical_base_url =
+                    format!("http://{contract_host}:{contract_port}{contract_base}");
+                Ok(Self {
+                    provider_id: provider.id.clone(),
+                    locality: ProviderLocality::LocalLoopback,
+                    host: contract_host,
+                    port: contract_port,
+                    base_path: contract_base,
+                    canonical_base_url,
+                })
+            }
         }
-        let authority = if contract_port == 443 {
-            contract_host.clone()
-        } else {
-            format!("{contract_host}:{contract_port}")
-        };
-        let canonical_base_url = format!("https://{authority}{contract_base}");
-        Ok(Self {
-            provider_id: provider.id.clone(),
-            host: contract_host,
-            port: contract_port,
-            base_path: contract_base,
-            canonical_base_url,
-        })
     }
 
-    /// Resolves a local origin-form `/provider/<provider_id>/...` request URI to an upstream HTTPS
+    /// Resolves a local origin-form `/provider/<provider_id>/...` request URI to an upstream
     /// `Url` without `Url::join`, re-verifying exact `(scheme, host, port)` and `base_path`.
     pub fn resolve_request_uri(&self, uri: &hyper::Uri) -> Result<Url, &'static str> {
         if uri.scheme().is_some() || uri.authority().is_some() {
@@ -220,7 +264,7 @@ impl ValidatedDestination {
             return Err("wrong provider route");
         };
         let url = Url::parse(&assembled).map_err(|_| "invalid upstream URL")?;
-        if url.scheme() != "https"
+        if url.scheme() != self.scheme()
             || url.host_str() != Some(self.host.as_str())
             || url.port_or_known_default() != Some(self.port)
             || !url.username().is_empty()
@@ -322,12 +366,26 @@ pub type EgressBrokerGate =
 #[derive(Clone, Copy)]
 enum UpstreamDialer {
     PublicHttps,
+    LocalLoopback,
     LoopbackMock(SocketAddr),
+}
+
+/// Upstream authentication mode for one L7 provider route.
+pub enum ProviderAuth {
+    /// Public HTTPS providers: resolves a Host secret via `HostCredentialProvider` (OS keyring)
+    /// and injects it at L7. Refused for `LocalLoopback` destinations.
+    HostSecret(Arc<dyn HostCredentialProvider>),
+    /// Loopback-only local providers (e.g. Ollama): explicitly bound to
+    /// `AuthorizedDestination::LocalOnly` and `ProviderLocality::LocalLoopback`, never reads
+    /// from the OS keyring and never injects upstream credentials.
+    LocalUnauthenticated {
+        authorized_destination: AuthorizedDestination,
+    },
 }
 
 pub struct L7ProviderConfig {
     pub destination: ValidatedDestination,
-    pub credentials: Arc<dyn HostCredentialProvider>,
+    pub auth: ProviderAuth,
     pub broker_gate: EgressBrokerGate,
     dialer: UpstreamDialer,
 }
@@ -340,10 +398,39 @@ impl L7ProviderConfig {
     ) -> Self {
         Self {
             destination,
-            credentials,
+            auth: ProviderAuth::HostSecret(credentials),
             broker_gate,
             dialer: UpstreamDialer::PublicHttps,
         }
+    }
+
+    /// Configures a strict loopback-only local provider (e.g. `local-ollama`) with no secret
+    /// injection. Fails closed unless `destination.locality == ProviderLocality::LocalLoopback`
+    /// and `authorized_destination == AuthorizedDestination::LocalOnly`.
+    pub fn new_local_loopback(
+        destination: ValidatedDestination,
+        authorized_destination: AuthorizedDestination,
+        broker_gate: EgressBrokerGate,
+    ) -> Result<Self, String> {
+        if destination.locality != ProviderLocality::LocalLoopback {
+            return Err(
+                "unauthenticated local gateway is permitted only for LocalLoopback providers"
+                    .into(),
+            );
+        }
+        if authorized_destination != AuthorizedDestination::LocalOnly {
+            return Err(
+                "unauthenticated local gateway requires AuthorizedDestination::LocalOnly".into(),
+            );
+        }
+        Ok(Self {
+            destination,
+            auth: ProviderAuth::LocalUnauthenticated {
+                authorized_destination,
+            },
+            broker_gate,
+            dialer: UpstreamDialer::LocalLoopback,
+        })
     }
 
     /// Test-only loopback transport override. Keeps 100% of `ValidatedDestination`, `ToolBroker`,
@@ -413,6 +500,9 @@ async fn verify_provider_key_with_dialer(
 ) -> Result<(), String> {
     let profile = agent_registry::profiles::provider_profile(provider_id)
         .ok_or_else(|| String::from("Unknown provider"))?;
+    if profile.locality != ProviderLocality::PublicHttps {
+        return Err(String::from("Local loopback providers do not use API keys."));
+    }
     let is_vertex_express_key = profile.id == "google" && key.starts_with("AQ.");
     let credential = credentials::HostCredential::from_secret(profile, key.clone())
         .map_err(|_| String::from("Invalid provider API key"))?;
@@ -452,6 +542,9 @@ async fn verify_provider_key_with_dialer(
                 .build()
                 .map_err(|_| String::from("Could not initialize HTTPS client"))?;
             (client, verified_url)
+        }
+        UpstreamDialer::LocalLoopback => {
+            return Err(String::from("Local loopback providers do not use API keys."));
         }
         UpstreamDialer::LoopbackMock(mock_addr) => {
             if !mock_addr.ip().is_loopback() || mock_addr.port() == 0 {
@@ -589,20 +682,49 @@ pub struct AgentGateway {
 
 impl AgentGateway {
     pub fn start(config: L7ProviderConfig) -> io::Result<Self> {
-        // Fail closed before binding if the Host credential store lacks a valid key for this provider.
-        let initial_credential = config
-            .credentials
-            .resolve_credential(&config.destination.provider_id)
-            .map_err(|e| io::Error::other(e.to_string()))?;
         let provider_token = ProxyBearerToken::generate()?;
         let mcp_token = ProxyBearerToken::generate()?;
-        if provider_token.verify(mcp_token.expose_session_token())
-            || provider_token.verify(&initial_credential.header_value)
-            || mcp_token.verify(&initial_credential.header_value)
-        {
+        if provider_token.verify(mcp_token.expose_session_token()) {
             return Err(io::Error::other("token isolation invariant violated"));
         }
-        drop(initial_credential);
+
+        // Fail closed before binding: PublicHttps requires a valid Host secret; LocalLoopback
+        // requires LocalUnauthenticated + AuthorizedDestination::LocalOnly and never reads keyring.
+        match (config.destination.locality, &config.auth) {
+            (ProviderLocality::PublicHttps, ProviderAuth::HostSecret(credentials)) => {
+                let initial_credential = credentials
+                    .resolve_credential(&config.destination.provider_id)
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                if provider_token.verify(&initial_credential.header_value)
+                    || mcp_token.verify(&initial_credential.header_value)
+                {
+                    return Err(io::Error::other("token isolation invariant violated"));
+                }
+                drop(initial_credential);
+            }
+            (
+                ProviderLocality::LocalLoopback,
+                ProviderAuth::LocalUnauthenticated {
+                    authorized_destination,
+                },
+            ) => {
+                if *authorized_destination != AuthorizedDestination::LocalOnly {
+                    return Err(io::Error::other(
+                        "local loopback gateway requires AuthorizedDestination::LocalOnly",
+                    ));
+                }
+            }
+            (ProviderLocality::PublicHttps, ProviderAuth::LocalUnauthenticated { .. }) => {
+                return Err(io::Error::other(
+                    "public HTTPS providers require Host-mediated secret credentials",
+                ));
+            }
+            (ProviderLocality::LocalLoopback, ProviderAuth::HostSecret(_)) => {
+                return Err(io::Error::other(
+                    "local loopback providers must not inject keyring credentials",
+                ));
+            }
+        }
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
@@ -877,7 +999,8 @@ async fn handle(
     let call_ctx = EgressCallContext {
         method: request.method().as_str().to_owned(),
         sanitized_target: format!(
-            "https://{}:{}{}",
+            "{}://{}:{}{}",
+            state.config.destination.scheme(),
             state.config.destination.host,
             state.config.destination.port,
             upstream_url.path()
@@ -896,43 +1019,68 @@ async fn handle(
             &call_ctx,
             Box::new(move || {
                 let mut resp_guard = resp_for_step.lock().expect("response slot lock");
-                let credential = match state_for_step
-                    .config
-                    .credentials
-                    .resolve_credential(&state_for_step.config.destination.provider_id)
-                {
-                    Ok(cred) => cred,
-                    Err(_) => {
+                let credential = match (
+                    state_for_step.config.destination.locality,
+                    &state_for_step.config.auth,
+                ) {
+                    (ProviderLocality::PublicHttps, ProviderAuth::HostSecret(credentials)) => {
+                        let cred = match credentials
+                            .resolve_credential(&state_for_step.config.destination.provider_id)
+                        {
+                            Ok(cred) => cred,
+                            Err(_) => {
+                                if let Some(tx) = resp_guard.take() {
+                                    let _ = tx.send(response(
+                                        StatusCode::BAD_GATEWAY,
+                                        "Host credential unavailable",
+                                    ));
+                                }
+                                return Ok(EgressTransferOutcome {
+                                    succeeded: false,
+                                    summary: "host credential unavailable".into(),
+                                    not_started: true,
+                                });
+                            }
+                        };
+                        if state_for_step
+                            .endpoint
+                            .provider_token
+                            .verify(&cred.header_value)
+                        {
+                            if let Some(tx) = resp_guard.take() {
+                                let _ = tx.send(response(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "Token isolation error",
+                                ));
+                            }
+                            return Ok(EgressTransferOutcome {
+                                succeeded: false,
+                                summary: "token isolation invariant violated".into(),
+                                not_started: true,
+                            });
+                        }
+                        Some(cred)
+                    }
+                    (
+                        ProviderLocality::LocalLoopback,
+                        ProviderAuth::LocalUnauthenticated {
+                            authorized_destination: AuthorizedDestination::LocalOnly,
+                        },
+                    ) => None,
+                    _ => {
                         if let Some(tx) = resp_guard.take() {
                             let _ = tx.send(response(
-                                StatusCode::BAD_GATEWAY,
-                                "Host credential unavailable",
+                                StatusCode::FORBIDDEN,
+                                "Invalid gateway authentication policy",
                             ));
                         }
                         return Ok(EgressTransferOutcome {
                             succeeded: false,
-                            summary: "host credential unavailable".into(),
+                            summary: "invalid gateway authentication policy".into(),
                             not_started: true,
                         });
                     }
                 };
-                if state_for_step
-                    .endpoint
-                    .provider_token
-                    .verify(&credential.header_value)
-                {
-                    if let Some(tx) = resp_guard.take() {
-                        let _ = tx.send(response(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Token isolation error",
-                        ));
-                    }
-                    return Ok(EgressTransferOutcome {
-                        succeeded: false,
-                        summary: "token isolation invariant violated".into(),
-                        not_started: true,
-                    });
-                }
                 let mut local_eof = None;
                 let result = handle.block_on(forward_l7(
                     request,
@@ -1022,7 +1170,7 @@ fn build_client_builder() -> reqwest::ClientBuilder {
 async fn forward_l7(
     request: Request<Incoming>,
     verified_url: Url,
-    credential: credentials::HostCredential,
+    credential: Option<credentials::HostCredential>,
     dialer: UpstreamDialer,
     destination: &ValidatedDestination,
     metrics: &GatewayMetrics,
@@ -1031,6 +1179,19 @@ async fn forward_l7(
 ) -> Result<EgressTransferOutcome, String> {
     let (client, wire_url) = match dialer {
         UpstreamDialer::PublicHttps => {
+            if destination.locality != ProviderLocality::PublicHttps {
+                if let Some(tx) = resp_tx.take() {
+                    let _ = tx.send(response(
+                        StatusCode::FORBIDDEN,
+                        "Invalid public HTTPS dialer for local destination",
+                    ));
+                }
+                return Ok(EgressTransferOutcome {
+                    succeeded: false,
+                    summary: "locality/dialer mismatch".into(),
+                    not_started: true,
+                });
+            }
             let addresses = match network::resolve_port(&destination.host, destination.port).await {
                 Ok(addrs) => addrs,
                 Err(error) => {
@@ -1052,6 +1213,29 @@ async fn forward_l7(
                 .resolve_to_addrs(&destination.host, &addresses)
                 .build()
                 .map_err(|e| e.to_string())?;
+            (client, verified_url.clone())
+        }
+        UpstreamDialer::LocalLoopback => {
+            let is_literal_loopback =
+                destination.host == "127.0.0.1" || destination.host == "[::1]";
+            if destination.locality != ProviderLocality::LocalLoopback
+                || verified_url.scheme() != "http"
+                || !is_literal_loopback
+                || destination.port == 0
+            {
+                if let Some(tx) = resp_tx.take() {
+                    let _ = tx.send(response(
+                        StatusCode::FORBIDDEN,
+                        "Invalid local loopback upstream",
+                    ));
+                }
+                return Ok(EgressTransferOutcome {
+                    succeeded: false,
+                    summary: "invalid non-loopback local upstream".into(),
+                    not_started: true,
+                });
+            }
+            let client = build_client_builder().build().map_err(|e| e.to_string())?;
             (client, verified_url.clone())
         }
         UpstreamDialer::LoopbackMock(mock_addr) => {
@@ -1079,10 +1263,12 @@ async fn forward_l7(
     let (parts, body) = request.into_parts();
     let mut headers = parts.headers;
     strip_headers(&mut headers);
-    let mut header_val =
-        HeaderValue::from_str(&credential.header_value).map_err(|_| "invalid credential header")?;
-    header_val.set_sensitive(true);
-    headers.insert(credential.header_name.clone(), header_val);
+    if let Some(credential) = credential {
+        let mut header_val = HeaderValue::from_str(&credential.header_value)
+            .map_err(|_| "invalid credential header")?;
+        header_val.set_sensitive(true);
+        headers.insert(credential.header_name.clone(), header_val);
+    }
 
     let limited_body = Limited::new(body, MAX_PROVIDER_REQUEST_BYTES).into_data_stream();
     metrics.attempted.fetch_add(1, Ordering::Relaxed);
@@ -1238,8 +1424,9 @@ async fn forward_l7(
     Ok(EgressTransferOutcome {
         succeeded: true,
         summary: format!(
-            "{} https://{}:{}{} -> {} ({}B)",
+            "{} {}://{}:{}{} -> {} ({}B)",
             parts.method,
+            destination.scheme(),
             destination.host,
             destination.port,
             verified_url.path(),
@@ -1862,5 +2049,191 @@ mod tests {
         .unwrap_err();
         assert!(net_err.contains("Connection test failed"), "{net_err}");
         assert!(!net_err.contains(net_secret), "{net_err}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_loopback_provider_enforces_token_broker_no_redirects_no_traversal_and_no_keyring()
+    {
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ollama_addr = source.local_addr().unwrap();
+        let canary = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let canary_addr = canary.local_addr().unwrap();
+        let canary_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let canary_flag = canary_hit.clone();
+        let canary_task = tokio::spawn(async move {
+            if let Ok((_sock, _)) = canary.accept().await {
+                canary_flag.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let upstream = tokio::spawn(async move {
+            // 1. Valid chat completions call: must arrive with ZERO auth/session headers.
+            let (socket1, _) = source.accept().await.unwrap();
+            let svc1 = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                assert_eq!(req.uri().path(), "/v1/chat/completions");
+                assert!(req.headers().get("authorization").is_none());
+                assert!(req.headers().get("x-api-key").is_none());
+                assert!(req.headers().get("x-hilo-session").is_none());
+                assert!(req.headers().get("cookie").is_none());
+                Ok::<_, Infallible>(response(StatusCode::OK, r#"{"choices":[]}"#))
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket1), svc1)
+                .await;
+
+            // 2. Upstream 302 redirect must be blocked without following Location.
+            let (socket2, _) = source.accept().await.unwrap();
+            let svc2 = hyper::service::service_fn(move |_req: Request<Incoming>| async move {
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(StatusCode::FOUND)
+                        .header("location", format!("http://{canary_addr}/escape"))
+                        .body(Full::new(Bytes::new()))
+                        .unwrap(),
+                )
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(socket2), svc2)
+                .await;
+        });
+
+        let mut local_profile = agent_registry::profiles::provider_profile("local-ollama")
+            .unwrap()
+            .clone();
+        local_profile.upstream = format!("http://{ollama_addr}/v1");
+        let dest =
+            ValidatedDestination::from_contract(&local_profile.upstream, &local_profile).unwrap();
+        let (gate, log) = allow_gate();
+        let config =
+            L7ProviderConfig::new_local_loopback(dest, AuthorizedDestination::LocalOnly, gate)
+                .unwrap();
+        let gateway = AgentGateway::start(config).unwrap();
+        let endpoint = gateway.endpoint().clone();
+
+        // Missing or wrong bearer token -> 401 before ToolBroker.
+        let unauth = exchange(
+            &endpoint,
+            "POST /provider/local-ollama/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert!(unauth.starts_with("HTTP/1.1 401"), "{unauth}");
+
+        // Path traversal / cross-provider route -> 403 before ToolBroker.
+        for bad_target in [
+            "/provider/openai/chat/completions",
+            "/provider/local-ollama/../../etc/passwd",
+            "/provider/local-ollama/%2e%2e/api/delete",
+            "/provider/local-ollama//evil.example.com/v1",
+            "http://evil.example.com/provider/local-ollama/chat/completions",
+        ] {
+            let resp = exchange(
+                &endpoint,
+                &format!(
+                    "POST {bad_target} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-hilo-session: {}\r\nConnection: close\r\n\r\n",
+                    endpoint.session_token()
+                ),
+            );
+            assert!(resp.starts_with("HTTP/1.1 403"), "{bad_target}: {resp}");
+        }
+        assert!(log.lock().unwrap().is_empty());
+
+        // Valid request succeeds with zero injected credentials and is recorded in ToolBroker.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let ok_resp = client
+            .post(format!("{}/chat/completions", endpoint.provider_base_url()))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.session_token()),
+            )
+            .header("cookie", "must-strip")
+            .body(r#"{"model":"qwen2.5-coder:7b","messages":[]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(ok_resp.text().await.unwrap(), r#"{"choices":[]}"#);
+
+        // 302 redirect is blocked -> 502 and canary is never hit.
+        let redir_resp = client
+            .post(format!("{}/chat/completions", endpoint.provider_base_url()))
+            .header(
+                "authorization",
+                format!("Bearer {}", endpoint.session_token()),
+            )
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(redir_resp.status(), StatusCode::BAD_GATEWAY);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        canary_task.abort();
+        assert!(!canary_hit.load(Ordering::SeqCst));
+
+        upstream.await.unwrap();
+        let entries = log.lock().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].0,
+            format!("POST http://{ollama_addr}/v1/chat/completions")
+        );
+        assert!(entries[0].1.succeeded);
+        assert!(!entries[1].1.succeeded);
+        assert!(entries[1].1.summary.contains("302"));
+    }
+
+    #[test]
+    fn local_loopback_destination_and_auth_invariants_fail_closed() {
+        let local = agent_registry::profiles::provider_profile("local-ollama")
+            .unwrap()
+            .clone();
+        let dest = ValidatedDestination::from_contract(&local.upstream, &local).unwrap();
+        assert_eq!(dest.locality, ProviderLocality::LocalLoopback);
+        assert_eq!(dest.scheme(), "http");
+
+        for bad in [
+            "http://localhost:11434/v1",
+            "https://127.0.0.1:11434/v1",
+            "http://192.168.1.5:11434/v1",
+            "http://127.0.0.1:11435/v1",
+            "http://127.0.0.1:11434/v2",
+            "http://user:pw@127.0.0.1:11434/v1",
+        ] {
+            assert!(
+                ValidatedDestination::from_contract(bad, &local).is_err(),
+                "{bad}"
+            );
+        }
+
+        // LocalLoopback requires AuthorizedDestination::LocalOnly.
+        let (gate, _) = allow_gate();
+        assert!(L7ProviderConfig::new_local_loopback(
+            dest.clone(),
+            AuthorizedDestination::ManagedCloudEu,
+            gate.clone()
+        )
+        .is_err());
+
+        // LocalLoopback refuses keyring/HostSecret injection.
+        let creds = Arc::new(StaticCredential {
+            provider_id: "local-ollama".into(),
+            secret: "must-not-be-used".into(),
+        });
+        let wrong_local = L7ProviderConfig::new(dest, creds, gate.clone());
+        assert!(AgentGateway::start(wrong_local).is_err());
+
+        // PublicHttps refuses unauthenticated local loopback config.
+        let public = provider();
+        let public_dest = ValidatedDestination::from_contract(&public.upstream, &public).unwrap();
+        assert!(L7ProviderConfig::new_local_loopback(
+            public_dest,
+            AuthorizedDestination::LocalOnly,
+            gate
+        )
+        .is_err());
     }
 }

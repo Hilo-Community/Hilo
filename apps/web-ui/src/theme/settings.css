@@ -559,6 +559,26 @@
     padding: 4px 8px;
     user-select: all;
   }
+  .hilo-ollama-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .hilo-ollama-progress {
+    display: block;
+    width: min(260px, 100%);
+    height: 6px;
+    margin-top: 6px;
+    accent-color: #3574d4;
+  }
+  .hilo-general-trigger.is-danger {
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #f87171;
+  }
+  .hilo-general-trigger.is-danger:hover:not(:disabled) {
+    background: rgba(248, 113, 113, 0.08);
+  }
   .hilo-settings-empty button:hover:not(:disabled),
   .hilo-settings-empty button:focus-visible,
   .hilo-registry-alert button:hover:not(:disabled),

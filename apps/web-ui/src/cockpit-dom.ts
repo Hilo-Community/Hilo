@@ -21,7 +21,7 @@ import { createXtermView } from "./cockpit/terminal/xterm-view.js";
 import { JudgeController } from "./judge/controller.js";
 import type { JudgeHost } from "./judge/types.js";
 import { OnboardingModalController, createInitialOnboardingState } from "./onboarding/index.js";
-import { type AgentRegistryHost, SettingsPage } from "./settings/index.js";
+import { type AgentRegistryHost, SettingsPage, type SettingsSectionId } from "./settings/index.js";
 import { UiPreferences, browserStorage, watchTheme } from "./state/ui-preferences.js";
 import { readWorkMode, saveWorkMode, watchWorkMode } from "./state/work-mode.js";
 import type {
@@ -99,7 +99,7 @@ export interface CockpitDomControllerOptions {
   /** The ACP agent registry of the Settings screen. Without it there is no Settings button. */
   readonly agentRegistryHost?: AgentRegistryHost;
   /** The desktop host opens a separate native Settings window. */
-  readonly openSettingsWindow?: () => Promise<void>;
+  readonly openSettingsWindow?: (section?: SettingsSectionId) => Promise<void>;
   /** The terminal emulator; xterm.js by default. */
   readonly createTerminalView?: TerminalViewFactory;
   readonly searchWorkspace?: (query: string) => Promise<readonly CockpitSearchResultItem[]>;
@@ -130,7 +130,7 @@ export class CockpitDomController {
   private readonly titleBar: TitleBar;
   private readonly activityBar: ActivityBar;
   private readonly settings: SettingsPage | null;
-  private readonly openSettingsWindow: (() => Promise<void>) | undefined;
+  private readonly openSettingsWindow: ((section?: SettingsSectionId) => Promise<void>) | undefined;
   private settingsOpen = false;
   private settingsActive = false;
   private readonly searchDialog: SearchDialog;
@@ -301,9 +301,10 @@ export class CockpitDomController {
             },
           }
         : null,
-      this.settings
+      this.settings || this.openSettingsWindow
         ? {
             select: () => this.openSettings(),
+            selectAgents: () => this.openSettings("agents"),
             close: () => this.closeSettings(),
             selectWorkspace: () => this.showWorkspace(),
           }
@@ -635,9 +636,9 @@ export class CockpitDomController {
     if (this.ownsOnboardingController) this.onboardingController.destroy();
   }
 
-  private openSettings(): void {
+  private openSettings(section?: SettingsSectionId): void {
     if (this.openSettingsWindow) {
-      void this.openSettingsWindow().catch((error: unknown) =>
+      void this.openSettingsWindow(section).catch((error: unknown) =>
         this.inspector.reportError(
           error instanceof Error ? error.message : "Could not open Settings.",
         ),
@@ -647,7 +648,8 @@ export class CockpitDomController {
     if (!this.settings) return;
     this.settingsOpen = true;
     this.settingsActive = true;
-    this.settings.showGeneral();
+    if (section) this.settings.showSection(section);
+    else this.settings.showGeneral();
     this.chatGrid.setSettingsTab(true, true);
     this.renderLayout();
   }
