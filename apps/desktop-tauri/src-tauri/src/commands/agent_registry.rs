@@ -88,13 +88,30 @@ pub async fn agent_registry_uninstall_command(
 /// Settings requests a panel; only the main window owns the chat stores and editor.
 #[tauri::command]
 pub fn agent_registry_open_command(app: tauri::AppHandle, agent_id: String) -> Result<(), String> {
-    let installed = registry(&app.state::<DesktopAppState>())?
-        .listing(false)
-        .map_err(|e| e.to_string())?
-        .installed
-        .into_iter()
-        .find(|agent| agent.agent_id == agent_id)
-        .ok_or("The agent is no longer installed")?;
+    let installed = if agent_id == crate::commands::completion::LOCAL_ACP_AGENT_ID {
+        if crate::commands::completion::local_acp_binary_path().is_none() {
+            return Err(
+                "Local ACP adapter binary (hilo-local-acp) is not available next to Hilo.".into(),
+            );
+        }
+        InstalledAgent {
+            id: crate::commands::completion::LOCAL_ACP_INSTALLATION_ID.into(),
+            agent_id: crate::commands::completion::LOCAL_ACP_AGENT_ID.into(),
+            name: "Local ACP (Ollama)".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            distribution: "builtin".into(),
+            connection_state: agent_registry::accounts::AcpConnectionState::Disconnected,
+            connection_detail: None,
+        }
+    } else {
+        registry(&app.state::<DesktopAppState>())?
+            .listing(false)
+            .map_err(|e| e.to_string())?
+            .installed
+            .into_iter()
+            .find(|agent| agent.agent_id == agent_id)
+            .ok_or("The agent is no longer installed")?
+    };
     let main = app
         .get_webview_window("main")
         .ok_or("Main window is unavailable")?;

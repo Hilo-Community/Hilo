@@ -187,11 +187,6 @@ impl AcpSessionSupervisor {
                 let validated_dest =
                     agent_gateway::ValidatedDestination::from_contract(destination, provider)
                         .map_err(AcpError::Launch)?;
-                let cred_provider = host.credentials.clone().ok_or_else(|| {
-                    AcpError::Launch(
-                        "Host-mediated authentication requires a HostCredentialProvider".into(),
-                    )
-                })?;
                 if base_url_env.is_empty() != token_env.is_empty()
                     || base_url_env.len() > 8
                     || token_env.len() > 8
@@ -216,11 +211,29 @@ impl AcpSessionSupervisor {
                     host.signed.clone(),
                     host.clock.clone(),
                 );
-                let mut config = agent_gateway::L7ProviderConfig::new(
-                    validated_dest,
-                    cred_provider,
-                    broker_gate,
-                );
+                let mut config = match provider.locality {
+                    agent_registry::profiles::ProviderLocality::PublicHttps => {
+                        let cred_provider = host.credentials.clone().ok_or_else(|| {
+                            AcpError::Launch(
+                                "Host-mediated authentication requires a HostCredentialProvider"
+                                    .into(),
+                            )
+                        })?;
+                        agent_gateway::L7ProviderConfig::new(
+                            validated_dest,
+                            cred_provider,
+                            broker_gate,
+                        )
+                    }
+                    agent_registry::profiles::ProviderLocality::LocalLoopback => {
+                        agent_gateway::L7ProviderConfig::new_local_loopback(
+                            validated_dest,
+                            host_core::AuthorizedDestination::LocalOnly,
+                            broker_gate,
+                        )
+                        .map_err(AcpError::Launch)?
+                    }
+                };
                 if let Some(mock_addr) = host.test_mock_upstream {
                     config = config
                         .with_loopback_mock_for_testing(mock_addr)

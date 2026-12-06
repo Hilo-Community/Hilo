@@ -165,6 +165,25 @@ pub(super) fn resolve_launch(
 ) -> Result<agent_registry::LaunchCommand, String> {
     gate.authorize(GatedCapability::WorkspaceLocalBinary)
         .map_err(|e| e.to_string())?;
+    if installed_agent_id == crate::commands::completion::LOCAL_ACP_AGENT_ID {
+        let program = crate::commands::completion::local_acp_binary_path().ok_or_else(|| {
+            "Local ACP adapter binary (hilo-local-acp) is not available next to Hilo.".to_owned()
+        })?;
+        let read_only_paths = program
+            .parent()
+            .map(|dir| vec![dir.to_path_buf()])
+            .unwrap_or_default();
+        let launch = agent_registry::LaunchCommand {
+            installation_id: crate::commands::completion::LOCAL_ACP_INSTALLATION_ID.into(),
+            name: "Local ACP (Ollama)".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            program,
+            args: Vec::new(),
+            read_only_paths,
+        };
+        check_launch(&launch.program.to_string_lossy(), &launch.args)?;
+        return Ok(launch);
+    }
     let launch = crate::commands::agent_registry::registry(state)?
         .launch_command(installed_agent_id)
         .map_err(|e| e.to_string())?;
@@ -416,9 +435,15 @@ pub(super) fn start_session(
         // confirmed it when installing; it still runs only in the read-only sandbox.
         let mut launch = resolve_launch(&state, &gate, &installed_agent_id)?;
         let registry = crate::commands::agent_registry::registry(&state)?;
-        let account = registry
-            .account(&launch.installation_id)
-            .map_err(|e| e.to_string())?;
+        let is_builtin_local_acp =
+            installed_agent_id == crate::commands::completion::LOCAL_ACP_AGENT_ID;
+        let account = if is_builtin_local_acp {
+            agent_registry::accounts::AgentAccount::default()
+        } else {
+            registry
+                .account(&launch.installation_id)
+                .map_err(|e| e.to_string())?
+        };
         let mut runtime = crate::commands::agent_account::runtime(
             &state.app_data_dir,
             &installed_agent_id,
@@ -426,7 +451,15 @@ pub(super) fn start_session(
             &account.preferences,
             account.terminal_authenticated,
         )?;
-        if let Some(prepared) = registry
+        if is_builtin_local_acp {
+            let (default_model, models_json) = state.completion.acp_launch_models();
+            runtime
+                .environment
+                .insert("HILO_LOCAL_ACP_MODEL".into(), default_model.into());
+            runtime
+                .environment
+                .insert("HILO_LOCAL_ACP_MODELS".into(), models_json.into());
+        } else if let Some(prepared) = registry
             .prepare_runtime(&installed_agent_id)
             .map_err(|error| error.to_string())?
         {
@@ -696,19 +729,22 @@ fn event_sink(
                 }
             }
             AcpEvent::AuthMethods { methods } => {
-                match methods
-                    .iter()
-                    .map(serde_json::to_value)
-                    .collect::<Result<Vec<_>, _>>()
-                {
-                    Ok(methods) => {
-                        if let Err(error) = registry.record_auth_methods(&installation_id, methods)
-                        {
-                            tracing::warn!(%error, "could not save agent authentication methods");
+                if installation_id != crate::commands::completion::LOCAL_ACP_INSTALLATION_ID {
+                    match methods
+                        .iter()
+                        .map(serde_json::to_value)
+                        .collect::<Result<Vec<_>, _>>()
+                    {
+                        Ok(methods) => {
+                            if let Err(error) =
+                                registry.record_auth_methods(&installation_id, methods)
+                            {
+                                tracing::warn!(%error, "could not save agent authentication methods");
+                            }
                         }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "could not serialize agent authentication methods")
+                        Err(error) => {
+                            tracing::warn!(%error, "could not serialize agent authentication methods")
+                        }
                     }
                 }
             }
