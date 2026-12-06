@@ -934,7 +934,7 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
         "curl.exe --silent --fail --max-time 3 http://127.0.0.1:{gw}/provider/openai/v1/models && echo. && \
          curl.exe --silent --fail --max-time 3 -X POST -d \"{{}}\" http://127.0.0.1:{gw}/hilo-mcp && echo. && \
          (curl.exe --silent --max-time 2 http://127.0.0.1:{bad}/ && exit 31 || echo OTHER-PORT-BLOCKED) && \
-         (nslookup.exe -timeout=1 -retry=1 example.com 1.1.1.1 && exit 32 || echo DNS-NSLOOKUP-BLOCKED) && \
+         nslookup.exe -timeout=1 -retry=1 example.com 1.1.1.1 & \
          (curl.exe --silent --max-time 2 http://example.com/ && exit 33 || echo DNS-HTTP-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://1.1.1.1:80/ && exit 34 || echo WAN-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://[::1]:{gw}/ && exit 35 || echo IPV6-BLOCKED)",
@@ -960,6 +960,13 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
     assert!(stdout_str.contains("MCP-OK"), "{}", report(&out));
     assert!(
         stdout_str.contains("OTHER-PORT-BLOCKED"),
+        "{}",
+        report(&out)
+    );
+    // nslookup can return zero even when its DNS request times out.
+    assert!(
+        text(&out.stderr).contains("timed-out")
+            && !stdout_str.lines().any(|line| line.starts_with("Name:")),
         "{}",
         report(&out)
     );
