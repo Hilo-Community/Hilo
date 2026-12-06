@@ -880,15 +880,15 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
     let stop_http = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_http_worker = Arc::clone(&stop_http);
     let http_worker = std::thread::spawn(move || {
-        use std::io::Read;
         gateway_listener.set_nonblocking(true).unwrap();
         while !stop_http_worker.load(std::sync::atomic::Ordering::Relaxed) {
             match gateway_listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf = [0u8; 2048];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let mut req = String::new();
+                    if BufReader::new(&mut stream).read_line(&mut req).is_err() {
+                        continue;
+                    }
                     let body = if req.starts_with("POST /hilo-mcp ") {
                         r#"{"jsonrpc":"2.0","id":1,"result":"MCP-OK"}"#
                     } else if req.starts_with("GET /provider/openai/") {
@@ -934,7 +934,7 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
         "curl.exe --silent --fail --max-time 3 http://127.0.0.1:{gw}/provider/openai/v1/models && echo. && \
          curl.exe --silent --fail --max-time 3 -X POST -d \"{{}}\" http://127.0.0.1:{gw}/hilo-mcp && echo. && \
          (curl.exe --silent --max-time 2 http://127.0.0.1:{bad}/ && exit 31 || echo OTHER-PORT-BLOCKED) && \
-         (nslookup.exe example.com 1.1.1.1 >NUL 2>&1 && exit 32 || echo DNS-NSLOOKUP-BLOCKED) && \
+         (nslookup.exe -timeout=1 -retry=1 example.com 1.1.1.1 && exit 32 || echo DNS-NSLOOKUP-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://example.com/ && exit 33 || echo DNS-HTTP-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://1.1.1.1:80/ && exit 34 || echo WAN-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://[::1]:{gw}/ && exit 35 || echo IPV6-BLOCKED)",
