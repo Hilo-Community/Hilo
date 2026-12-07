@@ -11,6 +11,10 @@ Objects on Windows. An unavailable sandbox capability causes an explicit error. 
 code execution requires trust; agent file writes remain proposals rather than
 automatically applied edits.
 
+### Showcase
+
+![Hilo showing a GitHub Copilot conversation alongside the code review diff](./.github/assets/hilo-showcase.png)
+
 ---
 
 ### Quick Start
