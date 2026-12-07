@@ -1810,11 +1810,15 @@ impl sandbox_runner::OsSandboxEngine for ProxyVerifiedSandboxEngine {
     }
 }
 
-fn gateway_listener_closed(addr: std::net::SocketAddr, timeout: Duration) -> bool {
-    match std::net::TcpStream::connect_timeout(&addr, timeout) {
+fn gateway_listener_closed(addr: std::net::SocketAddr, timeout: Option<Duration>) -> bool {
+    let connection = match timeout {
+        Some(timeout) => std::net::TcpStream::connect_timeout(&addr, timeout),
+        None => std::net::TcpStream::connect(addr),
+    };
+    match connection {
         // A probe to a closed ephemeral port can connect to itself on Linux.
         Ok(stream) => stream.local_addr().unwrap() == addr,
-        Err(error) => error.kind() != std::io::ErrorKind::TimedOut,
+        Err(error) => timeout.is_none() || error.kind() != std::io::ErrorKind::TimedOut,
     }
 }
 
@@ -2086,7 +2090,8 @@ fn host_mediated_l7_gateway_injects_real_credential_journals_via_broker_and_isol
             !remaining.is_zero(),
             "gateway listener did not close at {gateway_addr} after session stop"
         );
-        if gateway_listener_closed(gateway_addr, remaining) {
+        // Windows can take longer than this budget to refuse a loopback connection.
+        if gateway_listener_closed(gateway_addr, (!cfg!(windows)).then_some(remaining)) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10).min(remaining));
@@ -2387,7 +2392,7 @@ fn pre_spawn_sandbox_network_self_test_failure_refuses_spawn_fail_closed() {
         "child process must never be prepared or spawned when pre-spawn self-test fails"
     );
     assert!(
-        gateway_listener_closed(probed_addr, Duration::from_secs(1)),
+        gateway_listener_closed(probed_addr, None),
         "ephemeral gateway listener must be closed immediately on self-test failure"
     );
     assert!(f
