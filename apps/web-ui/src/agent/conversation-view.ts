@@ -8,7 +8,7 @@ import {
   reconcileElements,
   workDuration,
 } from "./activity-view.js";
-import { ChangesView, fileChanges } from "./changes-view.js";
+import { ChangesView, type FileChange, fileChanges } from "./changes-view.js";
 import { formatDuration } from "./duration.js";
 import { ResponseActionsView } from "./response-actions.js";
 import type { AgentState, Thought } from "./store.js";
@@ -18,6 +18,7 @@ import { CardView, ToolCardView } from "./tool-card-view.js";
 export type ButtonFactory = (label: string, click: () => void) => HTMLButtonElement;
 type Actions = {
   openLocation: (path: string, line: number) => void;
+  openReview?: (changes: readonly FileChange[]) => boolean;
   answer: (permissionId: string, choice: boolean | string) => void;
   /** Sends the last request again; offered under the latest finished answer. */
   retry?: () => void;
@@ -223,7 +224,7 @@ export class ConversationView {
         view = new ChangesView(doc);
         this.changes.set(first.id, view);
       }
-      content.push(view.update(files, actions.openLocation));
+      content.push(view.update(files, actions.openLocation, actions.openReview));
     };
     const toolElement = (tool: AgentState["tools"][number]) => {
       turn.push(tool);

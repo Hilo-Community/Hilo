@@ -133,7 +133,9 @@ describe("JudgeReviewPanel (LOT-015)", () => {
     expect(files.map((file) => file.dataset.path)).toEqual(["src/money.ts", "src/main.cpp"]);
     const cpp = panel.fileElement("src/main.cpp") as HTMLElement;
     expect(cpp.querySelector(".hilo-judge-file-name")?.textContent).toBe("main.cpp");
-    expect(cpp.querySelector(".hilo-judge-file-dir")?.textContent).toBe("src");
+    expect(cpp.querySelector<HTMLButtonElement>(".hilo-judge-file-toggle")?.title).toBe(
+      "src/main.cpp",
+    );
     expect(cpp.querySelector(".hilo-judge-file-stats")?.textContent).toBe("+1−1");
     const rows = [...cpp.querySelectorAll<HTMLElement>(".hilo-judge-diff-row")].map((row) => [
       row.dataset.kind,
@@ -430,9 +432,25 @@ describe("JudgeController (LOT-015)", () => {
       review: review({ reviewId: "foreign", workspaceRoot: "/other-workspace" }),
     });
     expect(shown).toHaveLength(0);
-    emit({ type: "reviewReady", review: review({ workspaceRoot: "/active-workspace" }) });
+    emit({
+      type: "reviewReady",
+      review: review({ workspaceRoot: "/active-workspace", chatId: "chat-1" }),
+    });
     expect(shown).toHaveLength(1);
     expect(banner.hidden).toBe(true);
+
+    const changes = [
+      {
+        path: "src/money.ts",
+        added: 1,
+        removed: 1,
+        preview: { oldText: BASE, newText: PROPOSED, added: 1, removed: 1, lines: [] },
+      },
+    ];
+    expect(controller.openChatReview("other-chat", changes)).toBe(false);
+    expect(shown).toHaveLength(1);
+    expect(controller.openChatReview("chat-1", changes)).toBe(true);
+    expect(shown).toHaveLength(2);
 
     const panel = controller.getPanel();
     expect(panel).not.toBeNull();
@@ -473,42 +491,46 @@ describe("JudgeController (LOT-015)", () => {
 });
 
 describe("JudgeReviewPanel grouped by chat (LOT-015)", () => {
-  it("puts each chat's files under its name once several chats have changes", () => {
+  it("shows each file beside its chat title and keeps chat groups in place", () => {
     const change = (id: string, chatId: string | null, path: string) =>
       review({
         reviewId: id,
         chatId,
         files: [{ path, base_text: "a\n", proposed_text: "b\n" }],
       });
-    const panel = new JudgeReviewPanel(document, change("r1", "chat-a", "01.cpp"), {
+    const panel = new JudgeReviewPanel(document, change("r1", "chat-a", "src/01.cpp"), {
       ...actions(async () => {
         throw new Error("Unexpected acceptance");
       }),
-      chatTitle: (chatId) => (chatId === "chat-a" ? "Análisis del código" : undefined),
+      chatTitle: (chatId) => (chatId === "chat-a" ? "GitHub Copilot" : undefined),
     });
     const groups = () =>
-      [...panel.element.querySelectorAll<HTMLElement>(".hilo-judge-group")].map((group) => [
-        group.querySelector<HTMLElement>(".hilo-judge-group-heading")?.hidden
-          ? null
-          : group.querySelector(".hilo-judge-group-title")?.textContent,
-        [...group.querySelectorAll<HTMLElement>(".hilo-judge-file")].map((f) => f.dataset.path),
-      ]);
-    // One chat: no heading.
-    expect(groups()).toEqual([[null, ["01.cpp"]]]);
+      [...panel.element.querySelectorAll<HTMLElement>(".hilo-judge-group")].map((group) =>
+        [...group.querySelectorAll(".hilo-judge-file-toggle")].map((file) => file.textContent),
+      );
+    expect(groups()).toEqual([["01.cpp · GitHub Copilot"]]);
+    const toggle = panel.element.querySelector<HTMLElement>(".hilo-judge-file-toggle");
+    expect(toggle?.querySelectorAll("svg")).toHaveLength(1);
+    expect(toggle?.title).toBe("src/01.cpp · GitHub Copilot");
+    expect(panel.element.querySelector(".hilo-judge-group-heading")).toBeNull();
+
     panel.addReview(change("r2", "chat-b", "03.cpp"));
     panel.addReview(change("r3", "chat-a", "02.cpp"));
     panel.addReview(change("r4", null, "04.cpp"));
     expect(groups()).toEqual([
-      ["Análisis del código", ["01.cpp", "02.cpp"]],
-      ["Other changes", ["03.cpp"]],
-      ["Other changes", ["04.cpp"]],
+      ["01.cpp · GitHub Copilot", "02.cpp · GitHub Copilot"],
+      ["03.cpp"],
+      ["04.cpp"],
     ]);
+    expect(
+      panel.fileElement("03.cpp")?.querySelector<HTMLElement>(".hilo-judge-file-source")?.hidden,
+    ).toBe(true);
     // A newer version of a change stays where it was.
-    panel.addReview(change("r1", "chat-a", "01.cpp"));
-    expect(groups()[0]).toEqual(["Análisis del código", ["01.cpp", "02.cpp"]]);
+    panel.addReview(change("r1", "chat-a", "src/01.cpp"));
+    expect(groups()[0]).toEqual(["01.cpp · GitHub Copilot", "02.cpp · GitHub Copilot"]);
     panel.removeReview("r2");
     panel.removeReview("r4");
-    expect(groups()).toEqual([[null, ["01.cpp", "02.cpp"]]]);
+    expect(groups()).toEqual([["01.cpp · GitHub Copilot", "02.cpp · GitHub Copilot"]]);
     panel.destroy();
   });
 });
@@ -606,7 +628,7 @@ describe("JudgeController notes on a restored change (LOT-015)", () => {
       },
       closeReview: () => {},
       openFile: async () => {},
-      attachToActiveChat: (note) => {
+      attachToAgentChat: (note) => {
         if (!chatOpen) return null;
         attached.push(note);
         return () => {};
@@ -712,100 +734,69 @@ describe("Judge review in the mounted cockpit (LOT-015)", () => {
         tab.getAttribute("aria-selected"),
       ]);
     const first = stores.zone4.getState().activeDocumentId.split("/").pop();
-    const reviewTab = () =>
-      root.querySelector<HTMLElement>(
-        '.hilo-zone-4-header .hilo-header-tab[data-review-tab="true"]',
-      );
-    // The review opens in its own Changes tab, before the file tabs, and is selected.
-    expect(tabs()).toEqual([
-      ["Changes", "true"],
-      [first, "false"],
-    ]);
+    const changesTab = () =>
+      root.querySelector<HTMLElement>('.hilo-zone-4-header [data-review-tab="true"]');
+    expect(tabs()).toEqual([[first, "true"]]);
+    expect(reviewHost?.hidden).toBe(true);
+    expect(changesTab()).toBeNull();
+    root.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
+    root.querySelector<HTMLButtonElement>(".hilo-inspector-launcher button")?.click();
+    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(changesTab()?.textContent).toBe("Changes 2");
+    expect(changesTab()?.getAttribute("aria-selected")).toBe("true");
     expect(reviewHost?.hidden).toBe(false);
-    expect(reviewHost?.querySelector(".hilo-judge-review")).not.toBeNull();
-    // The review is its own view: the editor is hidden, still mounted, and never decorated.
     expect(parent.style.display).toBe("none");
     expect(reviewHost?.querySelector(".cm-editor")).toBeNull();
     expect(instance.dom.querySelector(".cm-deletedChunk")).toBeNull();
-    expect(
-      [...(reviewHost?.querySelectorAll<HTMLElement>(".hilo-judge-file") ?? [])].map(
-        (file) => file.dataset.path,
-      ),
-    ).toEqual(["01.cpp", "02.cpp"]);
     expect(editor.getStoreSnapshot().revision).toBe(0);
     expect(instance.dom.parentElement).toBe(parent);
 
-    const row = (path: string) =>
-      root.querySelector<HTMLElement>(`[role="treeitem"][data-path="${path}"]`);
-    expect(row("01.cpp")?.querySelectorAll(".explorer-review-change")).toHaveLength(1);
-    expect(row("01.cpp")?.querySelector("[data-change]")?.getAttribute("data-change")).toBe(
+    const changeRow = (path: string) =>
+      root.querySelector<HTMLElement>(
+        `.hilo-zone-4-changes-tree [role="treeitem"][data-path="${path}"]`,
+      );
+    expect(changeRow("01.cpp")?.querySelector("[data-change]")?.getAttribute("data-change")).toBe(
       "added",
     );
-    expect(row("02.cpp")?.querySelector("[data-change]")?.getAttribute("data-change")).toBe(
+    expect(changeRow("02.cpp")?.querySelector("[data-change]")?.getAttribute("data-change")).toBe(
       "removed",
     );
-    expect(row("03.cpp")?.querySelector("[data-change]")).toBeNull();
-    row("02.cpp")?.focus();
-    row("02.cpp")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(changeRow("03.cpp")).toBeNull();
+    changeRow("02.cpp")?.focus();
+    changeRow("02.cpp")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     await settle();
-    expect(row("02.cpp")?.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(row("02.cpp"));
+    expect(changeRow("02.cpp")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(changeRow("02.cpp"));
     expect(reviewHost?.querySelector('[data-path="02.cpp"]')?.getAttribute("data-selected")).toBe(
       "true",
     );
-    expect(parent.style.display).toBe("none");
 
-    // A file outside the change goes back to the editor; the Changes tab stays in the strip.
-    row("03.cpp")?.click();
+    root.querySelector<HTMLElement>(".hilo-zone-4-header .hilo-header-tab")?.click();
+    expect(parent.style.display).toBe("block");
+    expect(tabs()).toEqual([
+      [first, "true"],
+      ["Changes 2", "false"],
+    ]);
+    const editorRow = root.querySelector<HTMLElement>(
+      '.hilo-zone-4-tree-column:not(.hilo-zone-4-changes-tree) [role="treeitem"][data-path="03.cpp"]',
+    );
+    editorRow?.click();
     await settle();
     expect(editor.getDocumentText()).toBe("int z;\n");
     expect(reviewHost?.hidden).toBe(true);
-    expect(parent.style.display).toBe("block");
-    expect(tabs()).toEqual([
-      ["Changes", "false"],
-      [first, "false"],
-      ["03.cpp", "true"],
-    ]);
-    reviewTab()?.click();
-    expect(reviewHost?.hidden).toBe(false);
-    expect(parent.style.display).toBe("none");
-    // A file tab shows the editor, never the diff.
-    root
-      .querySelector<HTMLElement>('.hilo-zone-4-header .hilo-header-tab[data-path="03.cpp"]')
-      ?.click();
-    await settle();
-    expect(reviewHost?.hidden).toBe(true);
-    expect(parent.style.display).toBe("block");
-    expect(row("02.cpp")?.querySelector("[data-change]")).not.toBeNull();
-    row("02.cpp")?.click();
-    await settle();
-    expect(reviewHost?.hidden).toBe(false);
-    expect(parent.style.display).toBe("none");
+    changesTab()?.click();
+    expect(changeRow("02.cpp")?.getAttribute("aria-selected")).toBe("true");
 
-    // The ↗ of a file shows it in the editor.
     reviewHost
       ?.querySelector<HTMLButtonElement>('[data-path="01.cpp"] .hilo-judge-file-open')
       ?.click();
     await settle();
+    expect(changesTab()?.getAttribute("aria-selected")).toBe("false");
     expect(reviewHost?.hidden).toBe(true);
-    expect(editor.getDocumentText()).toBe("int a;\n");
-    row("01.cpp")?.click();
-    await settle();
-    expect(reviewHost?.hidden).toBe(false);
-
-    // Closing the Changes tab puts the review away; a marked file brings it back.
-    reviewTab()?.querySelector<HTMLButtonElement>(".hilo-header-tab-close")?.click();
-    expect(reviewTab()).toBeNull();
-    expect(reviewHost?.hidden).toBe(true);
-    expect(parent.style.display).toBe("block");
     expect(editor.getDocumentText()).toBe("int a;\n");
     expect(editor.getEditorView()).toBe(instance);
     expect(instance.dom.parentElement).toBe(parent);
     expect(editor.getStoreSnapshot().mountCount).toBe(1);
-    expect(row("02.cpp")?.querySelector("[data-change]")).not.toBeNull();
-    row("02.cpp")?.click();
-    expect(reviewHost?.hidden).toBe(false);
-    expect(reviewTab()?.getAttribute("aria-selected")).toBe("true");
     cockpit.destroy();
     editor.destroy();
     root.remove();

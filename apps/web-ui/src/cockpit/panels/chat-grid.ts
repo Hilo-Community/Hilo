@@ -1,3 +1,4 @@
+import type { FileChange } from "../../agent/changes-view.js";
 import { AgentPanel, type ChatNote } from "../../agent/panel.js";
 import type { AgentHost, AgentState } from "../../agent/store.js";
 import { type LayoutNode, panel, panelIds, reconcileLayout } from "../../layout/layout-tree.js";
@@ -159,6 +160,7 @@ export class ChatGrid {
     private readonly agents: {
       host: AgentHost;
       openLocation: (path: string, line: number) => Promise<void>;
+      openReview?: (chatId: string, changes: readonly FileChange[]) => boolean;
     } | null = null,
     private readonly settings?: {
       select(): void;
@@ -403,9 +405,11 @@ export class ChatGrid {
     await Promise.all(Array.from(this.agentPanes.values(), (pane) => pane.flushTranscript()));
   }
 
-  /** Attaches a note to the next message of the active agent chat; null when there is none. */
-  attachToActiveAgent(note: ChatNote): (() => void) | null {
-    const chatId = this.stores.zone3.getState().activeChatId;
+  /** Attaches a note to the next message of the specified chat, or the active chat if omitted. */
+  attachToAgent(
+    note: ChatNote,
+    chatId = this.stores.zone3.getState().activeChatId,
+  ): (() => void) | null {
     return this.agentPanes.get(chatId)?.attachNote(note) ?? null;
   }
 
@@ -687,6 +691,7 @@ export class ChatGrid {
             ...(cwd ? { cwd } : {}),
           },
           (query) => this.mentionPaths(cwd, query),
+          (changes) => this.agents?.openReview?.(chat.chatId, changes) ?? false,
         );
         this.agentPanes.set(chat.chatId, pane);
         pane.store.subscribe((state, prevState) => {

@@ -63,6 +63,7 @@ export interface CockpitDomControllerOptions {
   readonly rootContainer: HTMLElement;
   readonly stores: CockpitStoreBundle;
   readonly editorView: HiloEditorView;
+  readonly startWithEmptyInspector?: boolean;
   readonly onboardingController?: OnboardingModalController;
   readonly openWorkspace?: () => Promise<readonly CockpitFileTreeNode[] | null>;
   readonly switchWorkspace?: (path: string) => Promise<readonly CockpitFileTreeNode[] | null>;
@@ -193,7 +194,7 @@ export class CockpitDomController {
     else saveWorkMode(doc, stores.zone1.getState().activePersona, false);
     this.unsubscribers.push(watchWorkMode(doc, applyMode));
     rootContainer.replaceChildren();
-    this.titleBar = new TitleBar(doc, rootContainer, stores);
+    this.titleBar = new TitleBar(doc, rootContainer, stores, () => this.inspector.openNewTab(true));
     this.settings = options.agentRegistryHost
       ? new SettingsPage(doc, { agentRegistry: options.agentRegistryHost, preferences })
       : null;
@@ -208,6 +209,15 @@ export class CockpitDomController {
       editorView,
       preferences,
       header: this.titleBar.zone4Header,
+      startWithEmptyInspector: options.startWithEmptyInspector ?? false,
+      ...(options.terminalHost
+        ? {
+            openTerminal: () => {
+              this.showWorkspace();
+              this.openTerminal();
+            },
+          }
+        : {}),
       saveActiveDocument: () => this.saveActiveDocument(),
       onFileShown: (path) => {
         this.requestNativeAnalysis(path);
@@ -245,7 +255,7 @@ export class CockpitDomController {
       ...(options.openWorkspace ? { openProject: () => void this.sidebar.openProject() } : {}),
       openFile: (path) => {
         stores.toggleInspector(true);
-        void this.inspector.openFile(path, (message) => this.inspector.reportError(message));
+        void this.inspector.revealFile(path, (message) => this.inspector.reportError(message));
       },
       ...(options.searchWorkspace ? { searchWorkspace: options.searchWorkspace } : {}),
     });
@@ -277,6 +287,8 @@ export class CockpitDomController {
             },
           }
         : baseAgentHost;
+    const chatTitle = (chatId: string) =>
+      stores.zone3.getState().chats.find((chat) => chat.chatId === chatId)?.title;
     this.chatGrid = new ChatGrid(
       doc,
       stores,
@@ -290,6 +302,12 @@ export class CockpitDomController {
       agentHost
         ? {
             host: agentHost,
+            openReview: (chatId, changes) => {
+              if (!this.judge?.openChatReview(chatId, changes)) {
+                this.inspector.showTurnReview(changes, chatTitle(chatId));
+              }
+              return true;
+            },
             openLocation: async (path, line) => {
               await this.openWorkspaceFile(path);
               const view = editorView.getEditorView();
@@ -365,16 +383,18 @@ export class CockpitDomController {
           host: options.judgeHost,
           editorView,
           banner: this.inspector.judgeBanner,
-          showReview: (element, panel) => this.inspector.showReview(element, panel),
-          updateReviewTree: () => this.inspector.syncReviewFile(),
+          showReview: (element, panel, activate) =>
+            this.inspector.showReview(element, panel, activate),
+          updateReviewTree: () => this.inspector.update(),
           refreshReviewMarks: () => this.inspector.update(),
           closeReview: () => this.inspector.closeReview(),
           dismissReview: () => this.inspector.dismissReview(),
-          revealFile: (path) => this.inspector.revealFile(path),
-          attachToActiveChat: (note) => this.chatGrid.attachToActiveAgent(note),
-          chatTitle: (chatId) =>
-            stores.zone3.getState().chats.find((chat) => chat.chatId === chatId)?.title,
-          openFile: (path) => this.openWorkspaceFile(path),
+          revealFile: (path) => void this.inspector.revealFile(path),
+          attachToAgentChat: (note, chatId) => this.chatGrid.attachToAgent(note, chatId),
+          chatTitle,
+          openFile: async (path) => {
+            await this.inspector.openFile(path);
+          },
           activeFile: () => stores.zone4.getState().activeDocumentId,
           workspaceRoot: () => stores.navigation.getState().projectPath,
         })
@@ -526,7 +546,7 @@ export class CockpitDomController {
   /** Shows a project file in Zone 4 (opened from "go to definition", for example). */
   async openWorkspaceFile(path: string): Promise<void> {
     this.stores.toggleInspector(true);
-    await this.inspector.openFile(path);
+    await this.inspector.revealFile(path);
   }
 
   async saveActiveDocument(): Promise<void> {
@@ -725,7 +745,7 @@ export class CockpitDomController {
   private openLocation(location: DebugLocation): void {
     this.showWorkspace();
     this.stores.toggleInspector(true);
-    void this.inspector.openFile(location.path).then((opened) => {
+    void this.inspector.revealFile(location.path).then((opened) => {
       if (opened && this.editorView.getStoreSnapshot().documentId === location.path) {
         this.editorView.revealLine(location.line);
       }

@@ -154,6 +154,7 @@ export function lazyBootDesktopCockpit(
 
   const ipcChannel = options?.ipcChannel ?? new InMemoryBinaryHostBridge();
   const stores = createCockpitStoreBundle({
+    followChatDocuments: false,
     initialNavigation: restoredSessionCache.navigation,
     initialPersona: restoredSessionCache.activePersona,
     initialInspectorTab: restoredSessionCache.activeInspectorTab,
@@ -200,6 +201,7 @@ export function lazyBootDesktopCockpit(
   if (options?.rootContainer) {
     domController = new CockpitDomController({
       rootContainer: options.rootContainer,
+      startWithEmptyInspector: true,
       stores,
       editorView,
       onboardingController,

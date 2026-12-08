@@ -1,6 +1,7 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
 import { readAgentPreferences } from "../state/agent-preferences.js";
 import { ChatComposer } from "../ui/chat-composer.js";
+import type { FileChange } from "./changes-view.js";
 
 /** A note attached to the next message from outside the chat (a line of a reviewed change). */
 export interface ChatNote {
@@ -91,6 +92,7 @@ export class AgentPanel {
     /** `restore`: the panel comes from a previous run, so its saved conversation is shown. */
     private readonly history?: { chatId: string; restore: boolean; cwd?: string },
     mentionPaths?: (query: string) => readonly string[],
+    private readonly openReview?: (changes: readonly FileChange[]) => boolean,
   ) {
     this.store = store;
     this.keeper =
@@ -483,6 +485,7 @@ export class AgentPanel {
     );
     this.conversation.render(this.output, s, (label, click) => this.button(label, click), {
       openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
+      ...(this.openReview ? { openReview: this.openReview } : {}),
       answer: (id, allow) =>
         this.run(async () => {
           await this.handle?.answer(id, allow);

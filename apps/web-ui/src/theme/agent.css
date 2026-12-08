@@ -1980,3 +1980,27 @@
   font-size: 11px;
   cursor: pointer;
 }
+
+.hilo-agent-changes-header {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 6px;
+  color: var(--color-text-secondary);
+  text-transform: capitalize;
+}
+.hilo-agent-panel .hilo-agent-review {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+.hilo-agent-panel .hilo-agent-review:hover,
+.hilo-agent-panel .hilo-agent-review:focus-visible {
+  color: var(--color-text-primary);
+}

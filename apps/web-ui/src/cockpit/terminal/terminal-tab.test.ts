@@ -44,7 +44,7 @@ class FakeView implements TerminalView {
   }
 }
 
-function setup(refuse?: string) {
+function setup(refuse?: string, startWithEmptyInspector = false) {
   const root = document.createElement("div");
   document.body.appendChild(root);
   const views: FakeView[] = [];
@@ -88,6 +88,7 @@ function setup(refuse?: string) {
     rootContainer: root,
     stores,
     editorView,
+    startWithEmptyInspector,
     terminalHost: host,
     agentRegistryHost: {
       list: async () => ({
@@ -152,6 +153,35 @@ describe("terminal as a Zone 3 panel", () => {
     expect(stores.zone2.getState().sessions.some((s) => s.chatId === terminals()[0]?.chatId)).toBe(
       false,
     );
+  });
+
+  it("opens or selects the integrated terminal from the inspector launcher", async () => {
+    const { opened, terminals, stores } = setup(undefined, true);
+    document.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
+    const add = document.querySelector<HTMLButtonElement>(
+      ".hilo-zone-4-header .hilo-header-tab-add",
+    );
+    const launcher = document.querySelector<HTMLElement>(".hilo-inspector-launcher");
+    const terminal = launcher?.querySelector<HTMLButtonElement>('[aria-keyshortcuts="3"]');
+    if (!add || !launcher || !terminal) throw new Error("Missing inspector launcher");
+
+    expect(add.hidden).toBe(true);
+    expect(add.disabled).toBe(true);
+    expect(terminal.querySelector("kbd")?.textContent).toBe("3");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      terminal.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
+      await settle();
+      expect(stores.zone3.getState().activeChatId).toBe(terminals()[0]?.chatId);
+      expect(launcher.hidden).toBe(false);
+    }
+    expect(terminals()).toHaveLength(1);
+    expect(opened).toHaveLength(1);
+    expect(add.hidden).toBe(false);
+    expect(add.disabled).toBe(false);
+    add.click();
+    add.click();
+    expect(add.hidden).toBe(false);
+    expect(document.querySelectorAll(".hilo-zone-4-header [role=tab]")).toHaveLength(3);
   });
 
   it("also opens with Ctrl+J or Cmd+J, and when the backtick is typed without its own key", async () => {

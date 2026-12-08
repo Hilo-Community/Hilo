@@ -125,17 +125,11 @@ function bootDesktopApp(host: HTMLElement): () => void {
             if (
               !nodes.some((node) => !node.isDirectory && node.path === snapshot.activeDocumentId)
             ) {
-              const firstFile = nodes.find((node) => !node.isDirectory);
-              const activeDocumentId = firstFile?.path ?? "untitled:welcome.ts";
-              const activeDocumentContent = firstFile
-                ? await invoke<string>("read_workspace_file_command", {
-                    relativePath: firstFile.path,
-                  }).catch(() => "")
-                : "// Empty workspace\n";
               validCachedBytes = encodeWorkspaceSessionCacheBinary({
                 ...decodeWorkspaceSessionCacheBinary(validCachedBytes),
-                activeDocumentId,
-                activeDocumentContent,
+                activeDocumentId: "untitled:welcome.ts",
+                activeDocumentContent: "",
+                cursorUtf16Offset: 0,
               });
             }
           }

@@ -271,6 +271,8 @@ export interface CockpitStoreBundle extends WorkspaceNavigationActions {
 }
 
 export interface CockpitStoreOptions {
+  /** Opens a chat's associated file when selecting that chat. Defaults to true. */
+  readonly followChatDocuments?: boolean;
   initialNavigation?: WorkspaceNavigationState | undefined;
   initialPersona?: CockpitPersonaMode | undefined;
   initialInspectorTab?: InspectorTab | undefined;

@@ -1,5 +1,6 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
 import { HILO_STATE_META } from "@hilo/protocol-types";
+import type { FileChange } from "../agent/changes-view.js";
 import type { ChatNote } from "../agent/panel.js";
 import { type AcceptOutcome, JudgeReviewPanel, type LineNote } from "./review-panel.js";
 import { JUDGE_STRINGS } from "./strings.js";
@@ -11,17 +12,17 @@ export interface JudgeControllerOptions {
   /** Where progress and "ready for review" notices go (above the editor, in Zone 4). */
   readonly banner: HTMLElement;
   /** Shows the review (its own diff view) in place of the editor, which stays mounted. */
-  readonly showReview: (element: HTMLElement, panel: JudgeReviewPanel) => void;
+  readonly showReview: (element: HTMLElement, panel: JudgeReviewPanel, activate: boolean) => void;
   readonly updateReviewTree?: () => void;
   /** Redraws the file tree's review marks without changing what is shown. */
   readonly refreshReviewMarks?: () => void;
   readonly closeReview: () => void;
   readonly dismissReview?: () => void;
   /**
-   * Attaches a note to the next message of the active agent chat (shown as a card above its
-   * text); null when no agent chat is active.
+   * Attaches a note to the next message of its originating chat, or the active agent chat
+   * for proposals without a chat.
    */
-  readonly attachToActiveChat?: (note: ChatNote) => (() => void) | null;
+  readonly attachToAgentChat?: (note: ChatNote, chatId?: string) => (() => void) | null;
   /** The name of a chat, for the heading of its changes in the Changes tab. */
   readonly chatTitle?: (chatId: string) => string | undefined;
   /** Leaves the review for the editor, showing that file there. */
@@ -53,7 +54,7 @@ export class JudgeController {
     this.unlisten = await this.options.host.listen((event) => this.handle(event));
     for (const review of await this.options.host.reviews()) {
       this.reviews.set(review.reviewId, review);
-      if (this.inWorkspace(review)) this.openReview(review.reviewId);
+      if (this.inWorkspace(review)) this.openReview(review.reviewId, false);
     }
   }
 
@@ -66,7 +67,7 @@ export class JudgeController {
    * Shows a change in the Changes tab, alongside the others still pending (a newer version of a
    * change shown replaces it in place).
    */
-  openReview(reviewId: string): void {
+  openReview(reviewId: string, activate = true): void {
     const review = this.reviews.get(reviewId);
     if (!review || !this.inWorkspace(review)) return;
     if (this.panel) this.panel.addReview(review);
@@ -78,7 +79,8 @@ export class JudgeController {
           accept: (path, entry) => this.accept(entry, path),
           reject: (entry) => this.options.host.reject(entry.reviewId),
           rejectFile: (path, entry) => this.options.host.rejectFile(entry.reviewId, path),
-          comment: (note, _entry, detached, reveal) => this.comment(note, detached, reveal),
+          comment: (note, entry, detached, reveal) =>
+            this.comment(note, entry.chatId ?? undefined, detached, reveal),
           close: () => {
             if (this.options.dismissReview) this.options.dismissReview();
             else this.closePanel();
@@ -90,15 +92,35 @@ export class JudgeController {
         this.options.activeFile?.(),
       );
     }
-    this.options.showReview(this.panel.element, this.panel);
+    this.options.showReview(this.panel.element, this.panel, activate);
     this.setBanner(null);
+  }
+
+  /** Opens the pending proposal represented by a chat's turn summary. */
+  openChatReview(chatId: string, changes: readonly FileChange[]): boolean {
+    const panel = this.panel;
+    if (!panel) return false;
+    for (const change of changes) {
+      const preview = change.preview;
+      if (!preview) continue;
+      for (const review of panel.reviews) {
+        if (review.chatId !== chatId || !this.inWorkspace(review)) continue;
+        const matchingFile = review.files.some(
+          (file) => file.path === change.path && file.proposed_text === preview.newText,
+        );
+        if (!matchingFile) continue;
+        this.options.showReview(panel.element, panel, true);
+        if (panel.selectFile(change.path, review.reviewId)) return true;
+      }
+    }
+    return false;
   }
 
   workspaceChanged(): void {
     this.closePanel();
     this.setBanner(null);
     for (const review of this.reviews.values()) {
-      if (this.inWorkspace(review)) this.openReview(review.reviewId);
+      if (this.inWorkspace(review)) this.openReview(review.reviewId, false);
     }
   }
 
@@ -156,8 +178,7 @@ export class JudgeController {
       case "reviewReady":
         this.reviews.set(event.review.reviewId, event.review);
         if (!this.inWorkspace(event.review)) break;
-        // Shown straight away in the Changes tab: no "ready for review" notice.
-        this.openReview(event.review.reviewId);
+        this.openReview(event.review.reviewId, false);
         break;
       case "reviewClosed":
         this.reviews.delete(event.reviewId);
@@ -179,28 +200,38 @@ export class JudgeController {
   }
 
   /**
-   * A note on a line goes with the user's next message in the active chat. Sending it decides
+   * A note on a line goes with the user's next message in the originating chat. Sending it decides
    * nothing: a note can be a question, so the change stays pending until its ✕ or ○.
    */
-  private comment(note: LineNote, detached: () => void, reveal: () => void): () => void {
+  private comment(
+    note: LineNote,
+    chatId: string | undefined,
+    detached: () => void,
+    reveal: () => void,
+  ): () => void {
     this.noteCount += 1;
     const name = note.path.split("/").pop() || note.path;
-    const remove = this.options.attachToActiveChat?.({
-      id: `judge-note-${this.noteCount}`,
-      label: `${name}:${note.line}`,
-      text: note.text,
-      prompt: JUDGE_STRINGS.lineNote(note.path, note.line, note.code, note.text),
-      onSent: detached,
-      onRemoved: detached,
-      // Back to the Changes tab, on the note.
-      onOpen: () => {
-        const panel = this.panel;
-        if (!panel) return;
-        this.options.showReview(panel.element, panel);
-        reveal();
+    const remove = this.options.attachToAgentChat?.(
+      {
+        id: `judge-note-${this.noteCount}`,
+        label: `${name}:${note.line}`,
+        text: note.text,
+        prompt: JUDGE_STRINGS.lineNote(note.path, note.line, note.code, note.text),
+        onSent: detached,
+        onRemoved: detached,
+        // Back to the Changes tab, on the note.
+        onOpen: () => {
+          const panel = this.panel;
+          if (!panel) return;
+          this.options.showReview(panel.element, panel, true);
+          reveal();
+        },
       },
-    });
-    if (!remove) throw new Error(JUDGE_STRINGS.noAgentChat);
+      chatId,
+    );
+    if (!remove) {
+      throw new Error(chatId ? JUDGE_STRINGS.noOriginChat : JUDGE_STRINGS.noAgentChat);
+    }
     return remove;
   }
 

@@ -1,9 +1,8 @@
 import { fileTreeIconColor, fileTreeIconSvg } from "../theme/file-tree-icons.js";
-import { TOOL_CHEVRON_ICON } from "../theme/icons.js";
-import { uiText } from "../ui/ui-strings.js";
+import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
 import { type DiffLine, diffLines } from "./diff.js";
 import type { ToolCard } from "./store.js";
-import { CardView, diffView } from "./tool-card-view.js";
+import { diffView } from "./tool-card-view.js";
 
 type DiffPreview = { lines: DiffLine[]; oldText: string; newText: string };
 const previews = new WeakMap<NonNullable<ToolCard["edit"]>, DiffPreview>();
@@ -41,17 +40,33 @@ export function fileChanges(tools: readonly ToolCard[]): FileChange[] {
   return [...files.values()];
 }
 
-/** "3 files changed +20 −5": the summary at the end of a turn that edited several files. */
+/** Changed files and their read-only diffs at the end of a turn. */
 export class ChangesView {
-  readonly card: CardView;
+  private readonly element: HTMLElement;
+  private readonly title: HTMLElement;
+  private readonly review: HTMLButtonElement;
+  private readonly list: HTMLElement;
   private shown: readonly FileChange[] = [];
   private readonly openFiles = new Set<string>();
   constructor(private readonly doc: Document) {
-    this.card = new CardView(doc);
-    this.card.element.classList.add("hilo-agent-changes");
-    this.card.element.dataset.variant = "diff";
+    this.element = doc.createElement("section");
+    this.element.className = "hilo-agent-card hilo-agent-changes";
+    const header = doc.createElement("div");
+    header.className = "hilo-agent-changes-header";
+    this.title = doc.createElement("span");
+    this.review = doc.createElement("button");
+    this.review.type = "button";
+    this.review.className = "hilo-agent-review";
+    this.review.textContent = UI_STRINGS.agent.reviewChanges;
+    this.list = doc.createElement("div");
+    header.append(this.title, this.review);
+    this.element.append(header, this.list);
   }
-  update(changes: FileChange[], openLocation: (path: string, line: number) => void): HTMLElement {
+  update(
+    changes: FileChange[],
+    openLocation: (path: string, line: number) => void,
+    openReview?: (changes: readonly FileChange[]) => boolean,
+  ): HTMLElement {
     if (
       this.shown.length === changes.length &&
       changes.every((change, index) => {
@@ -59,10 +74,9 @@ export class ChangesView {
         return previous?.path === change.path && previous.preview === change.preview;
       })
     )
-      return this.card.element;
+      return this.element;
     this.shown = changes;
-    const added = changes.reduce((sum, change) => sum + change.added, 0);
-    const removed = changes.reduce((sum, change) => sum + change.removed, 0);
+    const previewToggles: ((expanded: boolean) => void)[] = [];
     const counts = (a: number, r: number) => {
       const wrap = this.doc.createElement("span");
       wrap.className = "hilo-agent-card-extra";
@@ -77,7 +91,6 @@ export class ChangesView {
       }
       return wrap;
     };
-    this.card.extra.replaceChildren(...counts(added, removed).children);
     const rows = changes.map((change) => {
       const row = this.doc.createElement("section");
       row.className = "hilo-agent-change-row";
@@ -86,10 +99,6 @@ export class ChangesView {
       const toggle = this.doc.createElement("button");
       toggle.type = "button";
       toggle.className = "hilo-agent-change-file";
-      const chevron = this.doc.createElement("span");
-      chevron.className = "hilo-agent-change-chevron";
-      chevron.innerHTML = TOOL_CHEVRON_ICON;
-      chevron.setAttribute("aria-hidden", "true");
       const slash = change.path.lastIndexOf("/");
       const filename = change.path.slice(slash + 1);
       const icon = this.doc.createElement("span");
@@ -99,12 +108,8 @@ export class ChangesView {
       const name = this.doc.createElement("span");
       name.className = "hilo-agent-change-name";
       name.textContent = filename;
-      const folder = this.doc.createElement("span");
-      folder.className = "hilo-agent-change-path";
-      folder.textContent = slash < 0 ? "" : change.path.slice(0, slash);
       toggle.title = change.path;
-      if (change.preview) toggle.append(chevron);
-      toggle.append(icon, name, folder, counts(change.added, change.removed));
+      toggle.append(icon, name, counts(change.added, change.removed));
       header.append(toggle);
       row.append(header);
       const open = () => openLocation(change.path, 1);
@@ -132,12 +137,36 @@ export class ChangesView {
           row.querySelector(".hilo-agent-diff")?.remove();
         }
       };
-      toggle.addEventListener("click", () => update(!this.openFiles.has(change.path)));
+      previewToggles.push((expanded) => {
+        if (expanded !== this.openFiles.has(change.path)) update(expanded);
+      });
+      toggle.addEventListener("click", () => {
+        update(!this.openFiles.has(change.path));
+        syncReview();
+      });
       update(this.openFiles.has(change.path));
       return row;
     });
-    this.card.body.replaceChildren(...rows);
-    this.card.update("edit", "done", uiText.filesChanged(changes.length), "", true, false);
-    return this.card.element;
+    const allOpen = () =>
+      changes.every((change) => !change.preview || this.openFiles.has(change.path));
+    const syncReview = () => {
+      if (previewToggles.length) this.review.setAttribute("aria-expanded", String(allOpen()));
+      else this.review.removeAttribute("aria-expanded");
+    };
+    this.review.onclick = () => {
+      if (openReview?.(changes)) return;
+      const first = changes[0];
+      if (!previewToggles.length) {
+        if (first) openLocation(first.path, 1);
+        return;
+      }
+      const expanded = !allOpen();
+      for (const toggle of previewToggles) toggle(expanded);
+      syncReview();
+    };
+    this.title.textContent = uiText.filesChanged(changes.length);
+    this.list.replaceChildren(...rows);
+    syncReview();
+    return this.element;
   }
 }

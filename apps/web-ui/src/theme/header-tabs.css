@@ -168,18 +168,18 @@
   [data-scroll-right="true"] > .hilo-header-tab-track {
     --fade-right: 28px;
   }
-  /* Zone 3: the "+" sits outside the strip, right after it. The strip is as wide as its tabs and
+  /* The "+" sits outside the strip, right after it. The strip is as wide as its tabs and
      shrinks (then scrolls) when they do not fit, so the "+" follows the last tab and, once the
      tabs fill the header, stays at the right edge with nothing ever under it. */
-  .hilo-macos-titlebar .hilo-zone-3-header {
+  .hilo-macos-titlebar :is(.hilo-zone-3-header, .hilo-zone-4-header) {
     justify-content: flex-start;
   }
-  .hilo-zone-3-header .hilo-header-tab-track {
+  :is(.hilo-zone-3-header, .hilo-zone-4-header) .hilo-header-tab-track {
     flex: 0 1 auto;
     padding-right: 0;
   }
   /* No tabs yet: the strip's left padding would only push the "+" away from the divider. */
-  .hilo-zone-3-header .hilo-header-tab-track:empty {
+  :is(.hilo-zone-3-header, .hilo-zone-4-header) .hilo-header-tab-track:empty {
     padding-left: 0;
   }
   .hilo-header-tab-add {
@@ -201,6 +201,9 @@
   .hilo-header-tab-add[aria-expanded="true"] {
     background: var(--color-backdrop-control);
     color: var(--color-text-primary);
+  }
+  .hilo-header-tab-add[hidden] {
+    display: none;
   }
   .hilo-header-tab-add:disabled {
     opacity: 0.35;

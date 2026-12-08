@@ -25,7 +25,6 @@ const ACTIVITY_ITEMS: readonly {
     shortcut: "Cmd/Ctrl+4",
     dividerBefore: true,
   },
-  { section: "mcp", icon: ACTIVITY_BAR_SVG_ICONS.mcp, shortcut: "Cmd/Ctrl+5" },
 ];
 
 /** Zone 1: activity buttons. The work mode lives in Settings. Built once, then updated in place. */

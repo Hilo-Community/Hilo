@@ -26,7 +26,7 @@ type ChatActions = Pick<
 >;
 
 /** Zone 3 sessions: creating them into a tab's layout, selecting (syncing Zone 4), renaming, closing. */
-export function createChatActions(ctx: StoreContext): ChatActions {
+export function createChatActions(ctx: StoreContext, followChatDocuments: boolean): ChatActions {
   const { zone2, zone3, zone4, navigation, documents } = ctx;
   let panelArea: AreaSize | null = null;
 
@@ -141,9 +141,17 @@ export function createChatActions(ctx: StoreContext): ChatActions {
     // A shell has no document or validation state: the inspector keeps what it shows.
     if (targetChat.kind === "terminal") return Math.max(0, performance.now() - t0);
 
+    const syncDurationMs = Math.max(0, performance.now() - t0);
+    if (!followChatDocuments) {
+      zone4.setState((prev) => ({
+        ...prev,
+        syncedChatId: chatId,
+        lastSyncDurationMs: syncDurationMs,
+      }));
+      return syncDurationMs;
+    }
     const nextDocId = targetChat.targetDocumentId ?? zone4.getState().activeDocumentId;
     const bufRecord = documents.get(nextDocId);
-    const syncDurationMs = Math.max(0, performance.now() - t0);
     zone4.setState((prev) => ({
       ...prev,
       syncedChatId: chatId,
