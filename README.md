@@ -3,21 +3,28 @@
 [![CI](https://github.com/Hilo-Community/hilo/actions/workflows/ci.yml/badge.svg)](https://github.com/Hilo-Community/hilo/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-gray.svg)](./LICENSE)
 
-Hilo is a native code editor built with [Tauri v2](https://v2.tauri.app/), a Rust host, and [CodeMirror 6](https://codemirror.net/). It includes workspace navigation, durable `ropey`/WAL documents, language services, debugging, integrated terminals, ACP agent sessions, and local context search with optional vector retrieval.
+## About this project
 
-Agent operations pass through authenticated policy, budgets and a sandboxed tool broker.
-The native runners use Seatbelt on macOS, bubblewrap on Linux, and AppContainer with Job
-Objects on Windows. An unavailable sandbox capability causes an explicit error. Workspace
-code execution requires trust; agent file writes remain proposals rather than
-automatically applied edits.
+This repository contains the Hilo desktop app, its Rust host, and the tools we use to build and test them.
+We develop the editor, local search, and agent integrations together so you can follow what an agent did and review its changes in the workspace where you edit code.
 
-### Showcase
+## Hilo in action
 
-![Hilo showing a GitHub Copilot conversation alongside the code review diff](./.github/assets/hilo-showcase.png)
+![Hilo with two stacked agent chats beside the code editor and file explorer](./.github/assets/hilo-overview.png)
 
----
+Hilo is a native code editor for working with code and coding agents in one window.
+You can navigate a project, search its code locally, debug, and keep multiple agent chats open alongside the editor.
+Agents propose edits that you can review in a diff before applying them.
 
-### Quick Start
+The desktop shell runs on Tauri v2, with a Rust host and CodeMirror 6 as the editor. [Tauri v2](https://v2.tauri.app/) · [CodeMirror 6](https://codemirror.net/)
+
+### Integrated terminals
+
+Run a shell and a terminal-based agent side by side in separate sessions.
+
+![Two integrated terminals side by side in Hilo, with Codex in one and development server logs in the other](./.github/assets/hilo-terminals.png)
+
+## Quick Start
 
 Prerequisites: Rust (`>= 1.80`), Node.js (`>= 22`), and pnpm (`>= 10`).
 
@@ -39,7 +46,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-### Repository Layout
+## Repository Layout
 
 - [`apps/desktop-tauri`](./apps/desktop-tauri) — Tauri v2 desktop application shell and native menus.
 - [`apps/web-ui`](./apps/web-ui) — TypeScript cockpit, agent panels, terminal views and shared styles.
@@ -54,7 +61,7 @@ cargo test --workspace
 - [`crates/agent-gateway`](./crates/agent-gateway) — Host-owned provider proxy and OS-keychain credential access.
 - [`crates/path-util`](./crates/path-util) — Shared platform path conversions.
 
-### Frontend boundaries and performance checks
+## Frontend boundaries and performance checks
 
 `cockpit-dom.ts` composes zones and routes store subscriptions; document-scoped
 shortcuts live in `cockpit/shell/shell-shortcuts.ts`, and column geometry/resizing in
@@ -82,12 +89,14 @@ before classifying them as machine contention; do not raise budgets to make them
 
 `judge-orchestrator` exposes the authenticated policy, budget ledger and idempotent
 tool broker (`policy_engine_operational: true`). ACP sessions use that broker and
-the native fail-closed runner. The static sandbox health check still reports
-`execution_available: false`; it is not a live machine probe. Actual native runner
-initialization verifies isolation before accepting a session. Availability depends
-on the platform and requested capabilities.
+the native runner. Workspace code execution requires trust. The runners use Seatbelt
+on macOS, bubblewrap on Linux, and AppContainer with Job Objects on Windows. An
+unavailable sandbox capability causes an explicit error. The static sandbox health
+check reports `execution_available: false`. Native runner initialization verifies
+isolation before accepting a session. Availability depends on the platform and
+requested capabilities.
 
-### Local context MCP server (LOT-009)
+## Local context MCP server (LOT-009)
 
 Run the read-only JSON-RPC 2.0 server over newline-delimited stdio with an existing
 workspace and an index path whose parent exists inside that workspace:
@@ -147,6 +156,6 @@ inference and retrieval with ONNX Runtime available, run:
 cargo test -p context-engine --features vector --test lot009_vectors -- --include-ignored
 ```
 
-### Licensing
+## Licensing
 
 Hilo source code is licensed under the [Apache License, Version 2.0](./LICENSE).
