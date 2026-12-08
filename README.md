@@ -5,18 +5,25 @@
 
 ## About this project
 
-This repository contains the Hilo desktop app, its Rust host, and the tools we use to build and test them.
-We develop the editor, local search, and agent integrations together so you can follow what an agent did and review its changes in the workspace where you edit code.
+Hilo is designed from the ground up for a workflow where coding agents read source files, propose edits, and run commands. That workflow shapes how the host stores documents and authorizes actions, and how agents retrieve context. This repository contains the desktop app, the local context engine, and the tools we use to build and test them.
 
 ## Hilo in action
 
 ![Hilo with two stacked agent chats beside the code editor and file explorer](./.github/assets/hilo-overview.png)
 
-Hilo is a native code editor for working with code and coding agents in one window.
-You can navigate a project, search its code locally, debug, and keep multiple agent chats open alongside the editor.
-Agents propose edits that you can review in a diff before applying them.
+Hilo is a native code editor where you can navigate and debug a project, search its files, and work with multiple agent sessions alongside the code.
 
-The desktop shell runs on Tauri v2, with a Rust host and CodeMirror 6 as the editor. [Tauri v2](https://v2.tauri.app/) · [CodeMirror 6](https://codemirror.net/)
+### Native editing and latency budgets
+
+Tauri v2 provides the desktop shell, the Rust host stores document buffers in `ropey::Rope`, and CodeMirror 6 handles editing. The performance suite checks a p95 typing budget of 16 ms and a local syntax highlighting budget below 2 ms.
+
+### Fail-closed execution and review
+
+In Hilo-managed agent sessions, tool calls pass through an authenticated policy engine and a budget ledger. For command execution, Hilo uses Seatbelt on macOS, bubblewrap on Linux, and AppContainer with Job Objects on Windows. The host returns an explicit error if the requested sandbox is unavailable. Proposed file edits appear as diffs for you to review before applying them.
+
+### Local context first
+
+Hilo indexes your workspace locally and uses Tree-sitter abstract syntax trees (ASTs) to analyze symbols and their relationships. The standalone `hilo-context-mcp` server exposes this context through read-only tools. Indexing and retrieval run on your machine, and the server restricts export to local use.
 
 ### Integrated terminals
 
