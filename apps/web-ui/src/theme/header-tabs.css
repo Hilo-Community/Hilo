@@ -100,6 +100,11 @@
     width: 14px;
     height: 14px;
   }
+  .hilo-header-tab[data-review-tab="true"] .hilo-header-tab-icon,
+  .hilo-header-tab[data-review-tab="true"] .hilo-header-tab-icon svg {
+    width: 16px;
+    height: 16px;
+  }
   /* The terminal glyph fills its whole box, so it is drawn smaller than the file icons. */
   .hilo-header-tab-icon svg.hilo-terminal-icon {
     width: 12px;

@@ -210,14 +210,6 @@ export class CockpitDomController {
       preferences,
       header: this.titleBar.zone4Header,
       startWithEmptyInspector: options.startWithEmptyInspector ?? false,
-      ...(options.terminalHost
-        ? {
-            openTerminal: () => {
-              this.showWorkspace();
-              this.openTerminal();
-            },
-          }
-        : {}),
       saveActiveDocument: () => this.saveActiveDocument(),
       onFileShown: (path) => {
         this.requestNativeAnalysis(path);
