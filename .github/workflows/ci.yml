@@ -70,8 +70,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15 retains arm64 coverage while the macos-latest image has runner capacity issues.
-        os: [macos-15, ubuntu-24.04, windows-latest]
+        # Pin macOS 26 to retain arm64 coverage after runner allocation failures on macOS 15.
+        os: [macos-26, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
