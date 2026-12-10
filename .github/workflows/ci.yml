@@ -70,8 +70,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15 retains arm64 coverage while the macos-latest image has runner capacity issues.
-        os: [macos-15, ubuntu-24.04, windows-latest]
+        # Use the Intel runner pool because hosted macOS ARM64 jobs have timed out in queue.
+        os: [macos-15-intel, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
