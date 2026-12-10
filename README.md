@@ -67,8 +67,8 @@ Theme tokens/base rules stay in `tailwind.css`; component styles are split into
 shell, header, panels, scrollbar, editor, and onboarding stylesheets.
 
 `pnpm test` runs timing-sensitive specs separately from other test files.
-`pnpm test:performance` runs the editor and LOT-005 fixtures serially, with the
-original thresholds (typing p95 <= 16 ms, highlighting < 2 ms, file open <= 150 ms)
+`pnpm test:performance` runs the editor and workspace performance fixtures serially,
+with thresholds of typing p95 <= 16 ms, highlighting < 2 ms, and file open <= 150 ms,
 and no retries. It writes `artifacts/performance/vitest.json` for test outcomes and
 `samples.json` alongside it for raw timing samples, budgets, machine metadata and
 missing scenarios, including on failures. CI has a separate performance job and retains reports for 30 days.
@@ -83,7 +83,7 @@ the native fail-closed runner. The static sandbox health check still reports
 initialization verifies isolation before accepting a session. Availability depends
 on the platform and requested capabilities.
 
-### Local context MCP server (LOT-009)
+### Local context MCP server
 
 Run the read-only JSON-RPC 2.0 server over newline-delimited stdio with an existing
 workspace and an index path whose parent exists inside that workspace:
@@ -129,18 +129,17 @@ Only chunk identities, paths, hashes, and vectors are stored; excerpts are resol
 from current host/index buffers. Hosts can select quantized MiniLM through
 `enable_vectors_with_model`; model or branch changes reset the vector scope.
 The small registration wrapper's source review is recorded in
-[`DEPENDENCIES.md`](crates/context-engine/DEPENDENCIES.md). The LOT-008 lexical
-store currently uses its existing in-memory maps and custom WAL snapshots; it is
-not a native SQLite database.
+[`DEPENDENCIES.md`](crates/context-engine/DEPENDENCIES.md). The lexical store uses
+in-memory maps and custom WAL snapshots.
 
-Run the blocking MCP checks with `cargo test -p context-engine --test lot009_mcp`.
+Run the blocking MCP checks with `cargo test -p context-engine --test '*_mcp'`.
 The latency fixture measures 200 warm stdio round trips over 100 files, with p95 < 20 ms;
 it does not establish that bound for arbitrary repository sizes. Optional tests run
 with `cargo test -p context-engine --features vector`. To verify actual model
 inference and retrieval with ONNX Runtime available, run:
 
 ```bash
-cargo test -p context-engine --features vector --test lot009_vectors -- --include-ignored
+cargo test -p context-engine --features vector --test '*_vectors' -- --include-ignored
 ```
 
 ### Licensing
