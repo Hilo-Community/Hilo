@@ -1,31 +1,16 @@
-//! `POST /v1/publish`, `POST /v1/rollback`: what `host_core::publish::PublishClient` (the
-//! desktop's thin client) calls. The actual gate/scan/upload/flip pipeline is
-//! `CloudStaticPublishService` (`publish_service.rs`); this module only adapts it to HTTP.
+//! HTTP adapter for the desktop's build upload and digest rollback.
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use host_core::contracts::Evidence;
-use host_core::publish::{PublishError, PublishResult, RollbackRequest, StaticPublishService};
-use serde::Deserialize;
+use host_core::publish::{PublishError, PublishResult, PublishUpload, RollbackRequest};
 
 use crate::state::AppState;
 use crate::tenant_mw::AuthenticatedTenant;
 
-#[derive(Deserialize)]
-pub struct PublishHttpRequest {
-    pub task_id: String,
-    pub checkpoint_ref: String,
-    pub tested_snapshot_hash: String,
-    pub evidence: Evidence,
-    /// The bundle's files, base64-free for this skeleton: a production deployment streams
-    /// `dist/` as a multipart upload instead of inlining it in JSON. Kept explicit here so the
-    /// gate (`Evidence`) and the scan (`AclAndSecretScanner`) stay visibly wired end to end.
-    pub dist_root: std::path::PathBuf,
-}
-
 fn status_for(error: &PublishError) -> StatusCode {
     match error {
+        PublishError::InvalidBundle(_) => StatusCode::BAD_REQUEST,
         PublishError::NotValidated | PublishError::SecretsDetected(_) => StatusCode::FORBIDDEN,
         PublishError::UnknownDigest(_) => StatusCode::NOT_FOUND,
         PublishError::Remote(_) => StatusCode::BAD_GATEWAY,
@@ -35,19 +20,9 @@ fn status_for(error: &PublishError) -> StatusCode {
 pub async fn publish(
     State(state): State<AppState>,
     tenant: AuthenticatedTenant,
-    Json(request): Json<PublishHttpRequest>,
+    Json(request): Json<PublishUpload>,
 ) -> Result<Json<PublishResult>, StatusCode> {
-    let service = (state.publish_factory)(tenant.tenant_id.to_string());
-    let publish_request = host_core::publish::PublishRequest {
-        task_id: request.task_id,
-        checkpoint_ref: request.checkpoint_ref,
-        dist_root: request.dist_root,
-        tested_snapshot_hash: request.tested_snapshot_hash,
-    };
-    service
-        .publish(&publish_request, &request.evidence)
-        .map(Json)
-        .map_err(|error| status_for(&error))
+    run(state, tenant, move |service| service.publish(request)).await
 }
 
 pub async fn rollback(
@@ -55,9 +30,33 @@ pub async fn rollback(
     tenant: AuthenticatedTenant,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<PublishResult>, StatusCode> {
-    let service = (state.publish_factory)(tenant.tenant_id.to_string());
-    service
-        .rollback(&request)
-        .map(Json)
-        .map_err(|error| status_for(&error))
+    run(state, tenant, move |service| service.rollback(&request)).await
+}
+
+async fn run(
+    state: AppState,
+    tenant: AuthenticatedTenant,
+    promote: impl FnOnce(
+            crate::publish_service::CloudStaticPublishService,
+        ) -> Result<PublishResult, PublishError>
+        + Send
+        + 'static,
+) -> Result<Json<PublishResult>, StatusCode> {
+    if state.publish_tenant_id != Some(tenant.tenant_id) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let service = (state.publish_factory)(tenant.tenant_id, tenant.user_id);
+    tokio::task::spawn_blocking(move || {
+        // All operations on the configured production pointer use the same order as the ledger.
+        let _guard = state
+            .publish_lock
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        promote(service).map(Json).map_err(|error| {
+            tracing::warn!(%error, "cloud deployment request failed");
+            status_for(&error)
+        })
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }

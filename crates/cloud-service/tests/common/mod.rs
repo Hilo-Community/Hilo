@@ -10,8 +10,8 @@ use std::sync::Arc;
 use cloud_service::publish_service::fakes::{
     FakeArtifactStore, FakeDeploymentLedger, FakePagesPublisher,
 };
-use cloud_service::publish_service::{ArtifactStore, DeploymentLedger, PagesPublisher};
-use cloud_service::state::AppState;
+use cloud_service::publish_service::{ArtifactStore, PagesPublisher};
+use cloud_service::state::{AppState, LedgerFactory};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -79,9 +79,7 @@ pub async fn seed_session(pool: &PgPool) -> (Uuid, Uuid, String) {
 pub fn fake_app_state(pool: PgPool) -> AppState {
     let artifacts: Arc<dyn ArtifactStore> = Arc::new(FakeArtifactStore::default());
     let pages: Arc<dyn PagesPublisher> = Arc::new(FakePagesPublisher::default());
-    let ledger_factory: Arc<dyn Fn(String) -> Box<dyn DeploymentLedger> + Send + Sync> =
-        Arc::new(|_tenant_id: String| {
-            Box::new(FakeDeploymentLedger::default()) as Box<dyn DeploymentLedger>
-        });
+    let ledger = Arc::new(FakeDeploymentLedger::default());
+    let ledger_factory: Arc<LedgerFactory> = Arc::new(move |_, _| Box::new(Arc::clone(&ledger)));
     AppState::new(pool, artifacts, pages, ledger_factory)
 }

@@ -17,9 +17,12 @@ use std::sync::Arc;
 
 use host_core::contracts::Evidence;
 use host_core::publish::{
-    PublishClient, PublishRequest, PublishResult, RollbackRequest, StaticPublishService,
+    PublishClient, PublishRequest, PublishResult, PublishUpload, RollbackRequest,
+    StaticPublishService,
 };
 use serde::Deserialize;
+use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use crate::state::DesktopAppState;
 
@@ -32,11 +35,13 @@ fn client(state: &DesktopAppState) -> Result<Arc<PublishClient>, String> {
         let base_url = std::env::var("HILO_CLOUD_SERVICE_URL").map_err(|_| {
             "publishing is not configured (HILO_CLOUD_SERVICE_URL is unset)".to_string()
         })?;
-        let token = std::env::var("HILO_CLOUD_BEARER_TOKEN").ok();
-        let mut built = PublishClient::new(base_url);
-        if let Some(token) = token {
-            built = built.with_bearer_token(token);
-        }
+        let token = std::env::var("HILO_CLOUD_BEARER_TOKEN")
+            .ok()
+            .filter(|token| !token.trim().is_empty())
+            .ok_or("publishing requires a cloud session (HILO_CLOUD_BEARER_TOKEN)")?;
+        let built = PublishClient::new(base_url)
+            .map_err(|error| error.to_string())?
+            .with_bearer_token(token);
         *guard = Some(Arc::new(built));
     }
     Ok(Arc::clone(guard.as_ref().unwrap()))
@@ -54,22 +59,61 @@ pub struct PublishBuildArgs {
 
 #[tauri::command]
 pub async fn publish_build_command(
-    state: tauri::State<'_, DesktopAppState>,
+    app: tauri::AppHandle,
     args: PublishBuildArgs,
 ) -> Result<PublishResult, String> {
-    let client = client(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        client
-            .publish(
-                &PublishRequest {
-                    task_id: args.task_id,
-                    checkpoint_ref: args.checkpoint_ref,
-                    dist_root: args.dist_root,
-                    tested_snapshot_hash: args.tested_snapshot_hash,
-                },
-                &args.evidence,
-            )
-            .map_err(|error| error.to_string())
+        let state = app.state::<DesktopAppState>();
+        let gate = state
+            .trust_gate()
+            .filter(|gate| gate.is_trusted())
+            .ok_or("Publishing requires a trusted workspace.")?;
+        let root = gate.workspace_root();
+        let selected = if args.dist_root.is_absolute() {
+            args.dist_root
+        } else {
+            root.join(args.dist_root)
+        };
+        let dist_root = selected.canonicalize().map_err(|error| error.to_string())?;
+        if dist_root == root || !dist_root.starts_with(root) {
+            return Err("Select a build directory inside the trusted workspace.".into());
+        }
+        let client = client(&state)?;
+        let upload = PublishUpload::from_directory(
+            &PublishRequest {
+                task_id: args.task_id,
+                checkpoint_ref: args.checkpoint_ref,
+                dist_root: dist_root.clone(),
+                tested_snapshot_hash: args.tested_snapshot_hash,
+            },
+            &args.evidence,
+        )
+        .map_err(|error| error.to_string())?;
+        let scanner = context_engine::AclAndSecretScanner::new();
+        for (path, bytes) in upload.verify().map_err(|error| error.to_string())? {
+            if scanner.check_path_acl(&path).is_err()
+                || std::str::from_utf8(&bytes)
+                    .is_ok_and(|text| !scanner.is_clean_of_secrets(&path, text))
+            {
+                return Err(format!(
+                    "The build contains a restricted file or secret: {path}"
+                ));
+            }
+        }
+        if !confirm(
+            &app,
+            format!(
+                "Upload this build to Hilo cloud?\n\n{}\n{}\n{} files\nBLAKE3 {}",
+                client.destination(),
+                dist_root.display(),
+                upload.files.len(),
+                upload.artifact_digest,
+            ),
+        ) || !gate.is_trusted()
+        {
+            return Err("Publication cancelled.".into());
+        }
+        client.upload(&upload).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -77,15 +121,39 @@ pub async fn publish_build_command(
 
 #[tauri::command]
 pub async fn rollback_build_command(
-    state: tauri::State<'_, DesktopAppState>,
+    app: tauri::AppHandle,
     target_digest: String,
 ) -> Result<PublishResult, String> {
-    let client = client(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let client = client(&app.state::<DesktopAppState>())?;
+        if target_digest.len() != 64 || !target_digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err("Invalid rollback digest.".into());
+        }
+        if !confirm(
+            &app,
+            format!(
+                "Restore this deployment on Hilo cloud?\n\n{}\nBLAKE3 {target_digest}",
+                client.destination()
+            ),
+        ) {
+            return Err("Rollback cancelled.".into());
+        }
         client
             .rollback(&RollbackRequest { target_digest })
             .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn confirm(app: &tauri::AppHandle, message: String) -> bool {
+    app.dialog()
+        .message(message)
+        .title("Hilo cloud")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Confirm".into(),
+            "Cancel".into(),
+        ))
+        .blocking_show()
 }

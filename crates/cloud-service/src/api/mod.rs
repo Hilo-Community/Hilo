@@ -3,9 +3,9 @@ pub mod events;
 pub mod publish;
 pub mod tasks;
 
-use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
+use axum::{extract::DefaultBodyLimit, middleware};
 
 use crate::state::AppState;
 
@@ -20,7 +20,12 @@ pub fn protected_router(state: AppState) -> Router {
             "/v1/tasks/{task_id}/events",
             get(events::task_events).post(tasks::append_event),
         )
-        .route("/v1/publish", post(publish::publish))
+        .route(
+            "/v1/publish",
+            post(publish::publish).layer(DefaultBodyLimit::max(
+                host_core::publish::MAX_PUBLISH_HTTP_BYTES,
+            )),
+        )
         .route("/v1/rollback", post(publish::rollback))
         .with_state(state.clone())
         .layer(middleware::from_fn_with_state(

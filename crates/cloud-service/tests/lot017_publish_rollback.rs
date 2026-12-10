@@ -1,28 +1,31 @@
-//! LOT-017 4.5 "Publish & 1-Click Digest Rollback Test" (blocking), driven through the real HTTP
-//! surface (`/v1/publish`, `/v1/rollback`) rather than calling `CloudStaticPublishService`
-//! directly — `src/publish_service.rs` already has a thorough direct unit test
-//! (`publish_then_publish_then_blocked_secret_then_rollback`); this one additionally proves the
-//! gate, the scan and the digest pipeline survive going through Axum's JSON extraction and the
-//! tenant-session middleware. Needs a real Postgres only for the session lookup; the publish
-//! pipeline itself runs against in-memory fakes (`common::fake_app_state`).
+//! Exercise the real desktop HTTP client and Axum routes without external storage.
+//! With DATABASE_URL, also verify tenant sessions and the Postgres deployment ledger.
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use host_core::contracts::{
-    ExecutedCommandRecord, HiloValidationState, PreviewRuntimeReport, QualityDiagnosticsSummary,
-};
-use host_core::publish::PublishResult;
-use tower::ServiceExt;
+use std::path::Path;
+use std::sync::Arc;
 
-fn evidence_json(task_id: &str, hash: &str) -> serde_json::Value {
-    let evidence = host_core::contracts::Evidence {
+use axum::{Extension, Router};
+use cloud_service::publish_service::fakes::{FakeArtifactStore, FakePagesPublisher};
+use cloud_service::state::{AppState, LedgerFactory};
+use cloud_service::tenant_mw::AuthenticatedTenant;
+use host_core::contracts::{
+    Evidence, ExecutedCommandRecord, HiloValidationState, PreviewRuntimeReport,
+    QualityDiagnosticsSummary,
+};
+use host_core::publish::{
+    PublishClient, PublishError, PublishRequest, RollbackRequest, StaticPublishService,
+};
+use uuid::Uuid;
+
+fn evidence(request: &PublishRequest) -> Evidence {
+    Evidence {
         schema_version: 1,
         evidence_id: "ev-http".into(),
-        task_id: task_id.into(),
-        tested_snapshot_hash: hash.into(),
-        checkpoint_ref: "chk-http".into(),
+        task_id: request.task_id.clone(),
+        tested_snapshot_hash: request.tested_snapshot_hash.clone(),
+        checkpoint_ref: request.checkpoint_ref.clone(),
         commands: vec![ExecutedCommandRecord {
             command: "pnpm".into(),
             args: vec!["build".into()],
@@ -41,83 +44,133 @@ fn evidence_json(task_id: &str, hash: &str) -> serde_json::Value {
         },
         artifacts: Vec::new(),
         verdict: HiloValidationState::ValidatedGreen,
-    };
-    serde_json::to_value(evidence).unwrap()
+    }
 }
 
-async fn publish(
-    app: &axum::Router,
-    token: &str,
-    dist_root: &std::path::Path,
-    task_id: &str,
-    hash: &str,
-) -> (StatusCode, Option<PublishResult>) {
-    let body = serde_json::json!({
-        "task_id": task_id,
-        "checkpoint_ref": "chk",
-        "tested_snapshot_hash": hash,
-        "evidence": evidence_json(task_id, hash),
-        "dist_root": dist_root,
-    });
-    let request = Request::builder()
-        .method("POST")
-        .uri("/v1/publish")
-        .header("Authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let result = serde_json::from_slice(&bytes).ok();
-    (status, result)
+fn request(dir: &Path) -> PublishRequest {
+    PublishRequest {
+        task_id: "judge-local-desktop-task".into(),
+        checkpoint_ref: "refs/hilo/checkpoints/judge-local/1".into(),
+        dist_root: dir.to_path_buf(),
+        tested_snapshot_hash: blake3::hash(b"source snapshot").to_hex().to_string(),
+    }
+}
+
+async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, server)
 }
 
 #[tokio::test]
-async fn publish_then_block_a_secret_then_rollback_over_http() {
+async fn desktop_client_uploads_bytes_and_rejects_bad_bundles_over_http() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://unused@localhost/unused")
+        .unwrap();
+    let tenant_id = Uuid::new_v4();
+    let state = common::fake_app_state(pool).with_publish_tenant(Some(tenant_id));
+    // Session extraction is exercised by the Postgres test below; inject the result here.
+    let app = Router::new()
+        .route(
+            "/v1/publish",
+            axum::routing::post(cloud_service::api::publish::publish),
+        )
+        .route(
+            "/v1/rollback",
+            axum::routing::post(cloud_service::api::publish::rollback),
+        )
+        .layer(Extension(AuthenticatedTenant {
+            tenant_id,
+            user_id: Uuid::new_v4(),
+        }))
+        .with_state(state);
+    let (url, server) = serve(app).await;
+    tokio::task::spawn_blocking(move || {
+        let client = PublishClient::new(url).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let asset = [0, 0xff, 0x80, 5];
+        std::fs::create_dir(dir.path().join("assets")).unwrap();
+        std::fs::write(dir.path().join("assets/blob.bin"), asset).unwrap();
+        let req = request(dir.path());
+        let evidence = evidence(&req);
+        let first = client.publish(&req, &evidence).unwrap();
+        let uploaded = host_core::publish::PublishUpload::from_directory(&req, &evidence).unwrap();
+        assert_eq!(first.digest_blake3, uploaded.artifact_digest);
+        assert_eq!(uploaded.verify().unwrap()["assets/blob.bin"], asset);
+
+        std::fs::write(dir.path().join("index.html"), "<h1>v2</h1>").unwrap();
+        let second = client.publish(&req, &evidence).unwrap();
+        assert_ne!(first.digest_blake3, second.digest_blake3);
+
+        let mut tampered = host_core::publish::PublishUpload::from_directory(&req, &evidence).unwrap();
+        tampered.files.insert("index.html".into(), "dGFtcGVyZWQ=".into());
+        assert!(matches!(client.upload(&tampered), Err(PublishError::Remote(error)) if error.starts_with("400")));
+
+        std::fs::write(dir.path().join(".env"), "UNSAFE=example").unwrap();
+        assert!(matches!(client.publish(&req, &evidence), Err(PublishError::Remote(error)) if error.starts_with("403")));
+
+        let rollback = client.rollback(&RollbackRequest { target_digest: first.digest_blake3.clone() }).unwrap();
+        assert_eq!(rollback.digest_blake3, first.digest_blake3);
+    }).await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn desktop_task_id_is_persisted_under_a_cloud_task_and_can_roll_back() {
     let Some(database_url) = common::require_database() else {
         return;
     };
     let pool = common::connect(&database_url).await;
-    let (_tenant_id, _user_id, token) = common::seed_session(&pool).await;
-    let app = cloud_service::api::protected_router(common::fake_app_state(pool.clone()));
-
-    let dir1 = tempfile::tempdir().unwrap();
-    std::fs::write(dir1.path().join("index.html"), "<h1>v1</h1>").unwrap();
-    let (status1, result1) = publish(&app, &token, dir1.path(), "task-http-1", "hash-v1").await;
-    assert_eq!(status1, StatusCode::OK);
-    let digest1 = result1.unwrap().digest_blake3;
-
-    let dir2 = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir2.path().join("config.js"),
-        "const KEY='AKIAABCDEFGHIJKLMNOP';",
-    )
-    .unwrap();
-    let (status2, result2) = publish(&app, &token, dir2.path(), "task-http-1", "hash-v2").await;
-    assert_eq!(
-        status2,
-        StatusCode::FORBIDDEN,
-        "a bundle containing a secret must be blocked, never published"
-    );
-    assert!(result2.is_none());
-
-    let rollback_request = Request::builder()
-        .method("POST")
-        .uri("/v1/rollback")
-        .header("Authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(
-            serde_json::json!({ "target_digest": digest1 }).to_string(),
+    let (tenant_id, user_id, token) = common::seed_session(&pool).await;
+    let ledger_pool = pool.clone();
+    let handle = tokio::runtime::Handle::current();
+    let factory: Arc<LedgerFactory> = Arc::new(move |tenant, user| {
+        Box::new(cloud_service::db::PostgresDeploymentLedger::new(
+            ledger_pool.clone(),
+            handle.clone(),
+            tenant,
+            user,
         ))
-        .unwrap();
-    let rollback_response = app.oneshot(rollback_request).await.unwrap();
-    assert_eq!(rollback_response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(rollback_response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let rollback_result: PublishResult = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(rollback_result.digest_blake3, digest1);
+    });
+    let state = AppState::new(
+        pool.clone(),
+        Arc::new(FakeArtifactStore::default()),
+        Arc::new(FakePagesPublisher::default()),
+        factory,
+    );
+    let (url, server) = serve(cloud_service::api::protected_router(
+        state.with_publish_tenant(Some(tenant_id)),
+    ))
+    .await;
+    let first = tokio::task::spawn_blocking(move || {
+        let client = PublishClient::new(url).unwrap().with_bearer_token(token);
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.html");
+        let req = request(dir.path());
+        let evidence = evidence(&req);
+        std::fs::write(&index, "<h1>v1</h1>").unwrap();
+        let first = client.publish(&req, &evidence).unwrap();
+        std::fs::write(&index, "<h1>v2</h1>").unwrap();
+        client.publish(&req, &evidence).unwrap();
+        client
+            .rollback(&RollbackRequest {
+                target_digest: first.digest_blake3.clone(),
+            })
+            .unwrap();
+        first
+    })
+    .await
+    .unwrap();
+    let recorded: (String, Uuid) = sqlx::query_as(
+        "SELECT d.digest_blake3, t.created_by FROM publish_deployments d
+         JOIN tasks t ON t.id = d.task_id AND t.tenant_id = d.tenant_id
+         WHERE d.tenant_id = $1 AND d.status = 'active'",
+    )
+    .bind(tenant_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, (first.digest_blake3, user_id));
+    server.abort();
 }
