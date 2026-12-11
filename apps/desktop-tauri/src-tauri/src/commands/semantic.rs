@@ -16,7 +16,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Does nothing without a running TypeScript server (untrusted workspace, or none installed).
 /// Every question names the buffer's revision: if the user edits meanwhile, the server refuses
 /// the rest and nothing is confirmed from a text that no longer exists.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn enrich_import_edges(
     state: &DesktopAppState,
     document_id: &str,
