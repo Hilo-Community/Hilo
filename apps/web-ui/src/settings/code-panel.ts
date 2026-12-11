@@ -1,4 +1,3 @@
-import type { PromptInput } from "@hilo/editor-cm6";
 import {
   type CodePreferences,
   readCodePreferences,
@@ -9,7 +8,6 @@ import { card, row, textField, toggle } from "./controls.js";
 /** How suggestions behave in the editor, and what Hilo does to understand the code. */
 export class CodePanel {
   readonly element: HTMLElement;
-  private readonly ignoredInput: PromptInput;
 
   constructor(doc: Document) {
     let state = readCodePreferences(doc);
@@ -33,7 +31,6 @@ export class CodePanel {
       className: "hilo-field--inline",
       onChange: (ignoredFiles) => save({ ignoredFiles }),
     });
-    this.ignoredInput = ignored.input;
 
     this.element.append(
       heading("Code Intelligence", "h2"),
@@ -91,7 +88,6 @@ export class CodePanel {
   }
 
   destroy(): void {
-    this.ignoredInput.destroy();
     this.element.remove();
   }
 }

@@ -6,3 +6,9 @@ export function formatDuration(ms: number): string {
   const minutes = Math.floor(seconds / 60);
   return `${minutes}m ${String(Math.round(seconds - minutes * 60)).padStart(2, "0")}s`;
 }
+
+/** Whole seconds for activity rows, using the same clock format for longer steps. */
+export function wholeDuration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : formatDuration(seconds * 1000);
+}

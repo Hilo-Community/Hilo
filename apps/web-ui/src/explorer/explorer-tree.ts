@@ -14,6 +14,7 @@ const INDENT_PX = 18;
 
 export interface ExplorerTreeOptions {
   readonly activePath: string;
+  readonly label?: string;
   readonly reviewChanges?: ReadonlyMap<string, "added" | "removed">;
   readonly collapsed: ReadonlySet<string>;
   readonly onOpenFile: (node: CockpitFileTreeNode) => void;
@@ -78,7 +79,10 @@ export class ExplorerTreeRenderer {
       overscan: 6,
     });
     container.setAttribute("role", "tree");
-    container.setAttribute("aria-label", `Project files (${slice.totalCount})`);
+    container.setAttribute(
+      "aria-label",
+      `${options.label ?? "Project files"} (${slice.totalCount})`,
+    );
     container.dataset.totalCount = String(slice.totalCount);
 
     const focused = doc.activeElement;
@@ -173,6 +177,7 @@ export class ExplorerTreeRenderer {
     // Hilo state stays visible, but only when it says something (not "unchanged").
     const change = options.reviewChanges?.get(node.path);
     if (change) {
+      row.title = node.path;
       const badge = doc.createElement("span");
       badge.className = "explorer-state explorer-review-change";
       badge.dataset.change = change;

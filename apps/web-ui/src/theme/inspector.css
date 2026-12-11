@@ -1,19 +1,108 @@
 @layer components {
   /* Zone 4: file tab in the header, editor on the left, project file tree on the right */
-  /* The thin scrollbar stops where the panel toggle starts. */
   .hilo-zone-4-header .hilo-thin-scrollbar--x {
-    right: 46px;
+    right: 68px;
   }
-  /* Tabs end right before the panel toggle pinned to the corner. */
-  .hilo-zone-4-header .hilo-header-tab-track {
-    margin-right: 38px;
+  .hilo-zone-4-tree-column[hidden] {
+    display: none;
   }
-  .hilo-zone-4-empty {
+  .hilo-zone-4-empty,
+  .hilo-zone-4-changes-empty {
     margin: 0;
     padding: 32px 12px;
     text-align: center;
     color: var(--color-text-muted);
     font-size: 12px;
+  }
+
+  .hilo-inspector-launcher,
+  .hilo-zone-4-files-empty {
+    display: grid;
+    flex: 1;
+    min-height: 0;
+    place-items: center;
+    overflow: auto;
+    padding: 16px;
+  }
+  .hilo-inspector-launcher[hidden],
+  .hilo-zone-4-files-empty[hidden] {
+    display: none;
+  }
+  .hilo-inspector-launcher-options {
+    display: grid;
+    gap: 2px;
+    width: min(100%, 240px);
+    font-size: 13px;
+  }
+  .hilo-inspector-launcher-options button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .hilo-inspector-launcher-options button:disabled {
+    color: var(--color-text-muted);
+    cursor: default;
+  }
+  .hilo-inspector-launcher-options button:hover:enabled,
+  .hilo-inspector-launcher-options button:focus-visible {
+    background: var(--color-button);
+  }
+  .hilo-inspector-launcher-options kbd {
+    display: grid;
+    flex: none;
+    min-width: 20px;
+    height: 20px;
+    margin-left: auto;
+    place-items: center;
+    border-radius: 4px;
+    background: var(--color-card);
+    color: var(--color-text-muted);
+    font-family: inherit;
+    font-size: 11px;
+  }
+  .hilo-inspector-launcher svg {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    color: var(--color-text-muted);
+  }
+  .hilo-zone-4-files-empty {
+    align-content: center;
+    gap: 4px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    text-align: center;
+  }
+  .hilo-zone-4-files-empty strong {
+    color: var(--color-text-primary);
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  .hilo-zone-4-turn-review {
+    padding: 12px;
+  }
+  .hilo-zone-4-turn-review section + section {
+    margin-top: 16px;
+  }
+  .hilo-zone-4-turn-review h3 {
+    margin: 0 0 6px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .hilo-zone-4-turn-review .hilo-agent-diff {
+    margin: 0;
+    overflow: auto;
   }
 
   .hilo-zone-4-body {
@@ -28,7 +117,11 @@
     position: relative;
     overflow: hidden;
   }
-  .hilo-zone-4-body[data-tree-hidden="true"] {
+  .hilo-zone-4-body:is(
+      [data-tree-hidden="true"],
+      [data-changes-empty="true"],
+      [data-launcher-open="true"]
+    ) {
     grid-template-columns: minmax(0, 1fr);
   }
   .hilo-zone-4-tree-edge {
@@ -158,12 +251,8 @@
     margin: 0 8px 8px 4px; /* same right spacing as before the scrollbar moved */
     height: 24px;
     padding: 0 10px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--color-card);
     color: var(--color-text-primary);
     font-size: 12px;
-    outline: none;
   }
   .hilo-file-tree-filter:focus,
   .hilo-file-tree-filter:focus-visible {
@@ -730,10 +819,6 @@
     height: 24px;
     margin: 1px 0;
     padding: 0 6px;
-    border: 1px solid var(--color-sidebar-highlight);
-    border-radius: 5px;
-    outline: none;
-    background: transparent;
     color: var(--color-text-primary);
     font-family: var(--font-terminal);
     font-size: 11px;
@@ -857,17 +942,9 @@
     height: 26px;
     margin-top: -4px;
     padding: 0 10px;
-    border: 0;
-    border-top: 1px solid var(--color-button-border);
-    border-radius: 0 0 7px 7px;
-    outline: none;
-    background: var(--color-card);
     color: var(--color-text-primary);
     font-family: var(--font-terminal);
     font-size: 11px;
-  }
-  .hilo-debug-console-input:focus {
-    box-shadow: inset 0 0 0 1px var(--color-sidebar-highlight);
   }
 
   /* Variables: scopes and objects as a tree */
@@ -921,10 +998,6 @@
     min-width: 40px;
     height: 20px;
     padding: 0 4px;
-    border: 1px solid var(--color-sidebar-highlight);
-    border-radius: 4px;
-    outline: none;
-    background: var(--color-card);
     color: var(--color-text-primary);
     font-family: var(--font-terminal);
     font-size: 11px;

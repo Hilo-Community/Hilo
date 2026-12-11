@@ -27,7 +27,7 @@ export function createTauriAgentRegistryHost(invoke: Invoke): AgentRegistryHost 
       status: (agentId) => invoke("agent_account_status_command", { agentId }),
       startNetguard: () => invoke("agent_netguard_start_command"),
       setKey: (provider, key) => invoke("agent_provider_key_command", { provider, key }),
-      testKey: (provider) => invoke("agent_provider_key_test_command", { provider }),
+      openLink: (url) => invoke("agent_open_link_command", { url }),
       save: (agentId, preferences) =>
         invoke("agent_account_save_command", { agentId, preferences }),
       signOut: (agentId) => invoke("agent_account_sign_out_command", { agentId }),

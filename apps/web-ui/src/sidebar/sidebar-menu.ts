@@ -1,5 +1,5 @@
-import { createPromptInput } from "@hilo/editor-cm6";
 import { button } from "../ui/dom-utils.js";
+import { textInput } from "../ui/text-input.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import { SEARCH_ICON } from "./icons.js";
 import { MENU_CHECK_ICON, MENU_CHEVRON_RIGHT_ICON } from "./menu-icons.js";
@@ -110,31 +110,24 @@ export class SidebarMenu {
       menu.appendChild(header);
     }
     const rows = new Map<HTMLButtonElement, string>();
-    const searchField = searchLabel ? doc.createElement("div") : undefined;
-    const search =
-      searchField && searchLabel
-        ? createPromptInput(searchField, {
-            placeholder: searchLabel,
-            ariaLabel: searchLabel,
-            maxLength: 200,
-            maxHeight: 24,
-            onSubmit: () => {},
-            onEscape: () => this.close(),
-            onChange: (text) => {
-              this.submenu?.close(false);
-              const query = text.trim().toLowerCase();
-              for (const [row, label] of rows) row.hidden = !label.includes(query);
-            },
-          })
-        : undefined;
-    if (searchField) {
+    const searchField = searchLabel ? doc.createElement("label") : undefined;
+    const search = searchLabel ? textInput(doc) : undefined;
+    if (searchField && search && searchLabel) {
+      search.placeholder = searchLabel;
+      search.setAttribute("aria-label", searchLabel);
+      search.maxLength = 200;
+      search.addEventListener("input", () => {
+        this.submenu?.close(false);
+        const query = search.value.trim().toLowerCase();
+        for (const [row, label] of rows) row.hidden = !label.includes(query);
+      });
       menu.classList.add("sidebar-menu--searchable");
-      searchField.className = "sidebar-search sidebar-menu-search";
+      searchField.className = "hilo-field sidebar-menu-search";
       const icon = doc.createElement("span");
       icon.className = "sidebar-menu-icon";
       icon.setAttribute("aria-hidden", "true");
       icon.innerHTML = SEARCH_ICON;
-      searchField.prepend(icon);
+      searchField.append(icon, search);
       menu.appendChild(searchField);
     }
     if (title && (searchLabel || showTitle)) {
@@ -343,7 +336,6 @@ export class SidebarMenu {
       view?.removeEventListener("resize", dismiss);
       view?.removeEventListener("blur", dismiss);
       menu.removeEventListener("keydown", keydown);
-      search?.destroy();
     };
     if (focusFirst)
       (search ?? menu.querySelector<HTMLElement>(".sidebar-menu-item:not(:disabled)"))?.focus();

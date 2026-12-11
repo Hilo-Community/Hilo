@@ -56,7 +56,7 @@ export function createCockpitStoreBundle(options?: CockpitStoreOptions): Cockpit
     zone3,
     zone4,
     ...createActivityActions(ctx),
-    ...createChatActions(ctx),
+    ...createChatActions(ctx, options?.followChatDocuments ?? true),
     ...createDocumentActions(ctx),
     ...createExplorerActions(ctx),
     ...createSearchActions(ctx),

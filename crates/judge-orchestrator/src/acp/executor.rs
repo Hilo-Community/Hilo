@@ -433,12 +433,18 @@ impl ToolExecutor for AgentToolExecutor {
             "write_worktree" | "propose_edit" => {
                 let (path, old_text) = self.base(spec, call)?;
                 let new_text = if call.tool_name == "propose_edit" {
-                    if self.text_arg(call, "old_text")? != old_text {
+                    if !matches_proposal_base(&old_text, self.text_arg(call, "old_text")?) {
                         return Err(ExecutionError::NotStarted(
-                            "The file changed. Read its current contents and propose the edit again.".into(),
+                            "The supplied old_text does not match the project snapshot. Read the complete current file and propose the edit again.".into(),
                         ));
                     }
-                    self.text_arg(call, "new_text")?
+                    let replacement = self.text_arg(call, "new_text")?;
+                    if replacement == old_text {
+                        return Err(ExecutionError::NotStarted(
+                            "The replacement matches the current file.".into(),
+                        ));
+                    }
+                    replacement
                 } else {
                     self.text_arg(call, "content")?
                 };
@@ -485,9 +491,43 @@ impl ToolExecutor for AgentToolExecutor {
     }
 }
 
+/// Some ACP file views add or omit the final line terminator. Keep the actual snapshot
+/// text for the proposal, including its original terminator, and require every other byte.
+fn matches_proposal_base(snapshot: &str, supplied: &str) -> bool {
+    let without_extra_terminator = |with: &str, without: &str| {
+        !without.is_empty()
+            && !without.ends_with(['\r', '\n'])
+            && matches!(with.strip_prefix(without), Some("\n" | "\r\n"))
+    };
+    snapshot == supplied
+        || without_extra_terminator(snapshot, supplied)
+        || without_extra_terminator(supplied, snapshot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposal_base_tolerates_only_one_final_line_terminator() {
+        let text = "é\r\nfinish 🦀";
+        for ending in ["\n", "\r\n"] {
+            let terminated = format!("{text}{ending}");
+            assert!(matches_proposal_base(&terminated, text));
+            assert!(matches_proposal_base(text, &terminated));
+        }
+        for different in [
+            "é\nfinish 🦀",
+            "é\r\nfinish 🦀 ",
+            "é\r\nfinish 🦀\n\n",
+            "é\r\nfinish",
+        ] {
+            assert!(!matches_proposal_base(text, different));
+        }
+        assert!(!matches_proposal_base("a\n", "a\r\n"));
+        assert!(!matches_proposal_base("a\n", "a\n\n"));
+        assert!(!matches_proposal_base("", "\n"));
+    }
 
     #[test]
     fn only_the_end_of_a_long_output_is_kept_and_the_cut_is_reported() {

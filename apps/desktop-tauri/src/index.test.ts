@@ -293,6 +293,35 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
     expect(p95SyncMs).toBeLessThan(10);
     expect(handle.editorView.getStoreSnapshot().mountCount).toBe(1);
 
+    const tabs = () =>
+      [...rootContainer.querySelectorAll(".hilo-zone-4-header [role=tab]")].map(
+        (tab) => tab.textContent,
+      );
+    const addTab = rootContainer.querySelector<HTMLButtonElement>(
+      ".hilo-zone-4-header .hilo-header-tab-add",
+    );
+    handle.stores.selectChat("chat-2");
+    expect(handle.stores.zone4.getState().activeDocumentId).toBe("src/restored.ts");
+    expect(tabs()).toEqual([]);
+    rootContainer.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
+    expect(tabs()).toEqual(["New tab"]);
+    expect(addTab?.hidden).toBe(true);
+    expect(addTab?.disabled).toBe(true);
+
+    rootContainer
+      .querySelector<HTMLButtonElement>('.hilo-inspector-launcher [aria-keyshortcuts="2"]')
+      ?.click();
+    expect(tabs()).toEqual(["Files"]);
+    expect(addTab?.hidden).toBe(false);
+    addTab?.click();
+    addTab?.click();
+    expect(tabs()).toEqual(["Files", "New tab", "New tab"]);
+    await handle.domController?.openWorkspaceFile("src/restored.ts");
+    expect(
+      rootContainer.querySelector('.hilo-zone-4-header [aria-selected="true"]')?.textContent,
+    ).toBe("restored.ts");
+    expect(handle.editorView.getDocumentText()).toBe("export const boot = 'instant';\n");
+
     // Wait for deferred background services to finish initializing
     const bgState = await handle.waitForBackgroundServices();
     expect(bgState.vtslsLspReady).toBe(false);

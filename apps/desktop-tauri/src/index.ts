@@ -91,6 +91,7 @@ export interface LazyBootDesktopOptions {
   readonly debugHost?: CockpitDomControllerOptions["debugHost"];
   readonly agentHost?: CockpitDomControllerOptions["agentHost"];
   readonly nativeChat?: CockpitDomControllerOptions["nativeChat"];
+  readonly cloudHost?: CockpitDomControllerOptions["cloudHost"];
   readonly judgeHost?: CockpitDomControllerOptions["judgeHost"];
   readonly agentRegistryHost?: CockpitDomControllerOptions["agentRegistryHost"];
   readonly openSettingsWindow?: CockpitDomControllerOptions["openSettingsWindow"];
@@ -154,6 +155,7 @@ export function lazyBootDesktopCockpit(
 
   const ipcChannel = options?.ipcChannel ?? new InMemoryBinaryHostBridge();
   const stores = createCockpitStoreBundle({
+    followChatDocuments: false,
     initialNavigation: restoredSessionCache.navigation,
     initialPersona: restoredSessionCache.activePersona,
     initialInspectorTab: restoredSessionCache.activeInspectorTab,
@@ -200,6 +202,7 @@ export function lazyBootDesktopCockpit(
   if (options?.rootContainer) {
     domController = new CockpitDomController({
       rootContainer: options.rootContainer,
+      startWithEmptyInspector: true,
       stores,
       editorView,
       onboardingController,
@@ -217,6 +220,7 @@ export function lazyBootDesktopCockpit(
       ...(options?.terminalHost ? { terminalHost: options.terminalHost } : {}),
       ...(options?.agentHost ? { agentHost: options.agentHost } : {}),
       ...(options?.nativeChat ? { nativeChat: options.nativeChat } : {}),
+      ...(options?.cloudHost ? { cloudHost: options.cloudHost } : {}),
       ...(options?.judgeHost ? { judgeHost: options.judgeHost } : {}),
       ...(options?.agentRegistryHost ? { agentRegistryHost: options.agentRegistryHost } : {}),
       ...(options?.openSettingsWindow ? { openSettingsWindow: options.openSettingsWindow } : {}),

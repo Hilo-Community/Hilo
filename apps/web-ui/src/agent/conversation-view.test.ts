@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ConversationView, conversationElements, planList } from "./conversation-view.js";
 import { diffLines } from "./diff.js";
 import { AgentStore, type ToolCard } from "./store.js";
-import { ToolCardView, diffView, toolLabel, toolVariant } from "./tool-card-view.js";
+import { ToolCardView, diffView } from "./tool-card-view.js";
+import { toolPresentation, toolVariant } from "./tool-presentation.js";
 
 const makeTool = (patch: Partial<ToolCard> = {}): ToolCard => ({
   id: "tool",
@@ -39,20 +40,32 @@ describe("tool card presentation", () => {
       locations: [{ path: "src/a.ts", line: 1 }],
     });
     // A file card names its file, not its folder.
-    expect(toolLabel(tool)).toEqual({ verb: "Editing", target: "a.ts" });
-    expect(toolLabel({ ...tool, status: "done" }).verb).toBe("Edited");
-    expect(toolLabel(makeTool({ kind: "__proto__" })).verb).toBe("Called");
+    expect(toolPresentation(tool)).toMatchObject({ verb: "Editing", target: "a.ts" });
+    expect(toolPresentation({ ...tool, status: "done" }).verb).toBe("Edited");
+    expect(toolPresentation(makeTool({ kind: "__proto__" })).verb).toBe("Called");
   });
-  it("disables empty headers and keeps simple reads without a disclosure body", () => {
+  it("opens a single read from its header and keeps multiple locations in the body", () => {
     const view = new ToolCardView(document);
     const open = vi.fn();
-    const element = view.update(makeTool({ locations: [{ path: "src/a.ts", line: 8 }] }), open);
-    expect(view.card.header.disabled).toBe(true);
+    const location = { path: "src/a.ts", line: 8 };
+    const read = makeTool({ kind: "read", locations: [location] });
+    const element = view.update(read, open);
+    expect(view.card.header.disabled).toBe(false);
+    expect(view.card.header.hasAttribute("aria-expanded")).toBe(false);
+    expect(element.querySelector(".hilo-agent-card-chevron")?.hasAttribute("hidden")).toBe(true);
+    expect(element.querySelector(".hilo-agent-location")).toBeNull();
+    view.card.header.click();
+    expect(open).toHaveBeenCalledWith(location.path, location.line);
+
+    view.update({ ...read, locations: [location, { path: "src/b.ts", line: 3 }] }, open);
     expect(view.card.header.getAttribute("aria-expanded")).toBe("false");
-    expect(view.card.body.childElementCount).toBe(0);
-    (element.querySelector(".hilo-agent-location") as HTMLButtonElement).click();
-    expect(open).toHaveBeenCalledWith("src/a.ts", 8);
-    expect(element.querySelector("svg")).not.toBeNull();
+    expect(element.querySelector(".hilo-agent-locations.is-inline")).toBeNull();
+    view.card.header.click();
+    expect(view.card.header.getAttribute("aria-expanded")).toBe("true");
+    const [, second] = view.card.body.querySelectorAll<HTMLButtonElement>(".hilo-agent-location");
+    second?.click();
+    expect(open).toHaveBeenLastCalledWith("src/b.ts", 3);
+    expect(open).toHaveBeenCalledTimes(2);
   });
   it("opens commands while they run, keeps failures open, preserves focus, scroll and manual disclosure", () => {
     const view = new ToolCardView(document);
@@ -81,7 +94,9 @@ describe("tool card presentation", () => {
     const output = element.querySelector(".hilo-agent-command-output") as HTMLElement;
     output.scrollTop = 24;
     view.update({ ...tool, output: "more" }, vi.fn());
-    expect(element.querySelector(".hilo-agent-command-output")?.scrollTop).toBe(24);
+    expect(element.querySelector(".hilo-agent-command-output")).toBe(output);
+    expect(output.textContent).toBe("more");
+    expect(output.scrollTop).toBe(24);
     view.update({ ...tool, status: "denied" }, vi.fn());
     expect(element.textContent).toContain("Stopped");
     element.remove();
@@ -354,14 +369,15 @@ describe("turn summary and permissions", () => {
     expect(gap?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("does not summarize a single file", () => {
+  it("includes a single proposed file in the changes summary", () => {
     const shown = new ConversationView().elements(
       document,
       stateOf([edit("e1", "src/a.ts", "b")]),
       button,
       actions(),
     );
-    expect(shown.some((el) => el.classList.contains("hilo-agent-changes"))).toBe(false);
+    expect(shown.at(-1)?.textContent).toContain("1 file changed");
+    expect(shown.at(-1)?.querySelectorAll(".hilo-agent-change-file")).toHaveLength(1);
   });
   it("draws a permission right under the tool that waits for it", () => {
     const waiting = makeTool({ id: "run", kind: "execute", status: "pending", command: "ls" });

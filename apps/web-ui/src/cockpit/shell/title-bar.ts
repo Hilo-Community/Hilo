@@ -25,6 +25,7 @@ export class TitleBar {
     doc: Document,
     rootContainer: HTMLElement,
     private readonly stores: CockpitStoreBundle,
+    onInspectorOpened: () => void,
   ) {
     // Reuse the `.hilo-macos-titlebar` of the host page if present.
     const existing = doc.querySelector<HTMLElement>(".hilo-macos-titlebar");
@@ -53,9 +54,11 @@ export class TitleBar {
     this.zone4Header.setAttribute("aria-label", UI_STRINGS.shell.openFiles);
 
     // Pinned to the corners so they stay reachable when the side panels collapse.
-    this.inspectorToggle = this.button(doc, "hilo-inspector-toggle", () =>
-      stores.toggleInspector(),
-    );
+    this.inspectorToggle = this.button(doc, "hilo-inspector-toggle", () => {
+      const open = !stores.zone1.getState().inspectorOpen;
+      stores.toggleInspector(open);
+      if (open) onInspectorOpened();
+    });
     this.inspectorToggle.innerHTML = INSPECTOR_TOGGLE_ICONS.show;
     this.back = this.historyButton(doc, "hilo-history-back", UI_STRINGS.titleBar.back, -1);
     this.forward = this.historyButton(doc, "hilo-history-forward", UI_STRINGS.titleBar.forward, 1);
@@ -78,7 +81,7 @@ export class TitleBar {
     // Lets the header keep its tabs clear of the corner toggles and the traffic lights.
     this.element.dataset.sidebarOpen = String(z1.sidebarOpen);
     this.element.dataset.inspectorOpen = String(z1.inspectorOpen);
-    this.zone4Header.style.visibility = z1.inspectorOpen ? "visible" : "hidden";
+    this.zone4Header.hidden = !z1.inspectorOpen;
     this.updateToggle(
       this.sidebarToggle,
       z1.sidebarOpen,

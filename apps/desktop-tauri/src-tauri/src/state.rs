@@ -79,10 +79,8 @@ pub(crate) struct DesktopAppState {
     pub(crate) completion: crate::commands::completion::CompletionState,
     /// The Judge: proposals being verified, reviews, planned accepts, stale ranges (`LOT-015`).
     pub(crate) judge: crate::commands::judge::JudgeState,
-    /// `StaticPublishService` client (`LOT-017`): talks only to the Cloud Service's own
-    /// `/v1/publish`/`/v1/rollback` endpoints, never to R2/Cloudflare/KMS directly. `None` until
-    /// `HILO_CLOUD_SERVICE_URL` is configured — publishing then stays unavailable rather than
-    /// falling back to anything local.
+    /// Explicit disconnect suppresses automatic environment login for this process.
+    pub(crate) cloud_signed_out: AtomicBool,
     pub(crate) publish_client: Mutex<Option<Arc<host_core::publish::PublishClient>>>,
 }
 
@@ -128,6 +126,7 @@ impl DesktopAppState {
             close_handler_ready: AtomicBool::new(false),
             completion,
             judge,
+            cloud_signed_out: AtomicBool::new(false),
             publish_client: Mutex::new(None),
         }
     }

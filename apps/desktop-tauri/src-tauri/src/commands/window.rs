@@ -30,18 +30,75 @@ pub fn confirm_exit_command(app: AppHandle, state: State<'_, DesktopAppState>) {
     app.exit(0);
 }
 
-/// One independent Settings window. Reopening focuses the existing window.
+/// Serialize background creation and clicks without blocking the native event loop.
+#[derive(Default)]
+pub(crate) struct SettingsWindow(tokio::sync::Mutex<SettingsLoad>);
+
+#[derive(Default)]
+struct SettingsLoad {
+    ready: bool,
+    requested: Option<&'static str>,
+}
+
 #[tauri::command]
-pub async fn open_settings_window_command(app: AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("settings") {
-        app.emit_to("settings", "settings-reopened", ())
-            .map_err(|error| error.to_string())?;
-        window.show().map_err(|error| error.to_string())?;
-        window.unminimize().map_err(|error| error.to_string())?;
-        return window.set_focus().map_err(|error| error.to_string());
+pub async fn open_settings_window_command(
+    app: AppHandle,
+    section: Option<String>,
+) -> Result<(), String> {
+    let section = if section.as_deref() == Some("cloud") {
+        "cloud"
+    } else {
+        "general"
+    };
+    prepare_settings(&app, Some(section)).await
+}
+
+#[tauri::command]
+pub async fn settings_ready_command(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<SettingsWindow>();
+    let mut load = state.0.lock().await;
+    load.ready = true;
+    if let Some(section) = load.requested.take() {
+        if let Some(window) = app.get_webview_window("settings") {
+            show_settings(&window, section)?;
+        }
     }
+    Ok(())
+}
+
+fn show_settings(window: &tauri::WebviewWindow, section: &str) -> Result<(), String> {
+    window
+        .emit_to("settings", "settings-reopened", section)
+        .map_err(|error| error.to_string())?;
+    window.show().map_err(|error| error.to_string())?;
+    window.unminimize().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+pub(crate) async fn prepare_settings(
+    app: &AppHandle,
+    open: Option<&'static str>,
+) -> Result<(), String> {
+    let state = app.state::<SettingsWindow>();
+    let mut load = state.0.lock().await;
+    if app.get_webview_window("main").is_none() {
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window("settings") {
+        if let Some(section) = open {
+            if load.ready {
+                return show_settings(&window, section);
+            }
+            load.requested = Some(section);
+        }
+        return Ok(());
+    }
+    *load = SettingsLoad {
+        ready: false,
+        requested: open,
+    };
     let builder = WebviewWindowBuilder::new(
-        &app,
+        app,
         "settings",
         WebviewUrl::App("index.html?view=settings".into()),
     )
@@ -49,7 +106,8 @@ pub async fn open_settings_window_command(app: AppHandle) -> Result<(), String> 
     .inner_size(1060.0, 760.0)
     .min_inner_size(640.0, 480.0)
     .resizable(true)
-    // Shown once the page has loaded (lib.rs `on_page_load`), never as a blank white frame.
+    // Stay hidden until the page has mounted and an open was requested.
+    .focused(false)
     .visible(false)
     .center();
     // macOS: no header band; the traffic lights float over the page (see settings-window.ts).
@@ -57,7 +115,10 @@ pub async fn open_settings_window_command(app: AppHandle) -> Result<(), String> 
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
-    builder.build().map_err(|error| error.to_string())?;
+    let window = builder.build().map_err(|error| error.to_string())?;
+    if app.get_webview_window("main").is_none() {
+        let _ = window.destroy();
+    }
     Ok(())
 }
 

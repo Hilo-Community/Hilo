@@ -47,6 +47,13 @@ export const SETTINGS_SECTIONS = [
       "source control git worktree checkpoints hooks commits branches pull requests cleanup",
   },
   {
+    id: "cloud",
+    label: "Cloud",
+    groups: ["Account"],
+    keywords:
+      "publish deployment security output folder server domain sign in session token judge rollback pages",
+  },
+  {
     id: "external-agents",
     label: "External Agents",
     groups: ["ACP Registry"],

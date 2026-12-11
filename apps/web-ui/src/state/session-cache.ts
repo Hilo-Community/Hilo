@@ -1,4 +1,5 @@
 import { HILO_STATE_META } from "@hilo/protocol-types";
+import { isAcpContextTitle } from "../agent/session-title.js";
 import type { CockpitChatTab } from "../stores/types.js";
 
 /** Upgrade old JSON sessions once; live stores never infer kind from a model label. */
@@ -36,19 +37,32 @@ export function restoreCachedSession(value: unknown): CockpitChatTab {
   if (typeof legacy.modelName !== "string" || legacy.modelName.length === 0)
     throw new Error("Agent session requires a model");
   const status = legacy.agentExecutionStatus;
+  const contextTitle = isAcpContextTitle(legacy.title);
+  const agentName =
+    typeof legacy.agentName === "string" && !isAcpContextTitle(legacy.agentName)
+      ? legacy.agentName
+      : contextTitle
+        ? legacy.modelName
+        : legacy.title;
+  const agentTitle = contextTitle
+    ? agentName
+    : typeof legacy.agentTitle === "string" &&
+        legacy.agentTitle.length <= 200 &&
+        !isAcpContextTitle(legacy.agentTitle)
+      ? legacy.agentTitle
+      : undefined;
   return {
     ...common,
     kind: "agent",
+    title: contextTitle ? agentName : legacy.title,
     ...(typeof legacy.agentId === "string" && legacy.agentId
       ? {
           agentId: legacy.agentId,
-          agentName: typeof legacy.agentName === "string" ? legacy.agentName : legacy.title,
+          agentName,
         }
       : {}),
     modelName: legacy.modelName,
-    ...(typeof legacy.agentTitle === "string" && legacy.agentTitle.length <= 200
-      ? { agentTitle: legacy.agentTitle }
-      : {}),
+    ...(agentTitle === undefined ? {} : { agentTitle }),
     ...(typeof legacy.cwd === "string" && legacy.cwd ? { cwd: legacy.cwd } : {}),
     ...(typeof legacy.createdAt === "number" && Number.isFinite(legacy.createdAt)
       ? { createdAt: legacy.createdAt }

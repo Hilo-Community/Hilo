@@ -20,6 +20,7 @@
 @import "./judge.css";
 @import "./settings.css";
 @import "./agent-account.css";
+@import "./text-input.css";
 @plugin "@tailwindcss/typography";
 @source "../**/*.ts";
 

@@ -4,6 +4,7 @@
   --sidebar-edge: 12px;
   /* The size, spacing and colour of what is read: messages and thoughts share them. */
   --agent-reading-size: 14px;
+  --agent-time-size: calc(var(--agent-reading-size) * 0.9);
   --agent-reading-line: 1.6;
   /* One line of activity ("Worked for 10s", "Thought for 3s", "Ran …"): same height everywhere. */
   --agent-row-height: 30px;
@@ -56,15 +57,13 @@
   min-height: 0;
   width: 100%;
   margin: 0;
-  padding-inline: max(12px, calc((100% - var(--agent-content-width)) / 2 + 12px));
+  padding-inline: max(12px, calc((100% - var(--agent-content-width, 820px)) / 2 + 12px));
   /* Only up and down: something wide (a long path, a code block, a negative margin) never
      slides the whole conversation sideways; wide content scrolls inside its own box. */
   padding-bottom: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-x: none;
-  /* The view is placed by `chat-scroll.ts`; the browser's own anchoring would move it as well
-     when a block above changes height, and the two corrections fight. */
   overflow-anchor: none;
   scrollbar-width: none;
   user-select: text;
@@ -72,15 +71,39 @@
 .hilo-agent-output::-webkit-scrollbar {
   display: none;
 }
-/* After the last message: a fixed margin, so the end never sits against the composer, and,
-   under a message just sent, room for the answer so the message can sit at the top
-   (`--chat-room`, set by `chat-scroll.ts`). A spacer inside the content, not padding: padding
-   would set the scroller's own minimum height in its flex column, and the room, sized to the
-   view, would then grow the view it is sized to. */
-.hilo-agent-output::after {
-  content: "";
-  display: block;
-  height: calc(48px + var(--chat-room, 0px));
+.hilo-agent-thread {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.hilo-agent-thread > .hilo-agent-output {
+  overscroll-behavior-y: contain;
+  scroll-behavior: auto;
+}
+.hilo-agent-panel > .hilo-agent-thread > .hilo-thin-scrollbar--y {
+  right: -12px;
+}
+.hilo-agent-thread-content {
+  display: flow-root;
+  padding-bottom: 48px;
+}
+.hilo-agent-thread > .hilo-agent-jump-to-bottom {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 8px;
+  width: max-content;
+  margin: 0 auto;
+  padding: 5px 12px;
+  border: 1px solid var(--color-button-border);
+  border-radius: 999px;
+  background: var(--color-card, var(--color-main));
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+.hilo-agent-jump-to-bottom[hidden] {
+  display: none;
 }
 .hilo-agent-output article {
   margin-bottom: 12px;
@@ -350,7 +373,8 @@
 }
 /* When an interactive sign-in terminal is active, collapse the empty output area above it and
    let the terminal login fill the available height of the panel cleanly. */
-.hilo-agent-panel:has(.hilo-agent-terminal-login:not([hidden])) .hilo-agent-output:empty {
+.hilo-agent-panel:has(.hilo-agent-terminal-login:not([hidden]))
+  .hilo-agent-thread:has(.hilo-agent-thread-content:empty) {
   display: none;
 }
 .hilo-agent-auth-bar:has(.hilo-agent-terminal-login:not([hidden])) {
@@ -496,9 +520,7 @@
   width: 14px;
   height: 14px;
 }
-.hilo-agent-card:not([data-variant="command"]):not([data-variant="diff"])
-  > .hilo-agent-card-header
-  > .hilo-agent-card-icon {
+.hilo-agent-card:not([data-variant]) > .hilo-agent-card-header > .hilo-agent-card-icon {
   display: none;
 }
 .hilo-agent-card-copy {
@@ -647,15 +669,6 @@
 }
 .hilo-agent-location:hover {
   text-decoration: underline;
-}
-.hilo-agent-locations.is-inline {
-  position: absolute;
-  right: 3px;
-  top: 0;
-  padding: 0;
-}
-.hilo-agent-card:has(> .hilo-agent-locations.is-inline) .hilo-agent-card-header {
-  padding-right: 36px;
 }
 .hilo-agent-output .hilo-agent-diff {
   max-height: 176px;
@@ -843,27 +856,6 @@
   width: 1px;
   background: color-mix(in srgb, var(--agent-card-tint) 12%, transparent);
 }
-.hilo-agent-exploration .hilo-agent-tool {
-  border: 0;
-  margin: 0 0 2px;
-  background: transparent;
-}
-.hilo-agent-panel .hilo-agent-exploration .hilo-agent-card-header {
-  min-height: 26px;
-  padding-block: 3px;
-}
-.hilo-agent-exploration .hilo-agent-tool .hilo-agent-card-verb {
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-.hilo-agent-exploration .hilo-agent-tool .hilo-agent-card-target {
-  font-size: 12px;
-  color: var(--color-text-primary);
-}
-.hilo-agent-exploration .hilo-agent-tool[data-status="done"] .hilo-agent-card-state {
-  display: none;
-}
-
 /* The text leads: messages, and thoughts, a little larger than the tool rows around them. */
 .hilo-agent-output article[data-role],
 .hilo-agent-output
@@ -891,14 +883,15 @@
 }
 
 /* A compact list of files with independent, inline previews. */
-.hilo-agent-change-row + .hilo-agent-change-row {
-  border-top: 1px solid var(--card-border);
-}
 .hilo-agent-change-header {
   display: flex;
   min-width: 0;
   align-items: center;
-  background: var(--color-card);
+  border-radius: 6px;
+}
+.hilo-agent-change-header:hover,
+.hilo-agent-change-header:has(:focus-visible) {
+  background: var(--color-overlay-subtle);
 }
 .hilo-agent-panel .hilo-agent-change-file,
 .hilo-agent-panel .hilo-agent-change-open,
@@ -914,57 +907,46 @@
   display: flex;
   flex: 1;
   min-width: 0;
-  min-height: 30px;
+  min-height: 28px;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 6px 4px 8px;
 }
-.hilo-agent-panel .hilo-agent-change-file:hover,
 .hilo-agent-panel .hilo-agent-change-open:hover,
 .hilo-agent-panel button.hilo-agent-diff-gap:hover {
   color: var(--color-text-primary);
   background: var(--color-overlay-subtle);
 }
 .hilo-agent-change-file .hilo-agent-card-extra {
+  flex: none;
+  gap: 8px;
   margin-inline-start: auto;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.hilo-agent-change-chevron {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 14px;
-  transform: rotate(-90deg);
-}
-.hilo-agent-change-file[aria-expanded="true"] .hilo-agent-change-chevron {
-  transform: none;
-}
-.hilo-agent-change-name,
-.hilo-agent-change-path {
+.hilo-agent-change-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.hilo-agent-change-name {
-  flex-shrink: 0;
-  max-width: 55%;
-  color: var(--color-text-primary);
-}
-.hilo-agent-change-path {
-  color: var(--color-text-muted);
-  font-size: 0.9em;
-}
 .hilo-agent-panel .hilo-agent-change-open {
   flex: none;
   align-self: stretch;
+  margin: 0;
   padding-inline: 8px;
+  border-radius: 6px;
+}
+.hilo-agent-change-file[aria-expanded="false"] + .hilo-agent-change-open {
+  display: none;
 }
 .hilo-agent-output .hilo-agent-change-row .hilo-agent-diff {
   margin: 0;
   max-height: min(420px, 45vh);
   overflow: auto;
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--color-main);
 }
 .hilo-agent-change-row .hilo-agent-line-number {
@@ -976,67 +958,6 @@
   padding: 3px 8px;
 }
 
-/* Terminal and edit previews share the same surface and header geometry. */
-.hilo-agent-card[data-variant="command"],
-.hilo-agent-card[data-variant="diff"] {
-  --card-body: color-mix(in srgb, var(--agent-card-shade) 16%, var(--color-main));
-  --card-border: color-mix(in srgb, var(--agent-card-tint) 9%, transparent);
-  --command-border: var(--card-border);
-  border: 1px solid var(--card-border);
-  border-radius: 8px;
-  background: var(--card-body);
-}
-.hilo-agent-panel .hilo-agent-card[data-variant="command"] > .hilo-agent-card-header,
-.hilo-agent-panel .hilo-agent-card[data-variant="diff"] > .hilo-agent-card-header {
-  padding: 4px 8px;
-  border-radius: 7px;
-  color: var(--color-text-muted);
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-card-copy {
-  flex: 1;
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-card-clip,
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-clip {
-  border-radius: 0 0 7px 7px;
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-card-verb {
-  color: var(--color-text-muted);
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-card-target {
-  color: var(--color-text-secondary);
-  font-family: var(--font-terminal);
-  font-size: 11.5px;
-}
-.hilo-agent-card[data-variant="command"][data-open="true"] .hilo-agent-card-target {
-  display: none;
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-card-body {
-  border-top: 0;
-  padding: 4px 10px 8px;
-  background: transparent;
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-command-source {
-  max-height: calc(4 * 1.55em + 16px);
-  overflow: auto;
-  padding: 0 0 6px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-output-fades {
-  border-top: 1px solid var(--command-border);
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-command-result {
-  padding: 0 0 6px;
-  font-size: 11.5px;
-}
-.hilo-agent-card[data-variant="command"] .hilo-agent-card-state {
-  display: none;
-}
-.hilo-agent-card[data-variant="command"][data-status="failed"] .hilo-agent-card-state,
-.hilo-agent-card[data-variant="command"][data-status="denied"] .hilo-agent-card-state {
-  display: inline;
-}
-
 /* Said once, above a conversation that was loaded from a previous run. */
 .hilo-agent-restored-note {
   margin: 0 0 12px;
@@ -1044,42 +965,6 @@
   font-size: 11.5px;
 }
 
-/* File card (an edit): the file's own header, its diff as a short preview, a button for the rest. */
-.hilo-agent-card[data-variant="diff"] {
-  overflow: hidden;
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-verb {
-  color: var(--color-text-muted);
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-target {
-  font-size: inherit;
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-body {
-  border-top: 0;
-  padding: 0;
-  background: transparent;
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-note,
-.hilo-agent-card[data-variant="diff"] .hilo-agent-locations {
-  padding: 5px 12px;
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-chevron {
-  margin-left: auto;
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-copy {
-  flex: 0 1 auto;
-  gap: 0;
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-target:not(:empty)::before {
-  content: "\00a0";
-}
-.hilo-agent-card[data-variant="diff"] .hilo-agent-card-extra {
-  font-family: inherit;
-  font-size: 12px;
-}
-.hilo-agent-card[data-variant="diff"][data-status="done"] .hilo-agent-card-state {
-  display: none;
-}
 /* Changed lines fill the file surface; long previews can open into a taller scroll area. */
 .hilo-agent-output .hilo-agent-diff {
   max-height: min(560px, 60vh);
@@ -1238,21 +1123,19 @@
   opacity: 0.5;
   cursor: default;
 }
-.hilo-agent-busy-time {
-  color: var(--color-text-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
 .hilo-agent-busy-time:empty {
   display: none;
 }
-.hilo-agent-card-time {
+.hilo-agent-card-time,
+.hilo-agent-busy-time,
+.hilo-agent-turn-time {
   color: var(--color-text-muted);
+  font-family: inherit;
+  font-size: var(--agent-time-size);
+  font-variant-numeric: tabular-nums;
 }
 .hilo-agent-turn-time {
   margin: 4px 0 12px;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
 }
 
 /* What the Markdown of a message needs, which the base reset removes: markers and headings. */
@@ -1430,7 +1313,7 @@
 .hilo-agent-work[data-status="denied"] > .hilo-agent-card-header .hilo-agent-card-verb {
   color: inherit;
 }
-.hilo-agent-output > .hilo-agent-work {
+.hilo-agent-thread-content > .hilo-agent-work {
   margin: 2px 0 10px;
 }
 
@@ -1499,82 +1382,6 @@
   }
 }
 
-/* Inside a work group each tool is one quiet line of text ("Ran cat …"); unfolding it shows its
-   card (the command and its output) below the line, rounded. */
-.hilo-agent-work .hilo-agent-tool {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.hilo-agent-panel .hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header {
-  min-height: 26px;
-  padding: 2px 0;
-  border-radius: 0;
-  color: var(--color-text-muted);
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-icon,
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-extra {
-  display: none;
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-copy {
-  gap: 0.3em;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-verb,
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-target,
-.hilo-agent-work
-  .hilo-agent-tool[data-open="true"]
-  > .hilo-agent-card-header
-  .hilo-agent-card-target {
-  display: inline;
-  color: inherit;
-  font-family: inherit;
-  font-size: var(--agent-reading-size);
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-target {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header:hover:enabled {
-  color: var(--color-text-primary);
-}
-.hilo-agent-work
-  .hilo-agent-tool[data-status="failed"]
-  > .hilo-agent-card-header
-  .hilo-agent-card-verb,
-.hilo-agent-work
-  .hilo-agent-tool[data-status="denied"]
-  > .hilo-agent-card-header
-  .hilo-agent-card-verb {
-  color: var(--agent-failed);
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-chevron {
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header:hover > .hilo-agent-card-chevron,
-.hilo-agent-work
-  .hilo-agent-tool[data-open="true"]
-  > .hilo-agent-card-header
-  > .hilo-agent-card-chevron {
-  opacity: 1;
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-disclosure .hilo-agent-card-clip {
-  border-radius: 0;
-}
-.hilo-agent-work .hilo-agent-tool > .hilo-agent-card-disclosure .hilo-agent-card-body {
-  margin: 4px 0 8px;
-  padding: 8px 12px;
-  border: 1px solid var(--card-border, color-mix(in srgb, var(--agent-card-tint) 9%, transparent));
-  border-radius: 10px;
-  background: var(--card-body, var(--color-overlay-subtle));
-}
-
 /* "Worked for 10s" and "Thought for 3s" read at the size of the conversation, like the rows of
    tools beside them, not as small print. */
 .hilo-agent-work > .hilo-agent-card-header .hilo-agent-card-copy,
@@ -1613,11 +1420,17 @@
 }
 
 /* A thought on its own, between messages, lines up with "Worked for": its chevron comes first. */
-.hilo-agent-output > .hilo-agent-thinking > .hilo-agent-card-header > .hilo-agent-card-chevron {
+.hilo-agent-thread-content
+  > .hilo-agent-thinking:not(.hilo-agent-tool)
+  > .hilo-agent-card-header
+  > .hilo-agent-card-chevron {
   order: -1;
   margin: 0 6px 0 0;
 }
-.hilo-agent-output > .hilo-agent-thinking > .hilo-agent-card-header > .hilo-agent-card-icon {
+.hilo-agent-thread-content
+  > .hilo-agent-thinking:not(.hilo-agent-tool)
+  > .hilo-agent-card-header
+  > .hilo-agent-card-icon {
   display: none;
 }
 
@@ -1626,28 +1439,20 @@
  * same height, no stray margins, and the text of every row in one column. Blocks (a group, a lone
  * thought) keep the same space from the text above and below them.
  */
-.hilo-agent-panel .hilo-agent-output > .hilo-agent-activity,
-.hilo-agent-panel .hilo-agent-output > .hilo-agent-work {
+.hilo-agent-panel .hilo-agent-thread-content > .hilo-agent-activity,
+.hilo-agent-panel .hilo-agent-thread-content > .hilo-agent-work {
   margin: 6px 0 10px;
 }
 .hilo-agent-panel .hilo-agent-work .hilo-agent-card-body > .hilo-agent-card {
   margin: 0 0 var(--agent-row-gap);
 }
-.hilo-agent-panel .hilo-agent-activity > .hilo-agent-card-header,
-.hilo-agent-panel .hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header {
+.hilo-agent-panel .hilo-agent-activity > .hilo-agent-card-header {
   min-height: var(--agent-row-height);
   padding: 0;
   gap: 6px;
   line-height: 1.4;
 }
-.hilo-agent-panel .hilo-agent-activity > .hilo-agent-card-header .hilo-agent-card-copy,
-.hilo-agent-panel .hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-copy,
-.hilo-agent-panel .hilo-agent-work .hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-verb,
-.hilo-agent-panel
-  .hilo-agent-work
-  .hilo-agent-tool
-  > .hilo-agent-card-header
-  .hilo-agent-card-target {
+.hilo-agent-panel .hilo-agent-activity > .hilo-agent-card-header .hilo-agent-card-copy {
   font-size: var(--agent-reading-size);
 }
 /* Inside a group: the rows start at the guide line's indent, with no icon of their own. */
@@ -1746,7 +1551,6 @@
 .hilo-agent-response-actions > .hilo-agent-turn-time {
   order: -1;
   margin: 0 auto 0 0;
-  font-size: 12.5px;
 }
 @keyframes hilo-agent-actions-in {
   from {
@@ -1773,10 +1577,10 @@
 /* When each block began ("14:27"), in the margin on its left while the pointer is over it. Only
    where the margin is wide enough to hold it without touching the text. */
 @container (min-width: 900px) {
-  .hilo-agent-output > [data-time] {
+  .hilo-agent-thread-content > [data-time] {
     position: relative;
   }
-  .hilo-agent-output > [data-time]::before {
+  .hilo-agent-thread-content > [data-time]::before {
     content: attr(data-time);
     position: absolute;
     top: 0;
@@ -1791,15 +1595,15 @@
     transition: opacity 120ms ease;
   }
   /* A message's first line is a line of text, not an activity row. */
-  .hilo-agent-output > article[data-time]::before {
+  .hilo-agent-thread-content > article[data-time]::before {
     line-height: calc(var(--agent-reading-size) * var(--agent-reading-line));
   }
   /* The reader's own message is a bubble: its time sits just left of it, level with its text. */
-  .hilo-agent-output > article[data-role="user"][data-time]::before {
+  .hilo-agent-thread-content > article[data-role="user"][data-time]::before {
     top: 9px;
     right: calc(100% + 10px);
   }
-  .hilo-agent-output > [data-time]:hover::before {
+  .hilo-agent-thread-content > [data-time]:hover::before {
     opacity: 1;
   }
 }
@@ -1965,11 +1769,6 @@
     transform: translateY(105vh) rotate(720deg);
   }
 }
-/* Normal density is a plain line per step; a card gets its box back once opened. */
-:root[data-tool-density="normal"] .hilo-agent-output .hilo-agent-tool[data-open="false"] {
-  border-color: transparent;
-  background: transparent;
-}
 .hilo-agent-attachment-action {
   align-self: flex-start;
   border: 1px solid var(--color-button-border);
@@ -1979,4 +1778,109 @@
   padding: 1px 8px;
   font-size: 11px;
   cursor: pointer;
+}
+
+/* All ACP steps use the Edited row, inside and outside work groups. */
+.hilo-agent-panel .hilo-agent-output .hilo-agent-tool {
+  --card-body: color-mix(in srgb, var(--agent-card-shade) 16%, var(--color-main));
+  --card-border: color-mix(in srgb, var(--agent-card-tint) 9%, transparent);
+  margin: 0 0 var(--agent-row-gap);
+}
+.hilo-agent-panel .hilo-agent-tool > .hilo-agent-card-header {
+  padding: 3px 0;
+  color: var(--color-text-secondary);
+}
+.hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-icon,
+.hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-extra:empty {
+  display: none;
+}
+.hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-copy {
+  gap: 0.3em;
+}
+.hilo-agent-tool > .hilo-agent-card-header .hilo-agent-card-target,
+.hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-extra {
+  font: inherit;
+  font-size: var(--agent-reading-size);
+}
+.hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-extra {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.hilo-agent-tool > .hilo-agent-card-header:enabled {
+  cursor: pointer;
+}
+.hilo-agent-tool > .hilo-agent-card-header:enabled:is(:hover, :focus-visible) {
+  color: var(--color-text-primary);
+}
+.hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-chevron {
+  opacity: 0;
+}
+.hilo-agent-tool > .hilo-agent-card-header:is(:hover, :focus-visible) > .hilo-agent-card-chevron {
+  opacity: 1;
+}
+@media (hover: none) {
+  .hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-chevron {
+    opacity: 1;
+  }
+}
+.hilo-agent-tool > .hilo-agent-card-disclosure > .hilo-agent-card-clip > .hilo-agent-card-body {
+  margin: 3px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--card-body);
+}
+.hilo-agent-tool[data-variant="diff"] .hilo-agent-card-body {
+  padding: 0;
+  overflow: hidden;
+}
+.hilo-agent-tool[data-variant="diff"] :is(.hilo-agent-card-note, .hilo-agent-locations) {
+  padding: 5px 12px;
+}
+.hilo-agent-tool .hilo-agent-command-source {
+  max-height: calc(4 * 1.55em + 16px);
+  overflow: auto;
+  padding: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hilo-agent-tool .hilo-agent-output-fades {
+  border-top: 1px solid var(--card-border);
+}
+.hilo-agent-tool .hilo-agent-command-result {
+  padding: 0 0 6px;
+  font-size: 11.5px;
+}
+.hilo-agent-changes {
+  border: 1px solid var(--color-divider);
+  border-radius: 12px;
+  padding: 5px 6px;
+  background: var(--color-card);
+  font-size: 13px;
+}
+[data-theme="light"] .hilo-agent-changes {
+  background: var(--color-main);
+}
+.hilo-agent-changes-header {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 6px;
+  color: var(--color-text-secondary);
+  text-transform: capitalize;
+}
+.hilo-agent-panel .hilo-agent-review {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+.hilo-agent-panel .hilo-agent-review:hover,
+.hilo-agent-panel .hilo-agent-review:focus-visible {
+  color: var(--color-text-primary);
 }

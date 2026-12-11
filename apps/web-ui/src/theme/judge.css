@@ -40,10 +40,35 @@
 
 .hilo-zone-4-review-host {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
 }
-.hilo-zone-4-review-host[hidden] {
+.hilo-zone-4-review-viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.hilo-zone-4-review-viewport[hidden],
+.hilo-judge-diff-viewport[hidden] {
+  display: none;
+}
+.hilo-judge-diff-viewport {
+  position: relative;
+  isolation: isolate;
+}
+.hilo-zone-4-review-host,
+.hilo-judge-diff-body {
+  scrollbar-width: none;
+}
+.hilo-zone-4-review-host::-webkit-scrollbar,
+.hilo-judge-diff-body::-webkit-scrollbar {
+  display: none;
+}
+.hilo-zone-4-review-host[hidden],
+.hilo-judge-review[hidden] {
   display: none;
 }
 .hilo-judge-review {
@@ -132,12 +157,13 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 34px;
+  min-height: 31px;
   padding: 0 8px 0 4px;
   background: var(--color-card, #1e1e1e);
 }
 .hilo-judge-review .hilo-judge-file-header button {
   display: inline-flex;
+  flex: none;
   align-items: center;
   border: 0;
   padding: 4px;
@@ -157,30 +183,29 @@
 }
 .hilo-judge-file-chevron {
   display: inline-flex;
+  flex: none;
   color: var(--color-text-secondary);
   transition: transform 120ms ease;
 }
 .hilo-judge-file-toggle[aria-expanded="false"] .hilo-judge-file-chevron {
   transform: rotate(-90deg);
 }
-.hilo-judge-file-icon {
-  display: inline-flex;
-  color: var(--color-text-secondary);
-}
-.hilo-judge-file-name {
-  flex: none;
-  font-size: 13px;
-  white-space: nowrap;
-}
-.hilo-judge-file-dir {
+.hilo-judge-file-name,
+.hilo-judge-file-source {
   min-width: 0;
   overflow: hidden;
-  color: var(--color-text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.hilo-judge-file-name {
+  font-size: 13px;
+}
+.hilo-judge-file-source {
+  color: var(--color-text-secondary);
+}
 .hilo-judge-file-stats {
   display: inline-flex;
+  flex: none;
   gap: 6px;
   margin-inline: 4px 6px;
   font: 12px var(--font-terminal);
@@ -208,6 +233,8 @@
   display: grid;
   grid-template-columns: auto;
   container-type: inline-size;
+  /* Keep the sticky line numbers below the file header. */
+  isolation: isolate;
   font: 12px / 20px var(--font-terminal);
   overflow-x: auto;
 }
@@ -492,28 +519,6 @@
   .hilo-judge-comment.is-revealed {
     animation: none;
   }
-}
-/* When several chats have changes: each chat's files under its name. */
-.hilo-judge-group-heading {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px 6px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-}
-.hilo-judge-group-heading[hidden] {
-  display: none;
-}
-.hilo-judge-group-icon {
-  display: inline-flex;
-}
-.hilo-judge-group-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .hilo-judge-group + .hilo-judge-group {
   margin-top: 6px;

@@ -194,9 +194,6 @@
     font-size: 12px;
     cursor: pointer;
   }
-  .hilo-settings-search input:focus-visible {
-    outline: none;
-  }
   @container (max-width: 760px) {
     .hilo-settings-navigation {
       width: 190px;
@@ -224,6 +221,53 @@
     font-size: 16px;
     font-weight: 500;
     line-height: 28px;
+  }
+  .hilo-registry h2.hilo-registry-path {
+    font-size: 13px;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+    word-spacing: 2px;
+  }
+  .hilo-registry-path button,
+  .hilo-registry-path span {
+    word-spacing: normal;
+  }
+  .hilo-registry-path button {
+    background: transparent;
+    border: 0;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .hilo-registry-path button:hover,
+  .hilo-registry-path [aria-current] {
+    color: var(--color-text-primary);
+  }
+  .hilo-registry-path button:hover {
+    text-decoration: underline;
+  }
+  .hilo-registry h2.hilo-registry-path:focus {
+    outline: none;
+  }
+  .hilo-registry-box
+    .hilo-registry-actions
+    .hilo-registry-settings-link
+    svg:not(.hilo-registry-spinner) {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.8;
+  }
+  .hilo-registry-card:has(.hilo-registry-settings-link) {
+    position: relative;
+  }
+  .hilo-registry-settings-link::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .hilo-registry-card:hover .hilo-registry-settings-link:not(:disabled) {
+    color: var(--color-text-primary);
+    background: var(--color-button);
   }
   .hilo-registry-intro {
     margin: 4px 0 14px;
@@ -256,28 +300,6 @@
   .hilo-registry-search svg {
     flex: none;
   }
-  .hilo-registry-filters {
-    display: inline-flex;
-    padding: 1px;
-    border-radius: 6px;
-    background: var(--color-card);
-  }
-  .hilo-registry-filters button {
-    height: 26px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--color-text-secondary);
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .hilo-registry-filters button:hover:not(:disabled),
-  .hilo-registry-filters button:focus-visible,
-  .hilo-registry-filters button[aria-pressed="true"] {
-    background: var(--color-button);
-    color: var(--color-text-primary);
-  }
   .hilo-registry-alert,
   .hilo-registry-failure {
     display: flex;
@@ -307,7 +329,7 @@
     display: none;
   }
   /* Results are announced, not drawn: visually hidden, still read by screen readers. */
-  .hilo-registry-status[data-kind="notice"] {
+  .hilo-registry-status {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -316,11 +338,10 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .hilo-registry-status {
-    min-height: 18px;
-    margin-bottom: 6px;
-    color: var(--color-text-secondary);
-    font-size: 12px;
+  @media (prefers-reduced-motion: no-preference) {
+    .hilo-registry-refresh[aria-busy="true"] svg {
+      animation: hilo-registry-spin 0.8s linear 180ms infinite;
+    }
   }
   /* One card per agent, full width: identity on top, the description under it, actions aside. */
   .hilo-registry-list {
@@ -352,7 +373,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 400;
   }
   /* Monochrome brand mark (or the agent's first letter in a small tile), as in the original. */
   .hilo-registry-mark {
@@ -469,9 +490,13 @@
     cursor: default;
   }
   /* While it runs, the button stays fully visible with a turning ring. */
-  .hilo-registry-actions button[data-busy="true"]:disabled {
+  .hilo-registry-actions button[aria-busy="true"]:disabled {
     opacity: 1;
     cursor: progress;
+  }
+  .hilo-registry-actions button .hilo-registry-spinner {
+    width: 16px;
+    height: 16px;
   }
   .hilo-registry-spinner {
     animation: hilo-registry-spin 0.8s linear infinite;
@@ -481,56 +506,8 @@
       transform: rotate(360deg);
     }
   }
-  /* Progress along the bottom of the card of the agent being installed or removed:
-     gray and sweeping while the Host waits for the user's confirmation, then green and filling
-     smoothly. It cannot know the real percentage, so it slows down as it nears the end. */
-  .hilo-registry-card {
-    position: relative;
-    overflow: hidden;
-  }
-  .hilo-registry-card[data-pending]::before,
-  .hilo-registry-card[data-pending]::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    height: 3px;
-  }
-  .hilo-registry-card[data-pending]::before {
-    right: 0;
-    background: rgba(255, 255, 255, 0.07);
-  }
-  .hilo-registry-card[data-phase="waiting"]::after {
-    width: 40%;
-    border-radius: 3px;
-    background: rgba(255, 255, 255, 0.35);
-    animation: hilo-registry-sweep 1.3s ease-in-out infinite;
-  }
-  .hilo-registry-card[data-phase="running"]::before {
-    background: rgba(74, 222, 128, 0.15);
-  }
-  .hilo-registry-card[data-phase="running"]::after {
-    width: 0;
-    border-radius: 0 3px 3px 0;
-    background: #4ade80;
-    animation: hilo-registry-fill 24s cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
-  }
-  @keyframes hilo-registry-sweep {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(250%);
-    }
-  }
-  @keyframes hilo-registry-fill {
-    to {
-      width: 92%;
-    }
-  }
   @media (prefers-reduced-motion: reduce) {
-    .hilo-registry-spinner,
-    .hilo-registry-card[data-pending]::after {
+    .hilo-registry-spinner {
       animation-duration: 3s;
     }
   }
@@ -549,6 +526,10 @@
   .hilo-inline-completion > p {
     margin: 0;
     color: var(--color-text-muted);
+  }
+  .hilo-inline-completion > div:empty,
+  .hilo-inline-completion > p:empty {
+    display: none;
   }
   .hilo-inline-completion code {
     display: block;
@@ -676,6 +657,15 @@
       color-mix(in srgb, white 35%, transparent);
     backdrop-filter: blur(24px) saturate(160%);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
+  }
+  .hilo-glass-menu[data-placement] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    grid-auto-rows: max-content;
+  }
+  .hilo-glass-menu[data-placement="above"] {
+    top: auto;
+    bottom: calc(100% + 6px);
   }
   .hilo-glass-menu[hidden] {
     display: none;
@@ -959,16 +949,6 @@
   .hilo-registry-box {
     margin-top: 12px;
   }
-  .hilo-text-input {
-    flex-shrink: 0;
-    width: 220px;
-    border: 1px solid var(--color-button-border);
-    border-radius: 8px;
-    background: var(--color-button);
-    color: var(--color-text-primary);
-    padding: 4px 10px;
-    font-size: 12px;
-  }
   /* A plain button has no chevron, so its text sits in the middle. */
   .hilo-general-trigger.is-plain {
     justify-content: center;
@@ -991,91 +971,13 @@
     font-family: inherit;
     font-size: 12px;
   }
-  /* Every text field in Settings: a CodeMirror field (controls.ts textField) in the app's
-     bordered pill, as in the sidebar search (theme/sidebar.css .sidebar-search). */
-  .hilo-field {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    height: 30px;
-    padding: 0 12px;
-    border: 1px solid var(--color-input-border);
-    border-radius: 999px;
-    background: var(--color-composer);
-    color: var(--color-text-primary);
-    font-size: 13px;
-    line-height: 1.5;
-    cursor: text;
-  }
-  .hilo-field:focus-within {
-    border-color: color-mix(in srgb, var(--color-text-primary) 22%, transparent);
-  }
-  .hilo-field > svg {
-    flex: none;
-    color: var(--color-text-secondary);
-  }
-  .hilo-field .cm-editor {
-    flex: 1;
-    min-width: 0;
-    width: auto;
-    height: auto;
-    background: transparent !important;
-    font-family: inherit;
-    font-size: inherit;
-  }
-  .hilo-field .cm-scroller,
-  .hilo-field .cm-content {
-    font-family: inherit;
-  }
-  .hilo-field .cm-scroller {
-    align-items: center;
-  }
-  .hilo-field .cm-content {
-    padding: 0;
-  }
-  .hilo-field--inline {
-    flex-shrink: 0;
-    width: 240px;
-    height: 28px;
-  }
   .hilo-settings-search.hilo-field {
-    height: var(--settings-row-height);
     margin: 0 0 8px;
     padding: 0 10px;
-    border-radius: 999px;
   }
   .hilo-registry-search.hilo-field {
     flex: 1 1 200px;
-    height: 28px;
     padding: 0 10px;
-    border: 1px solid var(--color-input-border);
-    border-radius: 999px;
-    background: var(--color-composer);
-  }
-  /* Less rounded than a pill, with an outline that reads in both themes. */
-  .hilo-field,
-  .hilo-settings-search.hilo-field,
-  .hilo-registry-search.hilo-field {
-    border: 1px solid color-mix(in srgb, var(--color-text-primary) 18%, transparent);
-    border-radius: 4px;
-  }
-  .hilo-field:focus-within,
-  .hilo-registry-search.hilo-field:focus-within {
-    border-color: color-mix(in srgb, var(--color-text-primary) 34%, transparent);
-  }
-  /* No outline, ever; the same height as the sidebar's rows. */
-  .hilo-field,
-  .hilo-field:focus-within,
-  .hilo-settings-search.hilo-field,
-  .hilo-registry-search.hilo-field,
-  .hilo-registry-search.hilo-field:focus-within,
-  .hilo-field--inline {
-    /* A number, not --settings-row-height: that one is only set on the sidebar. */
-    height: 28px;
-    border: 0;
-    border-radius: 6px;
-    background: var(--color-button);
   }
   /* Dark theme: a solid, slightly raised menu; translucent, the rows under it showed through. */
   :root:not([data-theme="light"]) .hilo-glass-menu {
@@ -1110,37 +1012,121 @@
     background: rgba(248, 113, 113, 0.1);
     color: #f87171;
   }
-  .hilo-registry-menu {
-    position: relative;
-  }
-  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-trigger {
+  .hilo-registry-box .hilo-registry-actions button.hilo-registry-settings-link {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 26px;
     padding: 0;
   }
-  .hilo-registry-menu-list {
-    min-width: 140px;
-  }
-  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-list button {
-    justify-content: flex-start;
-    width: 100%;
-    height: 28px;
-    padding: 0 10px;
+  .hilo-agent-actions {
+    margin-top: 8px;
+    border-radius: 12px;
     color: var(--color-text-primary);
     font-size: 13px;
   }
-  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-list .hilo-registry-ghost {
-    color: #f87171;
+  .hilo-agent-actions .hilo-general-row {
+    margin: 0 14px;
+    gap: 12px;
+    overflow-wrap: anywhere;
   }
-  /* The card clips by default; its ⋯ menu has to reach past the row. */
-  .hilo-registry-box .hilo-registry-card {
-    overflow: visible;
-  }
-  .hilo-registry-box .hilo-registry-actions .hilo-registry-menu-trigger svg {
+  .hilo-registry-detail .hilo-agent-actions .hilo-general-row button {
     flex: none;
-    width: 16px;
-    height: 16px;
+    margin-right: -6px;
   }
+}
+
+@layer components {
+  .hilo-cloud .hilo-general-row > div:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .hilo-cloud .hilo-general-row h3,
+  .hilo-cloud-action {
+    flex-shrink: 0;
+  }
+  .hilo-cloud .hilo-cloud-action {
+    padding: 4px 10px;
+    justify-self: start;
+    white-space: nowrap;
+  }
+  .hilo-cloud-controls input.hilo-field--inline {
+    flex-shrink: 1;
+  }
+  .hilo-cloud-controls {
+    max-width: 100%;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .hilo-cloud details {
+    margin: 0 14px;
+    border-top: 1px solid color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  }
+  .hilo-cloud details .hilo-general-row {
+    margin: 0;
+    padding-top: 0;
+  }
+  .hilo-cloud summary::-webkit-details-marker {
+    display: none;
+  }
+  .hilo-cloud summary .sidebar-chevron svg {
+    transform: scale(1.17);
+  }
+  .hilo-cloud details:not([open]) .sidebar-chevron {
+    transform: rotate(-90deg);
+  }
+  .hilo-cloud summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    list-style: none;
+    cursor: pointer;
+    color: var(--color-text-muted);
+    padding: 9px 0;
+  }
+  .hilo-cloud-status {
+    margin: 0;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+  }
+  .hilo-cloud-status:empty {
+    display: none;
+  }
+  .hilo-cloud-dialog {
+    margin: auto;
+    padding: 16px 20px 20px;
+    width: min(460px, calc(100vw - 40px));
+    max-height: min(580px, 80vh);
+    color: var(--color-text-primary);
+    background: var(--color-nav-rail);
+    border: 1px solid var(--color-divider);
+    border-radius: 14px;
+    box-shadow: 0 12px 36px rgb(0 0 0 / 14%);
+  }
+  .hilo-cloud-dialog::backdrop {
+    background: rgb(0 0 0 / 10%);
+  }
+  .hilo-cloud-dialog .hilo-general {
+    padding: 0;
+  }
+  .hilo-cloud-content {
+    display: grid;
+    gap: 12px;
+  }
+  .hilo-cloud-content:empty {
+    display: none;
+  }
+  @media (max-width: 800px) {
+    .hilo-cloud .hilo-general-row {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+  }
+}
+
+.hilo-settings-page input:focus {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
 }

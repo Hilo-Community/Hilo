@@ -10,11 +10,9 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 #[tokio::test]
+#[ignore = "requires PostgreSQL (pnpm test:lot017)"]
 async fn one_tenants_bearer_token_cannot_read_another_tenants_task_events() {
-    let Some(database_url) = common::require_database() else {
-        return;
-    };
-    let pool = common::connect(&database_url).await;
+    let pool = common::connect().await;
 
     let (tenant_a, user_a, token_a) = common::seed_session(&pool).await;
     let (_tenant_b, _user_b, token_b) = common::seed_session(&pool).await;
@@ -67,14 +65,12 @@ async fn one_tenants_bearer_token_cannot_read_another_tenants_task_events() {
 }
 
 #[tokio::test]
+#[ignore = "requires PostgreSQL (pnpm test:lot017)"]
 async fn posting_an_event_to_another_tenants_task_is_refused() {
-    let Some(database_url) = common::require_database() else {
-        return;
-    };
-    let pool = common::connect(&database_url).await;
+    let pool = common::connect().await;
 
     let (tenant_a, user_a, _token_a) = common::seed_session(&pool).await;
-    let (_tenant_b, _user_b, token_b) = common::seed_session(&pool).await;
+    let (tenant_b, _user_b, token_b) = common::seed_session(&pool).await;
     let task_id = cloud_service::db::create_task(&pool, tenant_a, user_a)
         .await
         .unwrap();
@@ -91,6 +87,21 @@ async fn posting_an_event_to_another_tenants_task_is_refused() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // The schema must also reject a mismatched owner if a writer bypasses the route.
+    let error = sqlx::query(
+        "INSERT INTO task_events (task_id, tenant_id, cursor, event_type, payload)
+         VALUES ($1, $2, 1, 'progress', '{}')",
+    )
+    .bind(task_id)
+    .bind(tenant_b)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|db| db.constraint()),
+        Some("task_events_tenant_task_fkey")
+    );
 
     let remaining = cloud_service::db::task_events_after(&pool, tenant_a, task_id, 0)
         .await

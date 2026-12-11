@@ -15,6 +15,7 @@ pub struct Config {
     pub r2_secret_access_key: String,
     pub cloudflare_api_token: String,
     pub cloudflare_pages_project: String,
+    pub publish_tenant_id: Option<uuid::Uuid>,
     pub aws_region: String,
     pub ecs_cluster_arn: String,
     pub ecs_task_definition_arn: String,
@@ -49,6 +50,12 @@ impl Config {
             r2_secret_access_key: require("R2_SECRET_ACCESS_KEY")?,
             cloudflare_api_token: require("CLOUDFLARE_API_TOKEN")?,
             cloudflare_pages_project: require("CLOUDFLARE_PAGES_PROJECT")?,
+            publish_tenant_id: std::env::var("HILO_PUBLISH_TENANT_ID")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|value| value.parse())
+                .transpose()
+                .map_err(|_| ConfigError("HILO_PUBLISH_TENANT_ID (expected a tenant UUID)"))?,
             aws_region: require("AWS_REGION")?,
             ecs_cluster_arn: require("ECS_CLUSTER_ARN")?,
             ecs_task_definition_arn: require("ECS_TASK_DEFINITION_ARN")?,

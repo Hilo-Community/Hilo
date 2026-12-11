@@ -1,66 +1,51 @@
-import type { PromptInput } from "@hilo/editor-cm6";
+import { TOOL_CHEVRON_ICON } from "../theme/icons.js";
 import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
 import { AgentAccountPanel, AgentUnlinkPanel } from "./agent-account-panel.js";
 import { SPINNER_ICON, agentMark } from "./agent-marks.js";
 import {
   type AgentRegistryHost,
   AgentRegistryStore,
-  type RegistryFilter,
+  type InstalledAgent,
   type RegistryRow,
   visibleRows,
 } from "./agent-registry.js";
 import { textField } from "./controls.js";
 
-const FILTERS: readonly (readonly [RegistryFilter, string])[] = [
-  ["all", UI_STRINGS.settings.filterAll],
-  ["installed", UI_STRINGS.settings.filterInstalled],
-  ["available", UI_STRINGS.settings.filterAvailable],
-];
-
 /** Agents listed before "Show more"; installed ones are always listed. */
 const FIRST_ROWS = 10;
-const MORE_ICON =
-  '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 const REFRESH_ICON =
   '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.5-5.8M18 3v4h-4"/></svg>';
 
 /**
- * The ACP registry of the Settings screen: search, filters and one row per agent with its
+ * The ACP registry of the Settings screen: search and one row per agent with its
  * install, update and remove buttons. It never touches the editor.
  */
 export class AgentRegistryPanel {
   readonly element: HTMLElement;
   readonly store: AgentRegistryStore;
   private readonly unsubscribe: () => void;
-  private readonly search: PromptInput;
-  private readonly filters = new Map<RegistryFilter, HTMLButtonElement>();
+  private readonly search: HTMLInputElement;
   private readonly status: HTMLElement;
+  private readonly refresh: HTMLButtonElement;
   private readonly alert: HTMLElement;
   private readonly list: HTMLElement;
   private readonly more: HTMLButtonElement;
   private showAll = false;
-  /** The agent whose ⋯ menu is open. */
-  private openMenu: string | null = null;
-  private readonly onOutside = (event: Event) => {
-    if (!(event.target as Element | null)?.closest?.(".hilo-registry-menu")) this.closeMenu();
-  };
-  private readonly onMenuKey = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    const id = this.openMenu;
-    this.closeMenu();
-    this.list.querySelector<HTMLElement>(`[data-key="${id}:more"]`)?.focus();
-  };
-  private readonly accounts = new Map<
-    string,
-    { kind: "account"; panel: AgentAccountPanel } | { kind: "unlink"; panel: AgentUnlinkPanel }
-  >();
-
+  private activated = false;
+  private readonly catalog: HTMLElement;
+  private selectedId: string | null = null;
+  private catalogScroll = 0;
+  private cancelOpening: (() => void) | undefined;
+  private openingId: string | null = null;
+  private account: AgentAccountPanel | AgentUnlinkPanel | null = null;
+  private installationId: string | null = null;
+  private preparing: AgentAccountPanel | AgentUnlinkPanel | null = null;
   constructor(
     doc: Document,
     private readonly host: AgentRegistryHost,
     store = new AgentRegistryStore(host),
+    private readonly onEnterSettings?: () => void,
+    preloadOnly = false,
   ) {
     this.store = store;
     const text = UI_STRINGS.settings;
@@ -80,27 +65,16 @@ export class AgentRegistryPanel {
       onChange: (query) => store.setQuery(query),
     });
     this.search = searchField.input;
-    const group = doc.createElement("div");
-    group.className = "hilo-registry-filters";
-    group.setAttribute("role", "group");
-    group.setAttribute("aria-label", text.filters);
-    for (const [filter, label] of FILTERS) {
-      const button = doc.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.addEventListener("click", () => store.setFilter(filter));
-      this.filters.set(filter, button);
-      group.append(button);
-    }
     const searchBox = searchField.element;
     const refresh = doc.createElement("button");
+    this.refresh = refresh;
     refresh.type = "button";
     refresh.className = "hilo-registry-refresh";
     refresh.innerHTML = REFRESH_ICON;
     refresh.setAttribute("aria-label", "Refresh the registry");
     refresh.title = "Refresh the registry";
     refresh.addEventListener("click", () => void store.load(true));
-    toolbar.append(searchBox, group, refresh);
+    toolbar.append(searchBox, refresh);
 
     this.status = doc.createElement("p");
     this.status.className = "hilo-registry-status";
@@ -121,10 +95,36 @@ export class AgentRegistryPanel {
       this.showAll = true;
       this.render();
     });
-    this.element.append(title, box, this.more);
-    this.unsubscribe = store.subscribe(() => this.render());
+    this.catalog = doc.createElement("div");
+    this.catalog.append(title, box, this.more);
+    this.element.append(this.catalog);
+    this.element.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || (!this.selectedId && !this.cancelOpening) || event.isComposing)
+        return;
+      event.stopPropagation();
+      if (this.account instanceof AgentUnlinkPanel) this.closeUnlink();
+      else this.showCatalog();
+    });
+    this.unsubscribe = store.subscribe((state, previous) => {
+      // A background refresh must not swallow a click on a cached installation.
+      if (
+        this.cancelOpening &&
+        state.query === previous.query &&
+        state.pending === previous.pending
+      ) {
+        if (state.installed.some((item) => item.id === this.openingId)) return;
+      }
+      this.render();
+    });
     this.render();
-    void store.load(true);
+    if (preloadOnly) void store.preloadLocal();
+    else this.activate();
+  }
+
+  activate(): void {
+    if (this.activated) return;
+    this.activated = true;
+    void this.store.load(true);
   }
 
   private button(
@@ -145,7 +145,7 @@ export class AgentRegistryPanel {
     // The icon is a constant of this app (agent-marks.ts), never agent-supplied text.
     if (options.icon) button.insertAdjacentHTML("afterbegin", options.icon);
     // A running install, update or removal: a spinner in place of the icon.
-    if (options.busy) button.dataset.busy = "true";
+    if (options.busy) button.setAttribute("aria-busy", "true");
     // A running operation shows only the spinner, so the button keeps its width.
     if (options.busy) button.title = label;
     else button.append(label);
@@ -179,7 +179,7 @@ export class AgentRegistryPanel {
     version.className = "hilo-registry-version";
     version.textContent = uiText.agentVersion(installed?.version ?? agent.version);
     if (updatable && installed) {
-      // An update shows as the new version, in green; the button below becomes Update.
+      // The catalog highlights the version available on the settings page.
       version.textContent = uiText.agentVersion(agent.version);
       version.classList.add("hilo-registry-version--update");
       version.title = uiText.agentUpdateAvailable(installed.version, agent.version);
@@ -214,16 +214,19 @@ export class AgentRegistryPanel {
     }
 
     const actions = doc.createElement("div");
-    // Actions used less often (Unlink, Remove) go in the row's ⋯ menu.
-    const more: HTMLButtonElement[] = [];
     actions.className = "hilo-registry-actions";
     const busy = pending !== undefined;
-    if (busy) {
-      card.dataset.pending = pending;
-      // Gray while the Host waits for the user's answer, green once it is working.
-      card.dataset.phase = state.awaiting[agent.id] ? "waiting" : "running";
-    }
-    if (!installed) {
+    if (installed) {
+      const arrow = this.button(
+        busy ? (pending === "removing" ? text.removing : text.installing) : "",
+        `${agent.name} settings`,
+        `${agent.id}:settings`,
+        () => void this.openSettings(installed, arrow),
+        { disabled: busy, busy, icon: busy ? SPINNER_ICON : TOOL_CHEVRON_ICON },
+      );
+      arrow.className = "hilo-registry-settings-link";
+      actions.append(arrow);
+    } else {
       actions.append(
         this.button(
           pending === "installing" ? text.installing : text.install,
@@ -238,168 +241,225 @@ export class AgentRegistryPanel {
           },
         ),
       );
-    } else {
-      actions.append(
-        this.button(
-          text.openAgent,
-          uiText.openAgent(installed.name),
-          `${agent.id}:open`,
-          () => void this.store.open(installed),
-          { disabled: busy },
-        ),
-      );
-      // One button at a time: Update while a newer version is on offer, Remove otherwise.
-      if (updatable && !agent.blocked) {
-        actions.append(
-          this.button(
-            pending === "installing" ? text.installing : text.update,
-            uiText.updateAgent(agent.name, agent.version),
-            `${agent.id}:install`,
-            () => void this.store.install(agent),
-            {
-              disabled: busy,
-              primary: true,
-              ...(pending === "installing" ? { icon: SPINNER_ICON, busy: true } : {}),
-            },
-          ),
-        );
-      }
-      // Remove sits in the ⋯ menu, unless it is running (then its spinner shows in the row).
-      {
-        const remove = this.button(
-          pending === "removing" ? text.removing : text.remove,
-          uiText.removeAgent(agent.name),
-          `${agent.id}:remove`,
-          () => void this.store.uninstall(installed),
-          {
-            disabled: busy,
-            ghost: true,
-            ...(pending === "removing" ? { icon: SPINNER_ICON, busy: true } : {}),
-          },
-        );
-        if (pending === "removing") actions.append(remove);
-        else more.push(remove);
-      }
     }
     card.append(actions);
-    if (installed && this.host.account) {
-      const accountHost = this.host.account;
-      const openEntry = this.accounts.get(installed.id);
-      const notifyMutated = () => {
-        for (const [id, entry] of this.accounts) {
-          if (id !== installed.id && entry.kind === "account") entry.panel.reload();
-        }
-      };
-      const accountButton = this.button(
-        text.account,
-        uiText.accountAgent(installed.name),
-        `${agent.id}:account`,
-        () => {
-          const current = this.accounts.get(installed.id);
-          if (current) {
-            current.panel.dispose();
-            this.accounts.delete(installed.id);
-            if (current.kind === "account") {
-              this.render();
-              return;
-            }
-          }
-          const close = () => {
-            panel.dispose();
-            if (this.accounts.get(installed.id)?.panel === panel) {
-              this.accounts.delete(installed.id);
-              this.render();
-            }
-          };
-          const panel = new AgentAccountPanel(doc, accountHost, installed, close, notifyMutated);
-          this.accounts.set(installed.id, { kind: "account", panel });
-          this.render();
-        },
-        { disabled: busy },
-      );
-      accountButton.setAttribute("aria-expanded", String(openEntry?.kind === "account"));
-      const unlinkButton = this.button(
-        text.unlink,
-        uiText.unlinkAgent(installed.name),
-        `${agent.id}:unlink`,
-        () => {
-          const current = this.accounts.get(installed.id);
-          if (current) {
-            current.panel.dispose();
-            this.accounts.delete(installed.id);
-            if (current.kind === "unlink") {
-              this.render();
-              return;
-            }
-          }
-          const close = () => {
-            panel.dispose();
-            if (this.accounts.get(installed.id)?.panel === panel) {
-              this.accounts.delete(installed.id);
-              this.render();
-            }
-          };
-          const panel = new AgentUnlinkPanel(doc, accountHost, installed, close, notifyMutated);
-          this.accounts.set(installed.id, { kind: "unlink", panel });
-          this.render();
-        },
-        { disabled: busy },
-      );
-      unlinkButton.setAttribute("aria-expanded", String(openEntry?.kind === "unlink"));
-      actions.append(accountButton);
-      more.unshift(unlinkButton);
-      if (openEntry) card.append(openEntry.panel.element);
-    }
-    if (more.length) actions.append(this.moreMenu(agent.id, agent.name, more));
     return card;
   }
 
-  /** A ⋯ button that opens a small menu holding `items`. */
-  private moreMenu(id: string, name: string, items: HTMLButtonElement[]): HTMLElement {
+  private agentActions(row: RegistryRow, installed: InstalledAgent): HTMLElement {
     const doc = this.element.ownerDocument;
-    const wrap = doc.createElement("div");
-    wrap.className = "hilo-registry-menu";
-    const trigger = doc.createElement("button");
-    trigger.type = "button";
-    trigger.className = "hilo-registry-menu-trigger";
-    trigger.innerHTML = MORE_ICON;
-    trigger.dataset.key = `${id}:more`;
-    trigger.setAttribute("aria-label", `More actions for ${name}`);
-    trigger.setAttribute("aria-haspopup", "menu");
-    const menu = doc.createElement("div");
-    menu.className = "hilo-glass-menu hilo-registry-menu-list";
-    menu.setAttribute("role", "menu");
-    const open = this.openMenu === id;
-    menu.hidden = !open;
-    trigger.setAttribute("aria-expanded", String(open));
-    for (const item of items) {
-      item.setAttribute("role", "menuitem");
-      item.addEventListener("click", () => this.closeMenu());
-      menu.append(item);
+    const { agent, updatable } = row;
+    const state = this.store.getState();
+    const text = UI_STRINGS.settings;
+    const pending = state.pending[agent.id];
+    const busy = pending !== undefined;
+    const card = doc.createElement("section");
+    card.className = "hilo-general-card hilo-agent-actions";
+    card.setAttribute("aria-label", "Agent actions");
+    const addRow = (label: string, button: HTMLButtonElement) => {
+      const line = doc.createElement("div");
+      line.className = "hilo-general-row hilo-registry-actions";
+      line.append(label, button);
+      card.append(line);
+    };
+    addRow(
+      "New chat",
+      this.button(
+        text.openAgent,
+        uiText.openAgent(installed.name),
+        `${agent.id}:open`,
+        () => void this.store.open(installed),
+        { disabled: busy },
+      ),
+    );
+    if (updatable && !agent.blocked) {
+      addRow(
+        `Version ${installed.version} → ${agent.version}`,
+        this.button(
+          pending === "installing" ? text.installing : text.update,
+          uiText.updateAgent(agent.name, agent.version),
+          `${agent.id}:install`,
+          () => void this.store.install(agent),
+          {
+            disabled: busy,
+            ...(pending === "installing" ? { icon: SPINNER_ICON, busy: true } : {}),
+          },
+        ),
+      );
     }
-    trigger.addEventListener("click", () => {
-      if (this.openMenu === id) this.closeMenu();
-      else {
-        this.openMenu = id;
-        doc.addEventListener("pointerdown", this.onOutside, true);
-        doc.addEventListener("keydown", this.onMenuKey, true);
-        this.render();
-        this.list
-          .querySelector<HTMLElement>(`[data-key="${id}:more"] + [role="menu"] button`)
-          ?.focus();
-      }
-    });
-    wrap.append(trigger, menu);
-    return wrap;
+    const accountHost = this.host.account;
+    if (accountHost) {
+      addRow(
+        "Account",
+        this.button(
+          text.unlink,
+          uiText.unlinkAgent(installed.name),
+          `${agent.id}:unlink`,
+          () => {
+            const close = () => this.closeUnlink();
+            void this.swapAccount(new AgentUnlinkPanel(doc, accountHost, installed, close, close));
+          },
+          { disabled: busy },
+        ),
+      );
+    }
+    addRow(
+      "Installation",
+      this.button(
+        pending === "removing" ? text.removing : text.remove,
+        uiText.removeAgent(agent.name),
+        `${agent.id}:remove`,
+        () => void this.store.uninstall(installed),
+        {
+          disabled: busy,
+          ghost: true,
+          ...(pending === "removing" ? { icon: SPINNER_ICON, busy: true } : {}),
+        },
+      ),
+    );
+    return card;
   }
 
-  private closeMenu(): void {
-    if (this.openMenu === null) return;
-    const doc = this.element.ownerDocument;
-    doc.removeEventListener("pointerdown", this.onOutside, true);
-    doc.removeEventListener("keydown", this.onMenuKey, true);
-    this.openMenu = null;
+  private async openSettings(installed: InstalledAgent, arrow: HTMLButtonElement): Promise<void> {
+    this.cancelOpening?.();
+    this.onEnterSettings?.();
+    if (this.host.account) {
+      // Prepare the account off-screen so the actions never flash above the provider fields.
+      const panel = new AgentAccountPanel(this.element.ownerDocument, this.host.account, installed);
+      const spinner = setTimeout(() => {
+        arrow.innerHTML = SPINNER_ICON;
+      }, 180);
+      arrow.setAttribute("aria-busy", "true");
+      const cancel = () => {
+        clearTimeout(spinner);
+        arrow.removeAttribute("aria-busy");
+        arrow.innerHTML = TOOL_CHEVRON_ICON;
+        panel.dispose();
+        this.openingId = null;
+        this.cancelOpening = undefined;
+      };
+      this.openingId = installed.id;
+      this.cancelOpening = cancel;
+      await panel.readyToDisplay;
+      if (this.cancelOpening !== cancel) return;
+      clearTimeout(spinner);
+      this.openingId = null;
+      this.cancelOpening = undefined;
+      this.account = panel;
+      this.installationId = installed.id;
+    }
+    const scroller = this.element.closest(".hilo-settings-main");
+    this.catalogScroll = scroller?.scrollTop ?? 0;
+    this.selectedId = installed.agentId;
     this.render();
+    if (scroller) scroller.scrollTop = 0;
+    this.element.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+  }
+
+  // Keep the current view in place until the replacement (including errors) is ready.
+  private async swapAccount(next: AgentAccountPanel | AgentUnlinkPanel): Promise<void> {
+    this.preparing?.dispose();
+    this.preparing = next;
+    const detail = this.element.querySelector<HTMLElement>(".hilo-registry-detail");
+    if (detail) detail.inert = true;
+    await next.readyToDisplay;
+    if (this.preparing !== next) return;
+    this.preparing = null;
+    if (detail) detail.inert = false;
+    this.account?.dispose();
+    this.account = next;
+    this.render();
+    if (next instanceof AgentUnlinkPanel) {
+      next.element.tabIndex = -1;
+      next.element.focus();
+    } else {
+      this.element
+        .querySelector<HTMLButtonElement>('[data-key$=":unlink"]')
+        ?.focus({ preventScroll: true });
+    }
+  }
+
+  private closeUnlink(): void {
+    const row = visibleRows(this.store.getState()).find(
+      (item) => item.agent.id === this.selectedId,
+    );
+    if (!row?.installed || !this.host.account) return;
+    void this.swapAccount(
+      new AgentAccountPanel(this.element.ownerDocument, this.host.account, row.installed),
+    );
+  }
+
+  private disposeAccount(): void {
+    this.preparing?.dispose();
+    this.preparing = null;
+    this.account?.dispose();
+    this.account = null;
+    this.installationId = null;
+  }
+
+  showCatalog(): void {
+    const opening = this.cancelOpening;
+    opening?.();
+    if (!this.selectedId) {
+      if (opening) this.render();
+      return;
+    }
+    const id = this.selectedId;
+    this.selectedId = null;
+    this.disposeAccount();
+    this.element.replaceChildren(this.catalog);
+    this.render();
+    const scroller = this.element.closest(".hilo-settings-main");
+    if (scroller) scroller.scrollTop = this.catalogScroll;
+    const target = [...this.list.querySelectorAll<HTMLElement>("[data-agent]")].find(
+      (card) => card.dataset.agent === id,
+    );
+    target?.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  private renderSettings(row: RegistryRow, installed: InstalledAgent): void {
+    const doc = this.element.ownerDocument;
+    let box = this.element.querySelector<HTMLElement>(".hilo-registry-detail");
+    if (!box) {
+      const title = doc.createElement("h2");
+      title.className = "hilo-registry-path";
+      title.tabIndex = -1;
+      const back = doc.createElement("button");
+      back.type = "button";
+      back.textContent = "External Agents";
+      back.setAttribute("aria-label", "Back to External Agents");
+      back.addEventListener("click", () => this.showCatalog());
+      const name = doc.createElement("span");
+      name.textContent = row.agent.name;
+      name.setAttribute("aria-current", "page");
+      title.append(back, " / ", name);
+      box = doc.createElement("div");
+      box.className = "hilo-registry-box hilo-registry-detail";
+      this.element.replaceChildren(title, box);
+    }
+    if (this.host.account) {
+      if (this.installationId !== installed.id) {
+        this.installationId = installed.id;
+        void this.swapAccount(new AgentAccountPanel(doc, this.host.account, installed));
+      }
+      if (this.account && this.account.element.parentElement !== box)
+        box.prepend(this.account.element);
+    }
+    for (const child of [...box.children]) {
+      if (child !== this.account?.element) child.remove();
+    }
+    if (!(this.account instanceof AgentUnlinkPanel)) {
+      box.append(this.agentActions(row, installed));
+      const failure = this.store.getState().failures[row.agent.id];
+      if (failure || row.agent.blocked) {
+        const message = doc.createElement("p");
+        message.className = failure ? "hilo-registry-failure" : "hilo-registry-blocked";
+        message.setAttribute("role", "alert");
+        message.textContent =
+          failure || `${UI_STRINGS.settings.notInstallable}: ${row.agent.blocked}`;
+        box.append(message);
+      }
+    }
   }
 
   private render(): void {
@@ -409,9 +469,6 @@ export class AgentRegistryPanel {
     // Buttons are rebuilt on every change: put the keyboard focus back on the same one.
     const focused =
       doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.key : undefined;
-
-    for (const [filter, button] of this.filters)
-      button.setAttribute("aria-pressed", String(state.filter === filter));
 
     const alert: Node[] = [];
     if (state.error) {
@@ -426,18 +483,19 @@ export class AgentRegistryPanel {
     this.alert.replaceChildren(...alert);
     this.alert.hidden = alert.length === 0;
     this.status.textContent = state.loading ? text.loading : state.notice;
-    // "Codex installed." is announced to screen readers only; the card already shows the result.
-    this.status.dataset.kind = state.loading ? "loading" : "notice";
+    this.refresh.setAttribute("aria-busy", String(state.loading));
 
     const rows = visibleRows(state);
-    for (const [id, account] of this.accounts) {
-      if (!state.installed.some((agent) => agent.id === id)) {
-        account.panel.dispose();
-        this.accounts.delete(id);
-      }
+    if (this.selectedId) {
+      const row = rows.find((item) => item.agent.id === this.selectedId);
+      if (!row?.installed) this.showCatalog();
+      else this.renderSettings(row, row.installed);
+      return;
     }
-    // The full list is long: a search or a filter shows everything it matches.
-    const folded = !this.showAll && !state.query && state.filter === "all";
+    // A changed search or catalog replaces the initiating row.
+    this.cancelOpening?.();
+    // The full list is long: a search shows everything it matches.
+    const folded = !this.showAll && !state.query;
     const listed = folded
       ? rows.filter((row, index) => index < FIRST_ROWS || row.installed !== null)
       : rows;
@@ -448,11 +506,7 @@ export class AgentRegistryPanel {
     if (!state.loading && rows.length === 0 && !state.error) {
       const empty = doc.createElement("p");
       empty.className = "hilo-registry-empty";
-      empty.textContent = state.query
-        ? text.emptySearch
-        : state.filter === "installed"
-          ? text.emptyInstalled
-          : text.emptyAll;
+      empty.textContent = state.query ? text.emptySearch : text.emptyAll;
       children.push(empty);
     }
     this.list.replaceChildren(...children);
@@ -460,7 +514,7 @@ export class AgentRegistryPanel {
     if (focused) {
       for (const candidate of this.list.querySelectorAll<HTMLElement>("[data-key]")) {
         if (candidate.dataset.key === focused && !(candidate as HTMLButtonElement).disabled) {
-          candidate.focus();
+          candidate.focus({ preventScroll: true });
           break;
         }
       }
@@ -476,14 +530,13 @@ export class AgentRegistryPanel {
   }
 
   focusSearch(): void {
+    this.showCatalog();
     this.search.focus();
   }
 
   destroy(): void {
-    this.closeMenu();
-    for (const account of this.accounts.values()) account.panel.dispose();
-    this.accounts.clear();
-    this.search.destroy();
+    this.cancelOpening?.();
+    this.disposeAccount();
     this.unsubscribe();
     this.store.dispose();
     this.element.remove();

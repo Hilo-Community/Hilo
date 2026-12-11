@@ -1,0 +1,75 @@
+@layer components {
+  .hilo-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--color-button);
+    color: var(--color-text-primary);
+    font-size: 13px;
+    line-height: 1.5;
+    cursor: text;
+  }
+  .hilo-field > svg {
+    flex: none;
+    color: var(--color-text-secondary);
+  }
+  .hilo-field > input {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+  .hilo-field--inline {
+    flex-shrink: 0;
+    width: 240px;
+    height: 28px;
+  }
+  input.hilo-field--inline {
+    max-width: 100%;
+    outline: none;
+    appearance: none;
+  }
+}
+
+/* Wrapped fields use the label as their surface, including the search icon. */
+input.hilo-text-input:not(.hilo-field > input) {
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--color-button);
+  color: var(--color-text-primary);
+}
+
+input.hilo-text-input::placeholder {
+  color: var(--color-text-placeholder, #a4a4a4);
+  opacity: 1;
+}
+
+/* The native control still handles input, selection and horizontal scrolling. */
+input.hilo-text-input:focus {
+  outline: none;
+  box-shadow: none;
+  caret-color: transparent;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-origin: content-box;
+  background-clip: padding-box;
+  background-size: 1px 1.15em;
+  background-position: var(--hilo-caret-x, -100px) center;
+  transition: none;
+  animation: hilo-caret-blink 1s steps(1, end) infinite;
+}
+
+@keyframes hilo-caret-blink {
+  50% {
+    background-size: 0 1.15em;
+  }
+}

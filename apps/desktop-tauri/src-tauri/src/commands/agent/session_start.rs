@@ -225,6 +225,8 @@ fn prompt_context(mcp: bool) -> String {
              `build_context_bundle`.\n\
              - To edit an existing file, use the `hilo` MCP tool `propose_edit` with all three fields \
              in one call: `path`, `old_text`, and `new_text`. \
+             Use the complete file contents for `old_text`. One missing or extra final newline \
+             is tolerated, so no shell command is needed to check for it. \
              The sandbox copy is read-only. Hilo shows the proposal for review and applies it \
              only if the user accepts.",
         );

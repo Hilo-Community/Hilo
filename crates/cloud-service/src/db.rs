@@ -1,9 +1,8 @@
 //! Postgres access. Every query takes `tenant_id` explicitly — there is no ambient "current
 //! tenant" to forget to set (`tenant_mw.rs` extracts it once per request and every handler
 //! threads it through by hand). Runtime-checked queries (`sqlx::query`/`query_as`), not the
-//! `query!` macro: this crate must compile without a live database (CI, and this sandbox, have
-//! none), so query shape is verified by the tests in `tests/`, run against a real Postgres the
-//! operator provides locally (`DATABASE_URL`), not at compile time.
+//! `query!` macro: compilation needs no database. Run `pnpm test:lot017` to check queries
+//! and migrations against an isolated PostgreSQL instance.
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
@@ -124,111 +123,93 @@ pub async fn create_task(
 
 /// Postgres-backed `DeploymentLedger` (`publish_service.rs`): the real `publish_deployments`
 /// table. Bound to one tenant at construction, mirroring `CloudStaticPublishService` itself.
-/// Sync trait, bridged to the async pool via `block_in_place`, same convention as
-/// `fargate_runs.rs`/`r2_store.rs`.
+/// The publish handlers invoke this synchronous adapter from a blocking worker.
 pub struct PostgresDeploymentLedger {
     pool: PgPool,
     handle: Handle,
     tenant_id: Uuid,
+    user_id: Uuid,
 }
 
 impl PostgresDeploymentLedger {
     #[must_use]
-    pub fn new(pool: PgPool, handle: Handle, tenant_id: String) -> Self {
-        let tenant_id = Uuid::parse_str(&tenant_id).unwrap_or_else(|_| Uuid::nil());
+    pub fn new(pool: PgPool, handle: Handle, tenant_id: Uuid, user_id: Uuid) -> Self {
         Self {
             pool,
             handle,
             tenant_id,
+            user_id,
         }
     }
 }
 
 impl DeploymentLedger for PostgresDeploymentLedger {
-    fn record_active(&self, _tenant_id: &str, task_id: &str, digest: &str, object_key: &str) {
-        let pool = self.pool.clone();
-        let tenant_id = self.tenant_id;
-        let task_id = Uuid::parse_str(task_id).unwrap_or_else(|_| Uuid::nil());
-        let digest = digest.to_string();
-        let object_key = object_key.to_string();
-        tokio::task::block_in_place(move || {
-            self.handle.block_on(async move {
-                let mut tx = match pool.begin().await {
-                    Ok(tx) => tx,
-                    Err(_) => return,
-                };
-                let _ = sqlx::query(
-                    "UPDATE publish_deployments SET status = 'superseded'
-                     WHERE tenant_id = $1 AND status = 'active'",
-                )
-                .bind(tenant_id)
-                .execute(&mut *tx)
-                .await;
-                let _ = sqlx::query(
+    fn record_active(
+        &self,
+        _tenant_id: &str,
+        digest: &str,
+        object_key: &str,
+    ) -> Result<(), host_core::publish::PublishError> {
+        self.handle.block_on(async {
+            let mut tx = self.pool.begin().await?;
+            // Serializes active-row updates for a tenant, including its first deployment.
+            sqlx::query("SELECT id FROM tenants WHERE id = $1 FOR UPDATE")
+                .bind(self.tenant_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE publish_deployments SET status = 'superseded'
+                 WHERE tenant_id = $1 AND status = 'active'",
+            )
+            .bind(self.tenant_id)
+            .execute(&mut *tx)
+            .await?;
+            let updated = sqlx::query(
+                "UPDATE publish_deployments SET status = 'active'
+                 WHERE tenant_id = $1 AND digest_blake3 = $2",
+            )
+            .bind(self.tenant_id)
+            .bind(digest)
+            .execute(&mut *tx)
+            .await?;
+            if updated.rows_affected() == 0 {
+                // A desktop Judge task ID is local. Create the cloud task for the deployment
+                // in the same transaction as its foreign-key reference.
+                let task_id = Uuid::new_v4();
+                sqlx::query("INSERT INTO tasks (id, tenant_id, created_by) VALUES ($1, $2, $3)")
+                    .bind(task_id)
+                    .bind(self.tenant_id)
+                    .bind(self.user_id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
                     "INSERT INTO publish_deployments (id, tenant_id, task_id, digest_blake3, object_key, status)
-                     VALUES ($1, $2, $3, $4, $5, 'active')
-                     ON CONFLICT (tenant_id, digest_blake3) DO UPDATE SET status = 'active'",
+                     VALUES ($1, $2, $3, $4, $5, 'active')",
                 )
                 .bind(Uuid::new_v4())
-                .bind(tenant_id)
+                .bind(self.tenant_id)
                 .bind(task_id)
-                .bind(&digest)
-                .bind(&object_key)
+                .bind(digest)
+                .bind(object_key)
                 .execute(&mut *tx)
-                .await;
-                let _ = tx.commit().await;
-            });
-        });
+                .await?;
+            }
+            tx.commit().await
+        }).map_err(|error| host_core::publish::PublishError::Remote(error.to_string()))
     }
 
-    fn object_key_for(&self, _tenant_id: &str, digest: &str) -> Option<String> {
-        let pool = self.pool.clone();
-        let tenant_id = self.tenant_id;
-        let digest = digest.to_string();
-        tokio::task::block_in_place(move || {
-            self.handle.block_on(async move {
-                sqlx::query_scalar::<_, String>(
-                    "SELECT object_key FROM publish_deployments WHERE tenant_id = $1 AND digest_blake3 = $2",
-                )
-                .bind(tenant_id)
-                .bind(&digest)
-                .fetch_optional(&pool)
-                .await
-                .ok()
-                .flatten()
-            })
-        })
-    }
-
-    fn reactivate(&self, tenant_id: &str, digest: &str) -> Option<String> {
-        let object_key = self.object_key_for(tenant_id, digest)?;
-        let pool = self.pool.clone();
-        let tenant_uuid = self.tenant_id;
-        let digest_owned = digest.to_string();
-        tokio::task::block_in_place(move || {
-            self.handle.block_on(async move {
-                let mut tx = pool.begin().await.ok()?;
-                sqlx::query(
-                    "UPDATE publish_deployments SET status = 'superseded'
-                     WHERE tenant_id = $1 AND status = 'active'",
-                )
-                .bind(tenant_uuid)
-                .execute(&mut *tx)
-                .await
-                .ok()?;
-                sqlx::query(
-                    "UPDATE publish_deployments SET status = 'active'
-                     WHERE tenant_id = $1 AND digest_blake3 = $2",
-                )
-                .bind(tenant_uuid)
-                .bind(&digest_owned)
-                .execute(&mut *tx)
-                .await
-                .ok()?;
-                tx.commit().await.ok()?;
-                Some(())
-            })
-        })?;
-        Some(object_key)
+    fn object_key_for(
+        &self,
+        _tenant_id: &str,
+        digest: &str,
+    ) -> Result<Option<String>, host_core::publish::PublishError> {
+        self.handle.block_on(
+            sqlx::query_scalar(
+                "SELECT object_key FROM publish_deployments WHERE tenant_id = $1 AND digest_blake3 = $2",
+            )
+            .bind(self.tenant_id)
+            .bind(digest)
+            .fetch_optional(&self.pool),
+        ).map_err(|error| host_core::publish::PublishError::Remote(error.to_string()))
     }
 }

@@ -1,3 +1,4 @@
+import type { FileChange } from "../../agent/changes-view.js";
 import { AgentPanel, type ChatNote } from "../../agent/panel.js";
 import type { AgentHost, AgentState } from "../../agent/store.js";
 import { type LayoutNode, panel, panelIds, reconcileLayout } from "../../layout/layout-tree.js";
@@ -18,12 +19,11 @@ import {
 import { type AgentBadgeInputs, nextAgentBadge } from "../../stores/session-status.js";
 import { SETTINGS_ICON } from "../../theme/icons.js";
 import { ChatComposer, type NativeChatHost } from "../../ui/chat-composer.js";
+import { ChatScroll } from "../../ui/chat-scroll.js";
 import { reconcile } from "../../ui/dom-utils.js";
 import { attachMarquee } from "../../ui/marquee.js";
 import { IncrementalMarkdownCache, renderChatMessage } from "../../ui/stream-renderer.js";
-import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS, uiText } from "../../ui/ui-strings.js";
-import { VirtualChatMessageListRenderer } from "../../ui/virtualizer.js";
 import {
   type TerminalHost,
   TerminalPane,
@@ -85,7 +85,6 @@ interface ChatCellNodes {
   readonly maximize: HTMLButtonElement;
   /** The three-dots button of the panel's menu (reload, sign-in, settings, close). */
   readonly more: HTMLButtonElement;
-  readonly messages: HTMLElement;
   readonly logs: HTMLElement;
   readonly kind: "agent" | "terminal";
 }
@@ -102,8 +101,12 @@ interface NativePane {
   composer: ChatComposer;
   status: HTMLElement;
   requestId: string | undefined;
-  /** The thin overlay scrollbar of the messages, on the pane's right edge. */
-  scrollbar?: { scroller: HTMLElement; bar: ThinScrollbar };
+}
+
+interface Transcript {
+  scroll: ChatScroll;
+  rows: Map<string, { message: CockpitChatMessage; element: HTMLElement }>;
+  messages?: readonly CockpitChatMessage[];
 }
 
 const TIP_INTERVAL_MS = 8000;
@@ -130,12 +133,10 @@ export class ChatGrid {
   private shownGroupId: string | null = null;
   /** The session shown alone in the active tab, if any. */
   private maximizedId: string | null = null;
-  /** Scroll of every panel, kept while a rebuild or a maximize takes it out of the page. */
-  private readonly savedScrolls = new Map<string, number>();
   /** What the enabled/disabled state of the creation buttons was computed for. */
   private actionsKey = "";
   private readonly resizeObserver: ResizeObserver | null;
-  private readonly messageRenderer = new VirtualChatMessageListRenderer();
+  private readonly transcripts = new Map<string, Transcript>();
   /** One pane per terminal session, alive for as long as the session exists (any group). */
   private readonly panes = new Map<string, TerminalPane>();
   private readonly agentPanes = new Map<string, AgentPanel>();
@@ -158,6 +159,7 @@ export class ChatGrid {
     private readonly agents: {
       host: AgentHost;
       openLocation: (path: string, line: number) => Promise<void>;
+      openReview?: (chatId: string, changes: readonly FileChange[]) => boolean;
     } | null = null,
     private readonly settings?: { select(): void; close(): void; selectWorkspace(): void },
     registry?: AgentRegistryHost,
@@ -389,9 +391,11 @@ export class ChatGrid {
     await Promise.all(Array.from(this.agentPanes.values(), (pane) => pane.flushTranscript()));
   }
 
-  /** Attaches a note to the next message of the active agent chat; null when there is none. */
-  attachToActiveAgent(note: ChatNote): (() => void) | null {
-    const chatId = this.stores.zone3.getState().activeChatId;
+  /** Attaches a note to the next message of the specified chat, or the active chat if omitted. */
+  attachToAgent(
+    note: ChatNote,
+    chatId = this.stores.zone3.getState().activeChatId,
+  ): (() => void) | null {
     return this.agentPanes.get(chatId)?.attachNote(note) ?? null;
   }
 
@@ -407,6 +411,8 @@ export class ChatGrid {
     for (const pane of this.agentPanes.values()) pane.destroy();
     this.agentPanes.clear();
     for (const id of this.nativePanes.keys()) this.removeNativePane(id);
+    for (const { scroll } of this.transcripts.values()) scroll.destroy();
+    this.transcripts.clear();
     this.tabs.destroy();
   }
 
@@ -418,6 +424,12 @@ export class ChatGrid {
     const chatsById = new Map(z3.chats.map((chat) => [chat.chatId, chat]));
     for (const id of this.nativePanes.keys()) {
       if (!chatsById.has(id)) this.removeNativePane(id);
+    }
+    for (const [id, { scroll }] of this.transcripts) {
+      if (!chatsById.has(id)) {
+        scroll.destroy();
+        this.transcripts.delete(id);
+      }
     }
     for (const id of this.restoredChats) {
       if (chatsById.has(id)) continue;
@@ -578,16 +590,12 @@ export class ChatGrid {
       this.startVisibleTerminals(z3.activeChatId);
       return;
     }
-    // Moving a cell in the DOM resets its scroll position: put it back after the rebuild. The
-    // ones out of the page keep what they had before they left.
-    for (const [id, cell] of this.cells) {
-      if (cell.el.isConnected) this.savedScrolls.set(id, cell.messages.scrollTop);
-    }
     this.layoutRoot = this.buildLayout(displayed, true, []);
     this.layoutShape = shape;
     reconcile(this.grid, [this.layoutRoot]);
-    for (const [id, cell] of this.cells) {
-      if (cell.el.isConnected) cell.messages.scrollTop = this.savedScrolls.get(id) ?? 0;
+    for (const id of panelIds(displayed)) {
+      this.agentPanes.get(id)?.restoreScroll();
+      this.transcripts.get(id)?.scroll.restore();
     }
     this.startVisibleTerminals(z3.activeChatId);
   }
@@ -672,6 +680,7 @@ export class ChatGrid {
             ...(cwd ? { cwd } : {}),
           },
           (query) => this.mentionPaths(cwd, query),
+          (changes) => this.agents?.openReview?.(chat.chatId, changes) ?? false,
         );
         this.agentPanes.set(chat.chatId, pane);
         pane.store.subscribe((state, prevState) => {
@@ -685,7 +694,6 @@ export class ChatGrid {
         });
       }
       if (pane.element.parentElement !== cell.el) cell.el.append(pane.element);
-      cell.messages.hidden = true;
       cell.logs.hidden = true;
     }
     cell.el.dataset.validationState = chat.validationState;
@@ -714,25 +722,18 @@ export class ChatGrid {
       delete cell.titleStatusDot.dataset.status;
       cell.titleStatusDot.innerHTML = "";
     }
-    const messages = z3.messagesByChatId[chat.chatId] ?? [];
-    if (!chat.agentId && this.nativeChat) {
-      const pane = this.nativePanes.get(chat.chatId) ?? this.createNativePane(chat.chatId);
-      if (pane.wrapper.parentElement !== cell.el) cell.el.append(pane.wrapper);
-      if (cell.messages.parentElement !== pane.wrapper) pane.wrapper.prepend(cell.messages);
-      if (pane.scrollbar?.scroller !== cell.messages) {
-        pane.scrollbar?.bar.destroy();
-        pane.scrollbar = {
-          scroller: cell.messages,
-          bar: attachThinScrollbar(pane.wrapper, cell.messages, "y", {
-            alignToScroller: true,
-            followContent: true,
-          }),
-        };
+    if (!chat.agentId || !this.agents) {
+      const transcript = this.transcript(chat.chatId);
+      const thread = transcript.scroll.element;
+      if (!chat.agentId && this.nativeChat) {
+        const pane = this.nativePanes.get(chat.chatId) ?? this.createNativePane(chat.chatId);
+        if (pane.wrapper.parentElement !== cell.el) cell.el.append(pane.wrapper);
+        if (thread.parentElement !== pane.wrapper) pane.wrapper.prepend(thread);
+        this.updateNativeComposer(chat.chatId);
+      } else if (thread.parentElement !== cell.el) {
+        cell.el.insertBefore(thread, cell.logs);
       }
-      this.renderNativeMessages(cell.messages, messages);
-      this.updateNativeComposer(chat.chatId);
-    } else {
-      this.messageRenderer.renderInto(cell.messages, messages, 0, 400);
+      this.renderTranscript(transcript, z3.messagesByChatId[chat.chatId] ?? []);
     }
     const logs = z3.terminalLogsByChatId[chat.chatId] ?? [];
     cell.logs.dataset.logCount = String(logs.length);
@@ -740,28 +741,37 @@ export class ChatGrid {
     return cell.el;
   }
 
-  private readonly renderedNativeMessages = new WeakMap<
-    HTMLElement,
-    readonly CockpitChatMessage[]
-  >();
+  private transcript(chatId: string): Transcript {
+    const existing = this.transcripts.get(chatId);
+    if (existing) return existing;
+    const scroll = new ChatScroll(this.grid.ownerDocument);
+    scroll.viewport.classList.add("hilo-chat-cell-messages");
+    scroll.content.setAttribute("role", "log");
+    scroll.content.setAttribute("aria-live", "polite");
+    const transcript: Transcript = { scroll, rows: new Map() };
+    this.transcripts.set(chatId, transcript);
+    return transcript;
+  }
 
-  private renderNativeMessages(
-    container: HTMLElement,
-    messages: readonly CockpitChatMessage[],
-  ): void {
-    if (this.renderedNativeMessages.get(container) === messages) return;
-    this.renderedNativeMessages.set(container, messages);
-    container.classList.add("hilo-agent-output");
-    container.setAttribute("role", "log");
-    container.setAttribute("aria-live", "polite");
-    container.replaceChildren(
-      ...messages.map((message) => {
-        const article = container.ownerDocument.createElement("article");
-        renderChatMessage(article, message.role, message.content, message.renderedHtmlBlocks);
-        return article;
-      }),
+  private renderTranscript(transcript: Transcript, messages: readonly CockpitChatMessage[]): void {
+    if (transcript.messages === messages) return;
+    transcript.messages = messages;
+    const rows = new Map<string, { message: CockpitChatMessage; element: HTMLElement }>();
+    let prompt: HTMLElement | undefined;
+    for (const message of messages) {
+      const previous = transcript.rows.get(message.messageId);
+      const element = previous?.element ?? this.grid.ownerDocument.createElement("article");
+      if (message !== previous?.message)
+        renderChatMessage(element, message.role, message.content, message.renderedHtmlBlocks);
+      rows.set(message.messageId, { message, element });
+      if (message.role === "user") prompt = element;
+    }
+    transcript.rows = rows;
+    reconcile(
+      transcript.scroll.content,
+      Array.from(rows.values(), ({ element }) => element),
     );
-    container.scrollTop = container.scrollHeight;
+    transcript.scroll.rendered(prompt);
   }
 
   private createNativePane(chatId: string) {
@@ -802,6 +812,7 @@ export class ChatGrid {
     const requestId = crypto.randomUUID();
     pane.requestId = requestId;
     pane.status.hidden = true;
+    this.transcripts.get(chatId)?.scroll.startTurn();
     this.appendNativeMessage(chatId, "user", text);
     pane.composer.clearSent(text);
     this.updateNativeComposer(chatId);
@@ -860,8 +871,8 @@ export class ChatGrid {
 
   private removeNativePane(chatId: string): void {
     this.cancelNativePrompt(chatId);
-    this.nativePanes.get(chatId)?.composer.destroy();
-    this.nativePanes.get(chatId)?.scrollbar?.bar.destroy();
+    const pane = this.nativePanes.get(chatId);
+    pane?.composer.destroy();
     this.nativePanes.delete(chatId);
   }
 
@@ -924,9 +935,9 @@ export class ChatGrid {
     titleStatusDot.hidden = true;
     titleIconWrap.append(titleIcon, titleStatusDot);
     const titleText = doc.createElement("span");
-    title.append(titleIconWrap, titleText);
-    // A long title fades at its edge and glides along under the pointer.
-    attachMarquee(titleText);
+    const titleViewport = doc.createElement("span");
+    attachMarquee(titleViewport, titleText);
+    title.append(titleIconWrap, titleViewport);
     const actions = doc.createElement("div");
     actions.className = "hilo-chat-cell-actions";
     const action = (className: string, icon: string, label: string, run: () => void) => {
@@ -981,16 +992,10 @@ export class ChatGrid {
     more.setAttribute("aria-expanded", "false");
     actions.append(splitRight, splitDown, maximize, more);
     header.append(title, actions);
-    const messages = doc.createElement("div");
-    messages.className = "hilo-chat-cell-messages";
     const logs = doc.createElement("div");
     logs.className = "hilo-chat-cell-logs";
-    // A shell shows its pane instead of messages and logs.
-    if (kind === "terminal") {
-      messages.hidden = true;
-      logs.hidden = true;
-    }
-    el.append(header, messages, logs);
+    if (kind === "terminal") logs.hidden = true;
+    el.append(header, logs);
     return {
       el,
       header,
@@ -1002,7 +1007,6 @@ export class ChatGrid {
       splitDown,
       maximize,
       more,
-      messages,
       logs,
       kind,
     };

@@ -28,12 +28,16 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     // The right panel starts closed (the editor stays mounted, only hidden).
     expect(stores.zone1.getState().inspectorOpen).toBe(false);
     expect(shell?.style.gridTemplateColumns.endsWith(" 0px")).toBe(true);
-    expect(header?.style.visibility).toBe("hidden");
+    expect(header?.hidden).toBe(true);
     expect(toggle?.getAttribute("aria-label")).toBe("Show right panel");
     expect(editorDom.isConnected).toBe(true);
     toggle?.click();
     expect(stores.zone1.getState().inspectorOpen).toBe(true);
-    expect(header?.style.visibility).toBe("visible");
+    expect(header?.hidden).toBe(false);
+    const selectedTab = () => header?.querySelector<HTMLElement>('[aria-selected="true"]');
+    expect(selectedTab()?.textContent).toBe("New tab");
+    expect(controller.getZoneElements().zone4EditorHost.style.display).toBe("none");
+    const launcherTab = selectedTab();
     expect(toggle?.getAttribute("aria-label")).toBe("Hide right panel");
     expect(toggle?.querySelector("svg")).toBe(inspectorIcon);
     expect(editorView.getEditorView().dom).toBe(editorDom);
@@ -41,6 +45,8 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     expect(stores.zone1.getState().inspectorOpen).toBe(false);
     expect(editorView.getEditorView().dom).toBe(editorDom);
     toggle?.click();
+    expect(selectedTab()).toBe(launcherTab);
+    expect(controller.getZoneElements().zone4EditorHost.style.display).toBe("none");
     const sidebarToggle = document.querySelector<HTMLButtonElement>(".hilo-sidebar-toggle");
     const sidebarIcon = sidebarToggle?.querySelector("svg");
     expect(sidebarIcon?.querySelector('path[d="M16 8L16 16"]')).not.toBeNull();
@@ -330,6 +336,10 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     rootContainer.querySelector<HTMLElement>(".hilo-search-result-item")?.click();
     expect(stores.zone1.getState().inspectorOpen).toBe(true);
     expect(stores.zone4.getState().activeDocumentId).toBe("src/found.ts");
+    expect(controller.getZoneElements().zone4EditorHost.style.display).toBe("block");
+    expect(
+      rootContainer.querySelector('.hilo-zone-4-header [aria-selected="true"]')?.textContent,
+    ).toBe("found.ts");
     controller.destroy();
     rootContainer.remove();
   });

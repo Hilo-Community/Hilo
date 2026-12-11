@@ -5,19 +5,21 @@ import {
   type ActivityEntry,
   WorkGroupView,
   activityEntries,
-  reconcileElements,
   workDuration,
 } from "./activity-view.js";
-import { ChangesView, fileChanges } from "./changes-view.js";
+import { ChangesView, type FileChange, fileChanges } from "./changes-view.js";
 import { formatDuration } from "./duration.js";
+import { reconcileElements } from "./reconcile-elements.js";
 import { ResponseActionsView } from "./response-actions.js";
 import type { AgentState, Thought } from "./store.js";
 import { TextReveal } from "./text-reveal.js";
 import { CardView, ToolCardView } from "./tool-card-view.js";
+import { displayToolKind } from "./tool-presentation.js";
 
 export type ButtonFactory = (label: string, click: () => void) => HTMLButtonElement;
 type Actions = {
   openLocation: (path: string, line: number) => void;
+  openReview?: (changes: readonly FileChange[]) => boolean;
   answer: (permissionId: string, choice: boolean | string) => void;
   /** Sends the last request again; offered under the latest finished answer. */
   retry?: () => void;
@@ -84,11 +86,7 @@ export class ConversationView {
       ? (callback) => requestAnimationFrame(callback)
       : null,
     private readonly now: () => number = () => performance.now(),
-    private readonly onRevealFinished?: () => void,
   ) {}
-  get hasPendingReveal(): boolean {
-    return this.reveals.size > 0;
-  }
 
   /** Draws a message: a streaming answer that grew is typed out over the next frames. */
   private drawMessage(
@@ -150,8 +148,7 @@ export class ConversationView {
         renderChatMessage(article, message.role, part, cache.update(part), true);
       }
     }
-    if (this.hasPendingReveal) this.scheduleReveal();
-    else this.onRevealFinished?.();
+    if (this.reveals.size) this.scheduleReveal();
   }
   elements(
     doc: Document,
@@ -189,7 +186,7 @@ export class ConversationView {
     const messageTimes = messageClock(entries, state.messages, thoughts);
     // The last tool waiting for an answer: its permission card is drawn right under it.
     let waiting: HTMLElement | null = null;
-    // Tools of the turn in progress; a turn that edited several files ends with a summary.
+    // Tools of the turn in progress; a turn that edited files ends with a summary.
     let turn: AgentState["tools"] = [];
     const usedChanges = new Set<string>();
     // The agent's text of the turn being drawn: a finished turn ends with its actions row.
@@ -216,14 +213,14 @@ export class ConversationView {
       const first = turn[0];
       const files = fileChanges(turn);
       turn = [];
-      if (!first || files.length < 2) return;
+      if (!first || !files.length) return;
       usedChanges.add(first.id);
       let view = this.changes.get(first.id);
       if (!view) {
         view = new ChangesView(doc);
         this.changes.set(first.id, view);
       }
-      content.push(view.update(files, actions.openLocation));
+      content.push(view.update(files, actions.openLocation, actions.openReview));
     };
     const toolElement = (tool: AgentState["tools"][number]) => {
       turn.push(tool);
@@ -242,8 +239,8 @@ export class ConversationView {
         const message = messages.get(ref.id);
         if (!message) continue;
         if (message.role === "user") {
-          endTurn();
           closeAnswer(false);
+          endTurn();
         } else if (message.text.trim()) {
           answer ??= { id: ref.id, texts: [] };
           answer.texts.push(message.text);
@@ -320,8 +317,8 @@ export class ConversationView {
     }
     let actionsRow: HTMLElement | undefined;
     if (!state.busy) {
-      endTurn();
       actionsRow = closeAnswer(true);
+      endTurn();
     } else answer = null;
     for (const [key, view] of this.responses)
       if (!usedResponses.has(key)) {
@@ -343,8 +340,12 @@ export class ConversationView {
       this.quietMark = mark;
       this.quietSince = this.now();
     }
-    if (state.busy && !state.permissions.length) content.push(this.liveLine(doc, entries.at(-1)));
-    else this.stopQuiet();
+    if (state.busy && !state.permissions.length) {
+      const active = turn.some(
+        (tool) => displayToolKind(tool) !== "think" && tool.status === "running",
+      );
+      content.push(this.liveLine(doc, active));
+    } else this.stopQuiet();
     // How long the turn took, once it is over: where the time went is worth knowing.
     const timing = state.turn;
     if (timing?.endedAt !== undefined && !state.busy && state.timeline.length) {
@@ -422,10 +423,10 @@ export class ConversationView {
   }
   /**
    * Where the turn is now, under everything it has written: "Exploring…" while a tool of the
-   * latest step runs, otherwise "Thinking…" (before the first word, between tools, while text
+   * turn runs, otherwise "Thinking…" (before the first word, between tools, while text
    * streams). One element, so changing phase never moves the text above it.
    */
-  private liveLine(doc: Document, last: ActivityEntry | undefined): HTMLElement {
+  private liveLine(doc: Document, exploring: boolean): HTMLElement {
     if (!this.live) {
       const element = doc.createElement("div");
       element.className = "hilo-agent-live";
@@ -448,11 +449,7 @@ export class ConversationView {
       this.liveSince = this.now();
       this.liveSeed = Math.floor(Math.random() * UI_STRINGS.agent.thinkingWords.length);
     }
-    const step = last?.type === "work" ? last.items.at(-1) : undefined;
-    this.exploring =
-      step?.type === "tool" &&
-      step.tool.kind !== "think" &&
-      (step.tool.status === "running" || step.tool.status === "pending");
+    this.exploring = exploring;
     const phase = this.exploring ? UI_STRINGS.agent.exploring : UI_STRINGS.agent.thinking;
     if (this.live.spoken.textContent !== phase) this.live.spoken.textContent = phase;
     this.live.element.dataset.phase = this.exploring ? "exploring" : "thinking";
@@ -553,9 +550,19 @@ export class ConversationView {
     for (const timer of this.lingering.values()) clearTimeout(timer);
     this.lingering.clear();
   }
-  render(root: HTMLElement, state: AgentState, button: ButtonFactory, actions: Actions): void {
+  render(
+    root: HTMLElement,
+    state: AgentState,
+    button: ButtonFactory,
+    actions: Actions,
+  ): HTMLElement | undefined {
     const children = this.elements(root.ownerDocument, state, button, actions);
     reconcileElements(root, children);
+    for (let index = children.length - 1; index >= 0; index--) {
+      const child = children[index];
+      if (child?.dataset.role === "user") return child;
+    }
+    return undefined;
   }
 }
 

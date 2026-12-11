@@ -32,10 +32,14 @@
     left: 120px;
   }
 
-  /* The panel toggle (26px + 8px from the edge) sits over the header: the strip ends 34px in, so
-     the "+" (4px margin) is 4px from the toggle, like it is 4px from the divider when open. */
+  .hilo-macos-titlebar[data-inspector-open="true"]:not([data-settings-active="true"])
+    .hilo-zone-4-header,
   .hilo-macos-titlebar[data-inspector-open="false"] .hilo-zone-3-header {
     padding-right: 34px;
+  }
+
+  .hilo-zone-4-header[hidden] {
+    display: none;
   }
 
   .hilo-history-btn {
@@ -70,7 +74,7 @@
   }
 
   .hilo-zone-4-header {
-    @apply relative h-full px-0 flex items-center justify-between gap-1 overflow-hidden;
+    @apply relative h-full flex items-center justify-between gap-1 overflow-hidden;
     grid-column: 4 / 5;
   }
 

@@ -1,4 +1,5 @@
-import type { Extension, Text } from "@codemirror/state";
+import { matchBrackets } from "@codemirror/language";
+import { type EditorState, type Extension, type Text, countColumn } from "@codemirror/state";
 import { RectangleMarker, type ViewUpdate, layer } from "@codemirror/view";
 import { detectIndentSize, indentGuideColumns } from "./indent-guide-columns.js";
 import { rowVertical } from "./line-geometry.js";
@@ -6,6 +7,30 @@ import { rowVertical } from "./line-geometry.js";
 /** Indentation scope guides drawn as a CodeMirror layer; the active scope is highlighted. */
 
 const columnsCache = new WeakMap<Text, { tabSize: number; columns: number[][] }>();
+
+function bracketScope(state: EditorState) {
+  const { from, to, head, empty } = state.selection.main;
+  if (!empty && to - from !== 1) return;
+  const pos = empty ? head : to;
+  const match =
+    matchBrackets(state, pos, -1) ?? (pos > 0 ? matchBrackets(state, pos - 1, 1) : null);
+  if (!match?.matched || !match.end) return;
+
+  const open = Math.min(match.start.from, match.end.from);
+  const close = Math.max(match.start.from, match.end.from);
+  const opener = state.sliceDoc(open, open + 1);
+  if (
+    (opener !== "{" || state.sliceDoc(close, close + 1) !== "}") &&
+    (opener !== "[" || state.sliceDoc(close, close + 1) !== "]")
+  )
+    return;
+
+  const first = state.doc.lineAt(open);
+  const last = state.doc.lineAt(close);
+  const indent = state.sliceDoc(last.from, close);
+  if (last.number <= first.number + 1 || indent.trim()) return;
+  return { first: first.number, last: last.number, col: countColumn(indent, state.tabSize) };
+}
 
 function guideColumns(doc: Text, tabSize: number): number[][] {
   const cached = columnsCache.get(doc);
@@ -39,6 +64,7 @@ export function scopeGuides(): Extension {
       };
       const cursorLine = view.state.doc.lineAt(view.state.selection.main.head).number;
       const columns = guideColumns(view.state.doc, tabSize);
+      const scope = bracketScope(view.state);
       const activeCol = columns[cursorLine - 1]?.at(-1) ?? -1;
       const cursorCoords = view.coordsAtPos(view.state.doc.line(cursorLine).from);
       const cursorY = cursorCoords
@@ -66,7 +92,12 @@ export function scopeGuides(): Extension {
             pos = line.to + 1;
             continue;
           }
-          const lineColumns = columns[line.number - 1] ?? [];
+          const indentColumns = columns[line.number - 1] ?? [];
+          const insideScope = scope && line.number > scope.first && line.number < scope.last;
+          const lineColumns =
+            insideScope && !indentColumns.includes(scope.col)
+              ? [...indentColumns, scope.col]
+              : indentColumns;
           const start = view.coordsAtPos(line.from, 1) ?? view.coordsAtPos(line.from, -1);
           const keep = new Set<number>();
 
@@ -80,10 +111,17 @@ export function scopeGuides(): Extension {
               keep.add(col);
               const left = lineLeft + col * charW + (col === 0 ? 1 : 0);
               const run = open.get(col);
-              if (run && Math.abs(run.left - left) < 1 && top <= run.bottom + 2) {
+              const active = scope
+                ? Boolean(insideScope && col === scope.col)
+                : col === activeCol && cursorY >= top && cursorY < bottom;
+              if (
+                run &&
+                (!scope || run.active === active) &&
+                Math.abs(run.left - left) < 1 &&
+                top <= run.bottom + 2
+              ) {
                 run.bottom = Math.max(run.bottom, bottom);
-                run.active =
-                  run.active || (col === activeCol && cursorY >= top && cursorY < bottom);
+                run.active ||= active;
               } else {
                 if (run) done.push(run);
                 open.set(col, {
@@ -91,7 +129,7 @@ export function scopeGuides(): Extension {
                   left,
                   top,
                   bottom,
-                  active: col === activeCol && cursorY >= top && cursorY < bottom,
+                  active,
                 });
               }
             }

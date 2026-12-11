@@ -5,6 +5,7 @@ import {
   visibleExplorerNodes,
 } from "../../explorer/explorer-tree.js";
 import type { CockpitFileTreeNode } from "../../stores/index.js";
+import { textInput } from "../../ui/text-input.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 
@@ -14,6 +15,9 @@ export interface FileTreePanelOptions {
   /** Extra class on the root element, to place and style each instance. */
   readonly className: string;
   readonly withFilter: boolean;
+  readonly label?: string;
+  readonly filterLabel?: string;
+  readonly emptyLabel?: string;
   readonly onOpenFile: (node: CockpitFileTreeNode) => void;
   /** Replaces the "No project open" message, e.g. with an "Open folder" button. */
   readonly emptyAction?: { readonly label: string; readonly run: () => Promise<void> };
@@ -79,14 +83,13 @@ export class FileTreePanel {
   ) {
     this.element = doc.createElement("div");
     this.element.className = `hilo-file-tree-panel ${options.className}`;
-    this.element.setAttribute("aria-label", UI_STRINGS.files.tree);
+    this.element.setAttribute("aria-label", options.label ?? UI_STRINGS.files.tree);
 
     if (options.withFilter) {
-      const filterEl = doc.createElement("input");
+      const filterEl = textInput(doc, "hilo-file-tree-filter");
       filterEl.type = "search";
-      filterEl.className = "hilo-file-tree-filter";
       filterEl.placeholder = UI_STRINGS.files.filter;
-      filterEl.setAttribute("aria-label", UI_STRINGS.files.filterLabel);
+      filterEl.setAttribute("aria-label", options.filterLabel ?? UI_STRINGS.files.filterLabel);
       filterEl.addEventListener("input", () => {
         this.filter = filterEl.value;
         this.setScrollTop(0);
@@ -154,6 +157,10 @@ export class FileTreePanel {
       this.resizeObserver.observe(this.scrollEl);
     }
     this.render();
+  }
+
+  focusFilter(): void {
+    this.filterEl?.focus();
   }
 
   update(
@@ -244,7 +251,7 @@ export class FileTreePanel {
 
   private render(): void {
     if (this.nodes.length === 0) {
-      this.showMessage(UI_STRINGS.files.noProject);
+      this.showMessage(this.options.emptyLabel ?? UI_STRINGS.files.noProject);
       return;
     }
     const filtering = this.filter.trim() !== "";
@@ -257,6 +264,7 @@ export class FileTreePanel {
     const nodes = filtering ? matched : visibleExplorerNodes(matched, this.collapsed);
     const options: ExplorerTreeOptions = {
       activePath: this.activePath,
+      label: this.options.label ?? UI_STRINGS.files.tree,
       ...(this.reviewChanges ? { reviewChanges: this.reviewChanges } : {}),
       collapsed: filtering ? new Set<string>() : this.collapsed,
       onOpenFile: (node) => this.options.onOpenFile(node),

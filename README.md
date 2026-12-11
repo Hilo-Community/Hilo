@@ -11,6 +11,14 @@ Objects on Windows. An unavailable sandbox capability causes an explicit error. 
 code execution requires trust; agent file writes remain proposals rather than
 automatically applied edits.
 
+### Showcase
+
+![Hilo with two stacked agent chats beside the code editor and file explorer](./.github/assets/hilo-overview.png)
+
+#### Integrated terminals
+
+![Two integrated terminals side by side in Hilo, with Codex in one and development server logs in the other](./.github/assets/hilo-terminals.png)
+
 ---
 
 ### Quick Start

@@ -149,6 +149,11 @@ impl Evidence {
             && self.commands.iter().all(|cmd| cmd.exit_code == 0)
             && self.diagnostics.vtsls_error_count == 0
             && self.diagnostics.biome_error_count == 0
+            && self
+                .diagnostics
+                .items
+                .iter()
+                .all(|item| item.severity != DiagnosticSeverity::Error && item.code != "unchecked")
             && !self.preview_report.crashed
             && self.preview_report.console_error_count == 0
             && self.preview_report.uncaught_exception_count == 0

@@ -149,13 +149,35 @@ describe("LOT-014 agent panel", () => {
     await settle();
     fake.emit({ type: "ready", sessionId: "s" });
     store.flush();
+    const output = panel.element.querySelector<HTMLElement>(".hilo-agent-output");
+    if (!output) throw new Error("Agent thread is missing");
+    let top = 200;
+    vi.spyOn(output.firstElementChild as HTMLElement, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, -top, 400, 1000),
+    );
+    Object.defineProperties(output, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 1000 },
+      scrollTop: {
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, 600);
+        },
+      },
+    });
     const send = (text: string) => {
       promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"))?.setText(text);
       panel.element.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
     };
     send("first");
+    expect(output.scrollTop).toBe(600);
     await settle();
+    output.scrollTop = 300;
+    output.dispatchEvent(new Event("scroll"));
+    expect(button(panel.element, "Jump to bottom").hidden).toBe(false);
     send("second");
+    expect(output.scrollTop).toBe(600);
+    expect(button(panel.element, "Jump to bottom").hidden).toBe(true);
     expect(panel.element.textContent).toContain("Queued");
     expect(fake.handle.prompt).toHaveBeenCalledTimes(1);
     expect(fake.handle.cancel).not.toHaveBeenCalled();

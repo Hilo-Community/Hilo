@@ -80,3 +80,24 @@ it("keeps the creation date and workspace of saved chat threads", () => {
     }),
   ).toMatchObject({ createdAt: 42, cwd: "/projects/a" });
 });
+
+it("replaces cached ACP context titles and accepts a later title from the agent", () => {
+  const context =
+    "About the environment you run in (from the editor, not a request): - The working dir";
+  const cached = {
+    ...base,
+    title: context,
+    agentTitle: context,
+    agentId: "github-copilot-cli",
+    modelName: "Copilot",
+  };
+  const chat = restoreCachedSession(cached);
+  expect(chat).toMatchObject({ title: "Copilot", agentName: "Copilot" });
+  expect(restoreCachedSession({ ...cached, title: "Mi chat" }).title).toBe("Mi chat");
+
+  const stores = createCockpitStoreBundle({ initialChats: [chat] });
+  stores.applyAgentTitle(chat.chatId, context);
+  expect(stores.zone3.getState().chats[0]?.title).toBe("Copilot");
+  stores.applyAgentTitle(chat.chatId, "Revisar el proyecto");
+  expect(stores.zone2.getState().sessions[0]?.title).toBe("Revisar el proyecto");
+});

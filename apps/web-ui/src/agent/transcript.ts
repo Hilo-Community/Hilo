@@ -10,6 +10,7 @@ import {
   type FileDiff,
   TOOL_DIFF_FILES,
   TOOL_DIFF_TEXT,
+  TOOL_INPUT_LIMIT,
   TOOL_OUTPUT_LIMIT,
   type ToolDetails,
   isWorktreePath,
@@ -89,7 +90,7 @@ function list(value: unknown, max: number): unknown[] {
 
 function tool(value: unknown): ToolCard | null {
   const item = record(value);
-  const id = text(item.id, 128);
+  const id = text(item.id, 256);
   const kind = text(item.kind, 128);
   const title = text(item.title, 4096);
   if (!id || !kind || title === null) return null;
@@ -103,15 +104,7 @@ function tool(value: unknown): ToolCard | null {
       const location = record(entry);
       const path = text(location.path, 4096);
       const line = location.line;
-      // Same rule as live updates: only paths inside the worktree can be opened.
-      if (
-        !path ||
-        path.startsWith("/") ||
-        path.includes("\\") ||
-        path.includes(":") ||
-        path.split("/").includes("..")
-      )
-        return [];
+      if (!path || !isWorktreePath(path)) return [];
       return [
         {
           path,
@@ -129,6 +122,11 @@ function tool(value: unknown): ToolCard | null {
   const details: ToolDetails = card;
   const command = text(item.command, TOOL_OUTPUT_LIMIT);
   if (command !== null) details.command = command;
+  const description = text(item.description, 200);
+  if (description) details.description = description;
+  const discoveryPattern = text(item.discoveryPattern, TOOL_INPUT_LIMIT);
+  if (discoveryPattern) details.discoveryPattern = discoveryPattern;
+  if (item.background === true) details.background = true;
   const output = text(item.output, TOOL_OUTPUT_LIMIT);
   if (output !== null) details.output = output;
   if (typeof item.exitCode === "number" && Number.isSafeInteger(item.exitCode))

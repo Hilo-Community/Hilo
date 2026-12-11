@@ -5,6 +5,7 @@ import { matchesIgnored, readCodePreferences } from "@hilo/web-ui";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { cloudHost } from "./cloud-host.js";
 import "@hilo/web-ui/theme.css";
 import type { NativeMigrationReport, WorkspaceTrustReport } from "@hilo/web-ui";
 import {
@@ -125,17 +126,11 @@ function bootDesktopApp(host: HTMLElement): () => void {
             if (
               !nodes.some((node) => !node.isDirectory && node.path === snapshot.activeDocumentId)
             ) {
-              const firstFile = nodes.find((node) => !node.isDirectory);
-              const activeDocumentId = firstFile?.path ?? "untitled:welcome.ts";
-              const activeDocumentContent = firstFile
-                ? await invoke<string>("read_workspace_file_command", {
-                    relativePath: firstFile.path,
-                  }).catch(() => "")
-                : "// Empty workspace\n";
               validCachedBytes = encodeWorkspaceSessionCacheBinary({
                 ...decodeWorkspaceSessionCacheBinary(validCachedBytes),
-                activeDocumentId,
-                activeDocumentContent,
+                activeDocumentId: "untitled:welcome.ts",
+                activeDocumentContent: "",
+                cursorUtf16Offset: 0,
               });
             }
           }
@@ -190,6 +185,7 @@ function bootDesktopApp(host: HTMLElement): () => void {
             invoke<string>("native_chat_command", { requestId, messages }),
           cancel: (requestId) => invoke<void>("cancel_native_chat_command", { requestId }),
         },
+        cloudHost,
         judgeHost: createTauriJudgeHost(invoke, listen),
         agentRegistryHost: createTauriAgentRegistryHost(invoke),
         openSettingsWindow: () => invoke<void>("open_settings_window_command"),

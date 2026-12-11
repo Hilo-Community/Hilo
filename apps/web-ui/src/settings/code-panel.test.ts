@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { promptInputOf } from "@hilo/editor-cm6";
 import { afterEach, describe, expect, it } from "vitest";
 import { matchesIgnored, readCodePreferences } from "../state/code-preferences.js";
 import { CodePanel } from "./code-panel.js";
@@ -11,9 +10,12 @@ describe("CodePanel", () => {
     const panel = new CodePanel(document);
     for (const button of panel.element.querySelectorAll<HTMLButtonElement>('[role="switch"]'))
       button.click();
-    promptInputOf(
-      panel.element.querySelector('[aria-label="Ignored Files"]')?.closest(".cm-editor") ?? null,
-    )?.setText("*.md");
+    const input = panel.element.querySelector<HTMLInputElement>(
+      'input[aria-label="Ignored Files"]',
+    );
+    if (!input) throw new Error("Missing Ignored Files field");
+    input.value = "*.md";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     expect(readCodePreferences(document)).toEqual({
       partialAccept: true,
       suggestInComments: false,

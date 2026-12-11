@@ -60,6 +60,8 @@ export class PanelDrag {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
     // With one panel, or one shown alone, there is nowhere to go.
     if (this.host.maximized() || panelIds(this.host.shownLayout()).length < 2) return;
+    // Native text selection can start before the pointer crosses the drag threshold.
+    event.preventDefault();
     this.drag = {
       chatId,
       header,

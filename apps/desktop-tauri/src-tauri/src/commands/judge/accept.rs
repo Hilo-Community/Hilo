@@ -184,6 +184,7 @@ pub(crate) fn after_transaction(
             .get(&review_id)
             .map(|review| review.gate.clone());
         if let Some(gate) = gate {
+            inner.accepted_builds.remove(gate.workspace_root());
             inner.stale.insert(
                 key,
                 StaleDocument {
@@ -202,7 +203,20 @@ pub(crate) fn after_transaction(
         rebased = rebase_others(state, &mut inner, &review_id, &path, &current);
         path_for_views = path;
         let saved = if closed {
-            inner.reviews.remove(&review_id);
+            if let Some(review) = inner.reviews.remove(&review_id) {
+                let root = review.gate.workspace_root().to_path_buf();
+                let evidence = &review.change.evidence.evidence;
+                let mut tested = evidence
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.kind == host_core::TESTED_FILE_ARTIFACT_KIND);
+                if evidence.verdict == HiloValidationState::ValidatedGreen
+                    && tested.clone().count() == review.accepted.len()
+                    && tested.all(|a| review.accepted.contains(&a.name))
+                {
+                    inner.accepted_builds.insert(root, review.change.evidence);
+                }
+            }
             state.judge.remove_saved_review(&review_id)
         } else if let Some(review) = inner.reviews.get(&review_id) {
             state.judge.persist_review(review)

@@ -43,7 +43,9 @@ openidconnect = { version = "=4.1.0", default-features = false, features = ["req
 # credentials are held.
 aws-sdk-s3 = "=1.162.0"
 aws-config = "=1.13.4"
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "blocking", "multipart"] }
+base64 = "=0.22.1"
+mime_guess = "=2.0.5"
 
 futures = "=0.3.34"
 async-stream = "=0.3.6"

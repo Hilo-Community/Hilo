@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { promptInputOf } from "@hilo/editor-cm6";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCockpitStoreBundle } from "../stores/index.js";
 import { FrameBatchedStreamRenderer } from "../ui/stream-renderer.js";
@@ -567,12 +566,14 @@ describe("Zone 2 option menus", () => {
     );
     const workspace = document.querySelector('[role="menu"][aria-label="Workspace"]');
     if (!workspace) throw new Error("Missing workspace menu");
-    const search = promptInputOf(workspace.querySelector(".cm-editor"));
+    const search = workspace.querySelector<HTMLInputElement>(".sidebar-menu-search input");
     if (!search) throw new Error("Missing workspace search");
-    search.setText("missing");
+    search.value = "missing";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
     const hilo = menuItem(workspace, "Hilo");
     expect(hilo.hidden).toBe(true);
-    search.setText("hilo");
+    search.value = "hilo";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
     expect(hilo.hidden).toBe(false);
     hilo.click();
     expect(hilo.getAttribute("aria-checked")).toBe("true");
@@ -610,9 +611,10 @@ describe("Zone 2 option menus", () => {
     menuItem(root, "Filter").dispatchEvent(
       new PointerEvent("pointerenter", { pointerType: "mouse" }),
     );
-    const search = promptInputOf(document.querySelector(".sidebar-menu-search .cm-editor"));
+    const search = document.querySelector<HTMLInputElement>(".sidebar-menu-search input");
     if (!search) throw new Error("Missing filter search");
-    search.setText("sta");
+    search.value = "sta";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
     expect(menuItem(document, "Workspace").hidden).toBe(true);
     expect(menuItem(document, "Status").hidden).toBe(false);
     menuItem(document, "Status").click();

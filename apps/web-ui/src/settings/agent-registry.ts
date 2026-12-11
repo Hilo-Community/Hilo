@@ -1,5 +1,6 @@
 import { AtomicStore } from "../state/atomic-store.js";
 import type { AgentAccountHost } from "./agent-account-panel.js";
+import { NoticeTimers } from "./notice.js";
 
 /** One agent of the public ACP registry, as the Host offers it on this computer. */
 export interface RegistryAgent {
@@ -52,8 +53,6 @@ export interface AgentRegistryHost {
   onInstallConfirmed?(listener: (agentId: string) => void): () => void;
 }
 
-export type RegistryFilter = "all" | "installed" | "available";
-
 export interface AgentRegistryState {
   readonly loading: boolean;
   readonly agents: readonly RegistryAgent[];
@@ -61,7 +60,6 @@ export interface AgentRegistryState {
   readonly origin: AgentRegistryListing["origin"];
   readonly refreshError: string | null;
   readonly query: string;
-  readonly filter: RegistryFilter;
   /** Agents with an install or removal running, by agent id. */
   readonly pending: Readonly<Record<string, "installing" | "removing">>;
   /** Installs still waiting for the user to answer the Host's confirmation, by agent id. */
@@ -88,7 +86,6 @@ const INITIAL: AgentRegistryState = {
   origin: "network",
   refreshError: null,
   query: "",
-  filter: "all",
   pending: {},
   awaiting: {},
   failures: {},
@@ -103,6 +100,7 @@ function message(error: unknown): string {
 
 /** The state of the ACP registry screen, and the operations that change it. */
 export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
+  private readonly notices = new NoticeTimers<string | null>();
   private disposed = false;
   /** Only the latest listing request may write its result. */
   private listing = 0;
@@ -116,6 +114,7 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
 
   dispose(): void {
     this.disposed = true;
+    this.notices.clear();
     this.stopListening?.();
   }
 
@@ -132,8 +131,16 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
     this.patch({ query });
   }
 
-  setFilter(filter: RegistryFilter): void {
-    this.patch({ filter });
+  /** Read the Host's existing cache while Settings is open. Never overwrite a completed refresh. */
+  async preloadLocal(): Promise<void> {
+    try {
+      const { agents, installed } = await this.host.list(false);
+      if (this.getState().agents !== INITIAL.agents || (!agents.length && !installed.length))
+        return;
+      this.patch({ agents, installed });
+    } catch {
+      // The first visit still requests a fresh catalog, including on a clean installation.
+    }
   }
 
   /** Loads the catalog and the installed agents. `refresh` asks the Host to reach the registry. */
@@ -141,7 +148,7 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
     const request = ++this.listing;
     // A reload after an install or removal is silent: showing "Loading agents…" for an instant
     // would push the whole list down and back up.
-    if (refresh) this.patch({ loading: true });
+    if (refresh && !this.getState().loading) this.patch({ loading: true });
     try {
       const listing = await this.host.list(refresh);
       if (request !== this.listing) return;
@@ -161,8 +168,24 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
     }
   }
 
+  private announce(notice: string): void {
+    if (this.disposed) return;
+    this.notices.schedule(null, () => this.patch({ notice: "" }));
+    this.patch({ notice });
+  }
+
+  private fail(agentId: string, error: unknown): void {
+    if (this.disposed) return;
+    this.notices.schedule(agentId, () => {
+      this.patch({ failures: without(this.getState().failures, agentId) });
+    });
+    this.patch({ failures: { ...this.getState().failures, [agentId]: message(error) } });
+  }
+
   private begin(agentId: string, kind: "installing" | "removing"): boolean {
     if (this.getState().pending[agentId]) return false;
+    this.notices.cancel(null);
+    this.notices.cancel(agentId);
     this.patch({
       pending: { ...this.getState().pending, [agentId]: kind },
       failures: without(this.getState().failures, agentId),
@@ -187,11 +210,11 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
     try {
       const done = await this.host.install(agent.id, agent.version);
       if (done) {
-        this.patch({ notice: `${agent.name} ${done.version} installed.` });
+        this.announce(`${agent.name} ${done.version} installed.`);
         await this.load(false);
       }
     } catch (error) {
-      this.patch({ failures: { ...this.getState().failures, [agent.id]: message(error) } });
+      this.fail(agent.id, error);
     } finally {
       this.end(agent.id);
     }
@@ -201,12 +224,10 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
     if (!this.begin(installed.agentId, "removing")) return;
     try {
       await this.host.uninstall(installed.id);
-      this.patch({ notice: `${installed.name} removed.` });
+      this.announce(`${installed.name} removed.`);
       await this.load(false);
     } catch (error) {
-      this.patch({
-        failures: { ...this.getState().failures, [installed.agentId]: message(error) },
-      });
+      this.fail(installed.agentId, error);
     } finally {
       this.end(installed.agentId);
     }
@@ -216,9 +237,7 @@ export class AgentRegistryStore extends AtomicStore<AgentRegistryState> {
     try {
       await this.host.open?.(installed.agentId);
     } catch (error) {
-      this.patch({
-        failures: { ...this.getState().failures, [installed.agentId]: message(error) },
-      });
+      this.fail(installed.agentId, error);
     }
   }
 }
@@ -250,6 +269,7 @@ export const HIDDEN_AGENT_IDS: ReadonlySet<string> = new Set([
   "dirac",
   "fast-agent",
   "gemini",
+  "gitlab-duo",
   "glm-acp-agent",
   "goose",
   "harn",
@@ -302,12 +322,7 @@ export function visibleRows(state: AgentRegistryState): RegistryRow[] {
   return rows
     .filter(({ agent, installed }) => {
       if (installed === null && HIDDEN_AGENT_IDS.has(agent.id)) return false;
-      const matchesFilter =
-        state.filter === "all" || (state.filter === "installed") === (installed !== null);
-      return (
-        matchesFilter &&
-        `${agent.name} ${agent.id} ${agent.description}`.toLocaleLowerCase().includes(needle)
-      );
+      return `${agent.name} ${agent.id} ${agent.description}`.toLocaleLowerCase().includes(needle);
     })
     .sort((a, b) => a.agent.name.localeCompare(b.agent.name));
 }

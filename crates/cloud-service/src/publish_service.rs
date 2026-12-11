@@ -1,5 +1,5 @@
 //! `CloudStaticPublishService` (`LOT-017`): the server-side implementation of
-//! `host_core::StaticPublishService`. Gates on `Evidence`, scans `dist/` with
+//! the managed publish API. Checks the uploaded digest and scans the build with
 //! `AclAndSecretScanner` before anything is uploaded, then promotes a content-addressed bundle
 //! to Cloudflare R2/Pages with 1-click digest rollback.
 //!
@@ -8,13 +8,9 @@
 //! against in-memory fakes, with no real network call — see `tests/lot017_publish_rollback.rs`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use context_engine::AclAndSecretScanner;
-use host_core::contracts::Evidence;
-use host_core::publish::{
-    require_validated_green, PublishError, PublishRequest, PublishResult, RollbackRequest,
-};
+use host_core::publish::{PublishError, PublishResult, PublishUpload, RollbackRequest};
 
 /// Where a bundle's bytes go once it passes the gate. Implemented against Cloudflare R2
 /// (S3-compatible) in production; an in-memory fake in tests.
@@ -39,11 +35,34 @@ pub trait PagesPublisher: Send + Sync {
 /// in the `publish_deployments` table (`src/db.rs`); tests use an in-memory version.
 pub trait DeploymentLedger: Send + Sync {
     /// Records a newly promoted digest as `active`, superseding whichever one was active before.
-    fn record_active(&self, tenant_id: &str, task_id: &str, digest: &str, object_key: &str);
+    fn record_active(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+        object_key: &str,
+    ) -> Result<(), PublishError>;
     /// The object key stored for a digest, if this tenant ever published it.
-    fn object_key_for(&self, tenant_id: &str, digest: &str) -> Option<String>;
-    /// Marks `digest` active again (a rollback), returning its object key.
-    fn reactivate(&self, tenant_id: &str, digest: &str) -> Option<String>;
+    fn object_key_for(&self, tenant_id: &str, digest: &str)
+        -> Result<Option<String>, PublishError>;
+}
+
+impl<T: DeploymentLedger> DeploymentLedger for std::sync::Arc<T> {
+    fn record_active(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+        object_key: &str,
+    ) -> Result<(), PublishError> {
+        (**self).record_active(tenant_id, digest, object_key)
+    }
+
+    fn object_key_for(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+    ) -> Result<Option<String>, PublishError> {
+        (**self).object_key_for(tenant_id, digest)
+    }
 }
 
 pub struct CloudStaticPublishService {
@@ -69,94 +88,40 @@ impl CloudStaticPublishService {
         }
     }
 
-    /// Reads every file under `dist_root`, refusing (without touching the network) if any fails
-    /// `AclAndSecretScanner::is_clean_of_secrets` — the LOT's "block a bundle containing a
-    /// secret" blocking scenario.
-    fn read_and_scan_bundle(dist_root: &Path) -> Result<BTreeMap<String, Vec<u8>>, PublishError> {
-        let scanner = AclAndSecretScanner::from_workspace_root(dist_root);
-        let mut files = BTreeMap::new();
-        let mut secret_paths = Vec::new();
-        for entry in walk_files(dist_root).map_err(|e| PublishError::Remote(e.to_string()))? {
-            let relative = entry
-                .strip_prefix(dist_root)
-                .unwrap_or(&entry)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = std::fs::read(&entry).map_err(|e| PublishError::Remote(e.to_string()))?;
-            if let Ok(text) = String::from_utf8(bytes.clone()) {
-                if !scanner.is_clean_of_secrets(&relative, &text) {
-                    secret_paths.push(relative.clone());
-                }
-            }
-            files.insert(relative, bytes);
-        }
+    pub fn publish(&self, upload: PublishUpload) -> Result<PublishResult, PublishError> {
+        let files = upload.verify()?;
+        let scanner = AclAndSecretScanner::new();
+        let secret_paths: Vec<_> = files
+            .iter()
+            .filter(|(path, bytes)| {
+                scanner.check_path_acl(path).is_err()
+                    || std::str::from_utf8(bytes)
+                        .is_ok_and(|text| !scanner.is_clean_of_secrets(path, text))
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
         if !secret_paths.is_empty() {
             return Err(PublishError::SecretsDetected(secret_paths));
         }
-        Ok(files)
-    }
-}
-
-fn walk_files(root: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                stack.push(path);
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
-/// BLAKE3 digest of a bundle, computed deterministically over its sorted `(path, bytes)` pairs so
-/// the exact same content always yields the exact same digest regardless of read order.
-#[must_use]
-pub fn bundle_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
-    let mut hasher = blake3::Hasher::new();
-    for (path, bytes) in files {
-        hasher.update(path.as_bytes());
-        hasher.update(&[0]);
-        hasher.update(bytes);
-        hasher.update(&[0]);
-    }
-    hasher.finalize().to_hex().to_string()
-}
-
-impl host_core::publish::StaticPublishService for CloudStaticPublishService {
-    fn publish(
-        &self,
-        request: &PublishRequest,
-        evidence: &Evidence,
-    ) -> Result<PublishResult, PublishError> {
-        require_validated_green(request, evidence)?;
-        let files = Self::read_and_scan_bundle(&request.dist_root)?;
-        let digest = bundle_digest(&files);
+        let digest = upload.artifact_digest;
         let object_key = self.artifacts.put_bundle(&digest, &files)?;
-        let pointer_url = self.pages.set_active(&object_key)?;
-        self.ledger
-            .record_active(&self.tenant_id, &request.task_id, &digest, &object_key);
-        Ok(PublishResult {
-            digest_blake3: digest,
-            deployed_at_unix_ms: now_unix_ms(),
-            pointer_url,
-        })
+        self.activate(digest, &object_key)
     }
 
-    fn rollback(&self, request: &RollbackRequest) -> Result<PublishResult, PublishError> {
+    pub fn rollback(&self, request: &RollbackRequest) -> Result<PublishResult, PublishError> {
         let object_key = self
             .ledger
-            .reactivate(&self.tenant_id, &request.target_digest)
+            .object_key_for(&self.tenant_id, &request.target_digest)?
             .ok_or_else(|| PublishError::UnknownDigest(request.target_digest.clone()))?;
-        let pointer_url = self.pages.set_active(&object_key)?;
+        self.activate(request.target_digest.clone(), &object_key)
+    }
+
+    fn activate(&self, digest: String, object_key: &str) -> Result<PublishResult, PublishError> {
+        let pointer_url = self.pages.set_active(object_key)?;
+        self.ledger
+            .record_active(&self.tenant_id, &digest, object_key)?;
         Ok(PublishResult {
-            digest_blake3: request.target_digest.clone(),
+            digest_blake3: digest,
             deployed_at_unix_ms: now_unix_ms(),
             pointer_url,
         })
@@ -207,29 +172,35 @@ pub mod fakes {
 
     #[derive(Default)]
     pub struct FakeDeploymentLedger {
-        // digest -> object_key, insertion order preserved for test assertions.
-        pub deployments: Mutex<Vec<(String, String)>>,
+        // (tenant, digest) -> object key.
+        pub deployments: Mutex<BTreeMap<(String, String), String>>,
     }
 
     impl DeploymentLedger for FakeDeploymentLedger {
-        fn record_active(&self, _tenant_id: &str, _task_id: &str, digest: &str, object_key: &str) {
+        fn record_active(
+            &self,
+            tenant_id: &str,
+            digest: &str,
+            object_key: &str,
+        ) -> Result<(), PublishError> {
             self.deployments
                 .lock()
                 .unwrap()
-                .push((digest.to_string(), object_key.to_string()));
+                .insert((tenant_id.into(), digest.into()), object_key.into());
+            Ok(())
         }
 
-        fn object_key_for(&self, _tenant_id: &str, digest: &str) -> Option<String> {
-            self.deployments
+        fn object_key_for(
+            &self,
+            tenant_id: &str,
+            digest: &str,
+        ) -> Result<Option<String>, PublishError> {
+            Ok(self
+                .deployments
                 .lock()
                 .unwrap()
-                .iter()
-                .find(|(d, _)| d == digest)
-                .map(|(_, key)| key.clone())
-        }
-
-        fn reactivate(&self, tenant_id: &str, digest: &str) -> Option<String> {
-            self.object_key_for(tenant_id, digest)
+                .get(&(tenant_id.into(), digest.into()))
+                .cloned())
         }
     }
 }
@@ -238,10 +209,12 @@ pub mod fakes {
 mod tests {
     use super::fakes::*;
     use super::*;
+    use host_core::contracts::Evidence;
     use host_core::contracts::{
         ExecutedCommandRecord, HiloValidationState, PreviewRuntimeReport, QualityDiagnosticsSummary,
     };
-    use host_core::publish::StaticPublishService;
+    use host_core::publish::PublishRequest;
+    use std::path::Path;
     use std::sync::Arc;
 
     fn write_dist(root: &Path, files: &[(&str, &str)]) {
@@ -252,13 +225,13 @@ mod tests {
         }
     }
 
-    fn validated_evidence(task_id: &str, hash: &str) -> Evidence {
+    fn validated_evidence(task_id: &str, hash: &str, checkpoint_ref: &str) -> Evidence {
         Evidence {
             schema_version: 1,
             evidence_id: "ev".into(),
             task_id: task_id.into(),
             tested_snapshot_hash: hash.into(),
-            checkpoint_ref: "chk".into(),
+            checkpoint_ref: checkpoint_ref.into(),
             commands: vec![ExecutedCommandRecord {
                 command: "pnpm".into(),
                 args: vec!["build".into()],
@@ -301,14 +274,11 @@ mod tests {
             }
         }
         impl DeploymentLedger for ArcStore<FakeDeploymentLedger> {
-            fn record_active(&self, t: &str, task: &str, d: &str, k: &str) {
-                self.0.record_active(t, task, d, k)
+            fn record_active(&self, t: &str, d: &str, k: &str) -> Result<(), PublishError> {
+                self.0.record_active(t, d, k)
             }
-            fn object_key_for(&self, t: &str, d: &str) -> Option<String> {
+            fn object_key_for(&self, t: &str, d: &str) -> Result<Option<String>, PublishError> {
                 self.0.object_key_for(t, d)
-            }
-            fn reactivate(&self, t: &str, d: &str) -> Option<String> {
-                self.0.reactivate(t, d)
             }
         }
         CloudStaticPublishService::new(
@@ -336,8 +306,10 @@ mod tests {
             dist_root: dir1.path().to_path_buf(),
             tested_snapshot_hash: hash1.clone(),
         };
-        let evidence1 = validated_evidence("task-1", &hash1);
-        let result1 = svc.publish(&req1, &evidence1).expect("v1 publishes");
+        let evidence1 = validated_evidence("task-1", &hash1, &req1.checkpoint_ref);
+        let result1 = svc
+            .publish(PublishUpload::from_directory(&req1, &evidence1).unwrap())
+            .expect("v1 publishes");
         let digest1 = result1.digest_blake3.clone();
         assert!(artifacts.uploaded.lock().unwrap().contains_key(&digest1));
 
@@ -351,8 +323,10 @@ mod tests {
             dist_root: dir2.path().to_path_buf(),
             tested_snapshot_hash: hash2.clone(),
         };
-        let evidence2 = validated_evidence("task-1", &hash2);
-        let result2 = svc.publish(&req2, &evidence2).expect("v2 publishes");
+        let evidence2 = validated_evidence("task-1", &hash2, &req2.checkpoint_ref);
+        let result2 = svc
+            .publish(PublishUpload::from_directory(&req2, &evidence2).unwrap())
+            .expect("v2 publishes");
         assert_ne!(result1.digest_blake3, result2.digest_blake3);
         assert_eq!(
             *pages.active_object_key.lock().unwrap(),
@@ -372,9 +346,9 @@ mod tests {
             dist_root: dir3.path().to_path_buf(),
             tested_snapshot_hash: hash3.clone(),
         };
-        let evidence3 = validated_evidence("task-1", &hash3);
+        let evidence3 = validated_evidence("task-1", &hash3, &req3.checkpoint_ref);
         let before_count = artifacts.uploaded.lock().unwrap().len();
-        let blocked = svc.publish(&req3, &evidence3);
+        let blocked = svc.publish(PublishUpload::from_directory(&req3, &evidence3).unwrap());
         assert!(matches!(blocked, Err(PublishError::SecretsDetected(_))));
         assert_eq!(
             artifacts.uploaded.lock().unwrap().len(),

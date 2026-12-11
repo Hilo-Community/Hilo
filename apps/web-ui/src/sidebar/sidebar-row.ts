@@ -1,6 +1,7 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
 import { attribute, button, label, visibility } from "../ui/dom-utils.js";
 import { attachMarquee } from "../ui/marquee.js";
+import { textInput } from "../ui/text-input.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import { CHEVRON_ICON, MORE_ICON, PLUS_ICON } from "./icons.js";
 
@@ -74,13 +75,13 @@ export class SidebarRow {
     this.select = button(doc, "sidebar-row-select");
     this.title = doc.createElement("span");
     this.title.className = "sidebar-row-title";
-    // A long session title fades at its edge and glides along under the pointer.
-    if (options.kind === "session") attachMarquee(this.title);
     if (options.kind === "session") {
       // Title and an optional second line ("23 minutes ago") stacked next to the icon.
       const text = doc.createElement("span");
       text.className = "sidebar-row-text";
-      text.appendChild(this.title);
+      const viewport = doc.createElement("span");
+      attachMarquee(viewport, this.title);
+      text.appendChild(viewport);
       this.select.appendChild(text);
     } else {
       this.select.appendChild(this.title);
@@ -210,9 +211,8 @@ export class SidebarRow {
       this.renameInput.focus();
       return;
     }
-    const input = this.el.ownerDocument.createElement("input");
+    const input = textInput(this.el.ownerDocument, "sidebar-rename-input");
     this.renameInput = input;
-    input.className = "sidebar-rename-input";
     input.value = value;
     input.maxLength = 80;
     input.setAttribute("aria-label", UI_STRINGS.sidebar.name);

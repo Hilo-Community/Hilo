@@ -1,4 +1,6 @@
 import { HILO_STATE_VISUAL_TOKENS, type HiloStateVisualTokens } from "@hilo/editor-cm6";
+import { baseName } from "../agent/tool-presentation.js";
+import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { renderReviewDiff } from "./diff-view.js";
 import { JUDGE_STRINGS } from "./strings.js";
 import type { AcceptResponse, JudgeReview } from "./types.js";
@@ -36,25 +38,12 @@ export interface ReviewPanelActions {
   fileChanged?(): void;
   /** Shows the file in the editor, outside the review. */
   openFile?(path: string): void;
-  /** The name of a chat, for the heading of its changes. */
+  /** The name of the chat that originated a proposed change. */
   chatTitle?(chatId: string): string | undefined;
-}
-
-const ICON_CHAT =
-  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>';
-
-/** The changes of one chat: a heading (when several chats have changes) and their files. */
-interface ChatGroup {
-  readonly element: HTMLElement;
-  readonly heading: HTMLElement;
-  readonly title: HTMLElement;
-  readonly files: HTMLElement;
 }
 
 const ICON_CHEVRON =
   '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_CODE =
-  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_ACCEPT =
   '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path class="hilo-judge-check" d="M3.5 8.3l3 3 6-6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_REJECT =
@@ -72,11 +61,14 @@ interface FileSection {
   readonly path: string;
   readonly element: HTMLElement;
   readonly toggle: HTMLButtonElement;
+  readonly source: HTMLElement;
   readonly stats: HTMLElement;
   readonly accept: HTMLButtonElement;
   readonly reject: HTMLButtonElement;
   readonly open: HTMLButtonElement;
+  readonly viewport: HTMLElement;
   body: HTMLElement;
+  scrollbar?: ThinScrollbar;
   state: "pending" | "accepted" | "conflict" | "rejected";
   conflict?: Conflict;
 }
@@ -112,7 +104,7 @@ export class JudgeReviewPanel {
   private readonly reviewsById = new Map<string, JudgeReview>();
   /** In display order: the reviews in arrival order, each review's files in its own order. */
   private readonly sections = new Map<string, FileSection>();
-  private readonly groups = new Map<string, ChatGroup>();
+  private readonly groups = new Map<string, HTMLElement>();
   private readonly list: HTMLElement;
   private readonly conflictNotice: HTMLElement;
   private readonly status: HTMLElement;
@@ -170,14 +162,14 @@ export class JudgeReviewPanel {
   addReview(review: JudgeReview): void {
     let next = this.removeSections(review.reviewId);
     const group = this.group(review.chatId ?? "");
-    if (next && next.parentElement !== group.files) next = null;
+    if (next && next.parentElement !== group) next = null;
     this.reviewsById.set(review.reviewId, review);
     for (const file of review.files) {
       const section = this.fileSection(review, file.path);
       this.sections.set(section.key, section);
-      group.files.insertBefore(section.element, next);
+      group.insertBefore(section.element, next);
     }
-    this.pruneGroups();
+    this.refreshGroups();
     this.refreshChanges();
     if (!this.selected || !this.fileChanges.has(this.selected)) {
       this.markSelected(this.firstPending()?.path ?? "");
@@ -189,7 +181,7 @@ export class JudgeReviewPanel {
   removeReview(reviewId: string): void {
     if (!this.reviewsById.delete(reviewId)) return;
     this.removeSections(reviewId);
-    this.pruneGroups();
+    this.refreshGroups();
     this.refreshChanges();
     if (!this.fileChanges.has(this.selected)) this.markSelected(this.firstPending()?.path ?? "");
     this.render();
@@ -201,8 +193,8 @@ export class JudgeReviewPanel {
   }
 
   /** Brings a file of the review into view. False when the file has nothing left to review. */
-  selectFile(path: string): boolean {
-    const section = this.firstPending(path);
+  selectFile(path: string, reviewId?: string): boolean {
+    const section = this.firstPending(path, reviewId);
     if (!section) return false;
     this.setExpanded(section, true);
     this.markSelected(path);
@@ -212,6 +204,7 @@ export class JudgeReviewPanel {
   }
 
   destroy(): void {
+    for (const section of this.sections.values()) section.scrollbar?.destroy();
     this.element.remove();
   }
 
@@ -220,6 +213,7 @@ export class JudgeReviewPanel {
     const owned = [...this.sections.values()].filter((s) => s.reviewId === reviewId);
     const next = owned.at(-1)?.element.nextElementSibling ?? null;
     for (const section of owned) {
+      section.scrollbar?.destroy();
       section.element.remove();
       this.sections.delete(section.key);
     }
@@ -227,36 +221,31 @@ export class JudgeReviewPanel {
   }
 
   /** The group of a chat's changes ("" outside a chat), created at the end of the list. */
-  private group(chatId: string): ChatGroup {
+  private group(chatId: string): HTMLElement {
     const existing = this.groups.get(chatId);
     if (existing) return existing;
     const element = this.el("section", "hilo-judge-group");
     element.dataset.chatId = chatId;
-    const heading = this.el("div", "hilo-judge-group-heading");
-    const icon = this.el("span", "hilo-judge-group-icon");
-    icon.innerHTML = ICON_CHAT;
-    const title = this.el("span", "hilo-judge-group-title");
-    heading.append(icon, title);
-    const files = this.el("div", "hilo-judge-group-files");
-    element.append(heading, files);
     this.list.append(element);
-    const group = { element, heading, title, files };
-    this.groups.set(chatId, group);
-    return group;
+    this.groups.set(chatId, element);
+    return element;
   }
 
-  /** Drops empty groups; headings show only when changes come from several chats. */
-  private pruneGroups(): void {
+  /** Drops empty groups and updates the chat name shown alongside each file. */
+  private refreshGroups(): void {
     for (const [chatId, group] of this.groups) {
-      if (group.files.childElementCount > 0) continue;
-      group.element.remove();
+      if (group.childElementCount) continue;
+      group.remove();
       this.groups.delete(chatId);
     }
-    const several = this.groups.size > 1;
-    for (const [chatId, group] of this.groups) {
-      group.heading.hidden = !several;
-      group.title.textContent =
-        (chatId && this.actions.chatTitle?.(chatId)) || JUDGE_STRINGS.otherChanges;
+    for (const section of this.sections.values()) {
+      const chatId = this.reviewsById.get(section.reviewId)?.chatId;
+      const title = chatId ? this.actions.chatTitle?.(chatId) : undefined;
+      const suffix = title ? ` · ${title}` : "";
+      section.source.textContent = suffix;
+      section.source.hidden = !title;
+      section.toggle.title = section.path + suffix;
+      section.toggle.setAttribute("aria-label", JUDGE_STRINGS.toggleFile(section.path) + suffix);
     }
   }
 
@@ -264,9 +253,12 @@ export class JudgeReviewPanel {
     return [...this.sections.values()].find((s) => s.path === path);
   }
 
-  private firstPending(path?: string): FileSection | undefined {
+  private firstPending(path?: string, reviewId?: string): FileSection | undefined {
     return [...this.sections.values()].find(
-      (s) => s.state !== "accepted" && (path === undefined || s.path === path),
+      (s) =>
+        s.state !== "accepted" &&
+        (path === undefined || s.path === path) &&
+        (reviewId === undefined || s.reviewId === reviewId),
     );
   }
 
@@ -304,19 +296,10 @@ export class JudgeReviewPanel {
     const toggle = this.button("hilo-judge-file-toggle", "", () =>
       this.setExpanded(section, toggle.getAttribute("aria-expanded") !== "true"),
     );
-    toggle.setAttribute("aria-label", JUDGE_STRINGS.toggleFile(path));
-    toggle.title = path;
-    const slash = path.lastIndexOf("/");
     const chevron = this.el("span", "hilo-judge-file-chevron");
     chevron.innerHTML = ICON_CHEVRON;
-    const icon = this.el("span", "hilo-judge-file-icon");
-    icon.innerHTML = ICON_CODE;
-    toggle.append(
-      chevron,
-      icon,
-      this.el("span", "hilo-judge-file-name", path.slice(slash + 1)),
-      this.el("span", "hilo-judge-file-dir", slash > 0 ? path.slice(0, slash) : ""),
-    );
+    const source = this.el("span", "hilo-judge-file-source");
+    toggle.append(chevron, this.el("span", "hilo-judge-file-name", baseName(path)), source);
     const stats = this.el("span", "hilo-judge-file-stats");
     const accept = this.button("hilo-judge-file-accept", "", () => {
       void this.acceptSections([section]);
@@ -342,10 +325,12 @@ export class JudgeReviewPanel {
       path,
       element,
       toggle,
+      source,
       stats,
       accept,
       reject,
       open,
+      viewport: this.el("div", "hilo-judge-diff-viewport"),
       body: this.el("div", ""),
       state: "pending",
     };
@@ -365,7 +350,8 @@ export class JudgeReviewPanel {
       }
       element.append(list);
     }
-    element.append(section.body);
+    section.viewport.append(section.body);
+    element.append(section.viewport);
     this.drawDiff(section, review);
     this.setExpanded(section, true);
     return section;
@@ -389,9 +375,13 @@ export class JudgeReviewPanel {
           }
         : {},
     );
+    section.scrollbar?.destroy();
     section.body.replaceWith(element);
     section.body = element;
-    section.body.hidden = section.toggle.getAttribute("aria-expanded") === "false";
+    section.body.hidden = section.viewport.hidden;
+    section.scrollbar = attachThinScrollbar(section.viewport, element, "x", {
+      followContent: true,
+    });
     section.stats.replaceChildren();
     if (stats.added) section.stats.append(this.el("span", "hilo-judge-added", `+${stats.added}`));
     if (stats.removed) {
@@ -402,6 +392,7 @@ export class JudgeReviewPanel {
   private setExpanded(section: FileSection, expanded: boolean): void {
     section.toggle.setAttribute("aria-expanded", String(expanded));
     section.body.hidden = !expanded;
+    section.viewport.hidden = !expanded;
   }
 
   /** `✕` on one file: the Host drops it from its change (and closes a change left empty). */
@@ -411,9 +402,10 @@ export class JudgeReviewPanel {
     await this.run(async () => {
       await this.actions.rejectFile(section.path, review);
       section.state = "rejected";
+      section.scrollbar?.destroy();
       section.element.remove();
       this.sections.delete(section.key);
-      this.pruneGroups();
+      this.refreshGroups();
       this.refreshChanges();
       if (!this.fileChanges.has(this.selected)) this.markSelected(this.firstPending()?.path ?? "");
       this.actions.fileChanged?.();

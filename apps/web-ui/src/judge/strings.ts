@@ -4,7 +4,9 @@ export const JUDGE_STRINGS = {
   panel: "Change review",
   verifying: (attempt: number) => `Judge: verifying attempt ${attempt}…`,
   firstVerdict: (label: string, seconds: string) =>
-    `Judge: ${label} on impacted tests (${seconds} s)`,
+    `Judge: ${label} on the first check (${seconds} s)`,
+  firstCheckPassed: (seconds: string) =>
+    `Judge: first check passed (${seconds} s). Verification continues…`,
   retrying: (attempt: number) => `Judge: failed, sent back to the agent (attempt ${attempt})`,
   ready: (label: string) => `Change ready for review: ${label}`,
   open: "Open review",
@@ -53,6 +55,7 @@ export const JUDGE_STRINGS = {
   discardComment: "Discard this note",
   addedLabel: (line: number) => `Line ${line} · Added to the request`,
   removeComment: "Remove from the request",
+  noOriginChat: "Open the chat that proposed this change to add the note.",
   noAgentChat: "Open an agent chat to add this note to your next message.",
   /** What the agent receives for a note left on one line of its change. */
   lineNote: (path: string, line: number, code: string, note: string) =>
@@ -65,7 +68,6 @@ export const JUDGE_STRINGS = {
     count === 1 ? "1 unchanged line" : `${count} unchanged lines`,
   showMoreLines: "Show more lines",
   noChange: "No change",
-  otherChanges: "Other changes",
   summary: (files: number) => (files === 1 ? "1 file changed" : `${files} files changed`),
   accepting: "Applying…",
   moved: "The file changed while applying; try again.",

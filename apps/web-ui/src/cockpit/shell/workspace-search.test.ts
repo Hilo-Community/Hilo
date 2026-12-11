@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { HiloEditorView, InMemoryBinaryHostBridge, promptInputOf } from "@hilo/editor-cm6";
+import { HiloEditorView, InMemoryBinaryHostBridge } from "@hilo/editor-cm6";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CockpitDomController, createCockpitStoreBundle } from "../../index.js";
 import type { CockpitSearchResultItem } from "../../stores/types.js";
@@ -68,14 +68,15 @@ describe("Workspace search", () => {
       "Recent session",
     );
     filter("all");
-    const field = root.querySelector<HTMLElement>(".hilo-search-dialog-header .cm-content");
-    const input = promptInputOf(field?.closest(".cm-editor") ?? null);
-    if (!input || !field) throw new Error("search input missing");
+    const field = root.querySelector<HTMLInputElement>(".hilo-search-dialog-header input");
+    if (!field) throw new Error("search input missing");
     expect(document.activeElement).toBe(field);
-    // Happy DOM dispatches selectionchange synchronously during focused CodeMirror updates.
-    field.blur();
+    const type = (query: string) => {
+      field.value = query;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
     const search = (query: string) => {
-      input.setText(query);
+      type(query);
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     };
 
@@ -91,7 +92,7 @@ describe("Workspace search", () => {
     expect(shown.searchQuery).toBe("new");
     expect(shown.searchResults.map((result) => result.filePath)).toEqual(["src/new.ts"]);
 
-    input.setText("");
+    type("");
     const suggestions = root.querySelectorAll<HTMLButtonElement>(".hilo-search-suggestion");
     suggestions[1]?.click();
     expect(openWorkspace).toHaveBeenCalledOnce();

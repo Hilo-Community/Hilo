@@ -330,14 +330,58 @@ pub fn parse_vitest(stdout: &str, workspace: &Path) -> Vec<DiagnosticEntry> {
     items
 }
 
-/// Total and failed test counts of a Vitest JSON report, if it parsed.
-#[must_use]
-pub fn vitest_counts(stdout: &str) -> Option<(u64, u64)> {
-    let report = vitest_report(stdout)?;
-    Some((
-        report["numTotalTests"].as_u64()?,
-        report["numFailedTests"].as_u64()?,
-    ))
+/// A successful exit proves coverage only when tests passed and every requested file ran.
+pub(super) fn require_vitest_coverage(
+    stdout: &str,
+    workspace: &Path,
+    required: &[String],
+) -> Result<(), DiagnosticEntry> {
+    let Some(report) = vitest_report(stdout) else {
+        return Err(test_failure(
+            "",
+            "Vitest did not provide a readable test report.",
+        ));
+    };
+    match (
+        report["numTotalTests"].as_u64(),
+        report["numPassedTests"].as_u64(),
+    ) {
+        (Some(0), _) => return Err(test_failure("", "Vitest did not execute any tests.")),
+        (Some(total), Some(passed)) if total == passed && report["numFailedTests"] == 0 => {}
+        _ => {
+            return Err(test_failure(
+                "",
+                "Vitest did not report that all required tests ran and passed.",
+            ))
+        }
+    }
+
+    let mut passed_files = std::collections::BTreeSet::new();
+    for file in report["testResults"].as_array().into_iter().flatten() {
+        if file["assertionResults"]
+            .as_array()
+            .is_some_and(|tests| tests.iter().any(|test| test["status"] == "passed"))
+        {
+            if let Some(path) = file["name"].as_str() {
+                passed_files.insert(relative(path, workspace));
+            }
+        }
+    }
+    for test in required {
+        if !passed_files.contains(test) {
+            return Err(test_failure(
+                test,
+                "Vitest did not run the required test file.",
+            ));
+        }
+    }
+    if passed_files.is_empty() {
+        return Err(test_failure(
+            "",
+            "Vitest did not report any passing test files.",
+        ));
+    }
+    Ok(())
 }
 
 fn vitest_report(stdout: &str) -> Option<Value> {
@@ -459,7 +503,6 @@ mod tests {
             .message
             .starts_with("adds: AssertionError: expected 4 to be 3"));
         assert_eq!(items[1].message, "SyntaxError: Unexpected token");
-        assert_eq!(vitest_counts(report), Some((2, 1)));
     }
 
     #[test]

@@ -1,4 +1,3 @@
-import type { PromptInput } from "@hilo/editor-cm6";
 import { isMacPlatform } from "../cockpit/panels/panel-shortcuts.js";
 import { card, textField } from "./controls.js";
 
@@ -58,7 +57,6 @@ const SHORTCUTS = [
 export class ShortcutsPanel {
   readonly element: HTMLElement;
   private readonly list: HTMLElement;
-  private readonly searchInput: PromptInput;
 
   constructor(private readonly doc: Document) {
     this.element = doc.createElement("section");
@@ -72,7 +70,6 @@ export class ShortcutsPanel {
       search: true,
       onChange: (text) => this.render(text),
     });
-    this.searchInput = search.input;
     this.list = doc.createElement("div");
     this.list.className = "hilo-shortcut-list";
     this.element.append(title, search.element, this.list);
@@ -80,7 +77,6 @@ export class ShortcutsPanel {
   }
 
   destroy(): void {
-    this.searchInput.destroy();
     this.element.remove();
   }
 

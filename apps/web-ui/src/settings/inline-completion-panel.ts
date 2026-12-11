@@ -1,4 +1,5 @@
 import { Picker, card, row, toggle } from "./controls.js";
+import { PanelNotices } from "./notice.js";
 
 export interface InlineCompletionSettings {
   enabled: boolean;
@@ -28,6 +29,7 @@ export class InlineCompletionPanel {
   readonly element: HTMLElement;
   private readonly content: HTMLElement;
   private readonly notice: HTMLElement;
+  private readonly notices = new PanelNotices();
   private picker: { close(): void } | undefined;
   private disposed = false;
 
@@ -47,6 +49,7 @@ export class InlineCompletionPanel {
 
   destroy(): void {
     this.disposed = true;
+    this.notices.clear();
     this.picker?.close();
     this.element.remove();
   }
@@ -56,7 +59,7 @@ export class InlineCompletionPanel {
       const status = await this.host.status();
       if (!this.disposed) this.render(status);
     } catch (error) {
-      if (!this.disposed) this.notice.textContent = String(error);
+      if (!this.disposed) this.notices.show(this.notice, String(error));
     }
   }
 
@@ -68,16 +71,15 @@ export class InlineCompletionPanel {
     let settings = status.settings;
     const save = (change: Partial<InlineCompletionSettings>) => {
       settings = { ...settings, ...change };
-      this.notice.textContent = "Saving…";
+      this.notices.show(this.notice, "");
+      this.element.setAttribute("aria-busy", "true");
       this.host
         .save(settings)
         .then(() => this.load())
-        .then(() => {
-          if (!this.disposed) this.notice.textContent = "Saved.";
-        })
         .catch((error: unknown) => {
-          if (!this.disposed) this.notice.textContent = String(error);
-        });
+          if (!this.disposed) this.notices.show(this.notice, String(error));
+        })
+        .finally(() => this.element.removeAttribute("aria-busy"));
     };
 
     const recommended = status.models.find((m) => m.id === status.activeModel);
@@ -109,7 +111,7 @@ export class InlineCompletionPanel {
     refresh.className = "hilo-general-trigger is-plain";
     refresh.textContent = "Check again";
     refresh.addEventListener("click", () => {
-      this.notice.textContent = "";
+      this.notices.show(this.notice, "");
       void this.load();
     });
 

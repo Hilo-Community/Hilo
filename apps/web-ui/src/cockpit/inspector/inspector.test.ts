@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { HiloEditorView, InMemoryBinaryHostBridge } from "@hilo/editor-cm6";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CockpitDomController, createCockpitStoreBundle } from "../../index.js";
 import type { Inspector } from "./inspector.js";
 
@@ -17,7 +17,8 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     const controller = new CockpitDomController({ rootContainer, stores, editorView });
     const editorDom = editorView.getEditorView().dom;
     const zone4 = controller.getZoneElements().zone4;
-    const tree = () => zone4.querySelector<HTMLElement>(".hilo-file-tree");
+    const project = zone4.querySelector(".hilo-zone-4-tree-column:not(.hilo-zone-4-changes-tree)");
+    const tree = () => project?.querySelector<HTMLElement>(".hilo-file-tree");
     expect(tree()?.textContent).toBe("No project open");
     stores.setFileTree([
       { path: "src", name: "src", depth: 0, isDirectory: true, validationState: "UnchangedBlue" },
@@ -32,7 +33,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     const rows = tree()?.querySelectorAll<HTMLElement>(".cm-hilo-virtual-tree-row");
     expect(rows).toHaveLength(1);
     expect(rows?.[0]?.getAttribute("aria-expanded")).toBe("false");
-    const filter = zone4.querySelector<HTMLInputElement>(".hilo-file-tree-filter");
+    const filter = project?.querySelector<HTMLInputElement>(".hilo-file-tree-filter");
     if (!filter) throw new Error("Missing tree filter");
     filter.value = "zzz";
     filter.dispatchEvent(new Event("input"));
@@ -43,8 +44,8 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(filter.value).toBe("");
     expect(tree()?.querySelectorAll(".cm-hilo-virtual-tree-row")).toHaveLength(1);
-    zone4.querySelector<HTMLElement>('.hilo-file-tree [data-path="src"]')?.click();
-    zone4.querySelectorAll<HTMLElement>(".hilo-file-tree .cm-hilo-virtual-tree-row")[1]?.click();
+    tree()?.querySelector<HTMLElement>('[data-path="src"]')?.click();
+    tree()?.querySelectorAll<HTMLElement>(".cm-hilo-virtual-tree-row")[1]?.click();
     expect(stores.zone4.getState().activeDocumentId).toBe("src/app.ts");
     expect(
       rootContainer
@@ -56,6 +57,146 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     controller.destroy();
     rootContainer.remove();
   });
+  it("navigates new-tab actions and opens a random file and shows tree selections in one Files tab", () => {
+    const rootContainer = document.createElement("div");
+    document.body.append(rootContainer);
+    const stores = createCockpitStoreBundle();
+    const editorView = new HiloEditorView({
+      initialDocumentId: "main.ts",
+      initialContent: "",
+      ipcChannel: new InMemoryBinaryHostBridge(),
+    });
+    const controller = new CockpitDomController({ rootContainer, stores, editorView });
+    try {
+      stores.toggleInspector(true);
+      stores.setFileTree(
+        ["hello.py", "monitor.c"].map((path) => ({
+          path,
+          name: path,
+          depth: 0,
+          isDirectory: false,
+          validationState: "UnchangedBlue",
+        })),
+      );
+      const editorDom = editorView.getEditorView().dom;
+      const add = rootContainer.querySelector<HTMLButtonElement>(
+        ".hilo-zone-4-header .hilo-header-tab-add",
+      );
+      const launcher = rootContainer.querySelector<HTMLElement>(".hilo-inspector-launcher");
+      if (!add || !launcher) throw new Error("Missing inspector launcher");
+
+      add.click();
+      const [changes, files] = launcher.querySelectorAll("button");
+      expect(document.activeElement).toBe(changes);
+      expect(
+        rootContainer.querySelector('.hilo-zone-4-header [aria-selected="true"]')?.textContent,
+      ).toBe("New tab");
+      expect(
+        Array.from(launcher.querySelectorAll("button"), (button) => button.textContent),
+      ).toEqual(["Changes1", "Files2", "Terminal"]);
+      expect(launcher.querySelector("input")).toBeNull();
+
+      changes?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement).toBe(files);
+      expect(files?.querySelector("kbd")?.textContent).toBe("2");
+      files?.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }));
+      expect(launcher.hidden).toBe(true);
+      expect(document.activeElement?.classList.contains("hilo-file-tree-filter")).toBe(true);
+      const tab = rootContainer.querySelector<HTMLElement>('[data-files-tab="true"]');
+      expect(["hello.py", "monitor.c"]).toContain(tab?.textContent);
+      expect(tab?.textContent).toBe(stores.zone4.getState().activeDocumentId);
+
+      const icons: (string | undefined)[] = [];
+      for (const path of ["hello.py", "monitor.c"]) {
+        rootContainer
+          .querySelector<HTMLElement>(`.hilo-zone-4-tree-column [data-path="${path}"]`)
+          ?.click();
+        expect(rootContainer.querySelector('[data-files-tab="true"]')).toBe(tab);
+        expect(tab?.textContent).toBe(path);
+        expect(stores.zone4.getState().activeDocumentId).toBe(path);
+        icons.push(tab?.querySelector(".hilo-header-tab-icon")?.innerHTML);
+      }
+      expect(icons[0]).toBeTruthy();
+      expect(icons[1]).toBeTruthy();
+      expect(icons[0]).not.toBe(icons[1]);
+      expect(rootContainer.querySelectorAll(".hilo-zone-4-header [role=tab]")).toHaveLength(2);
+      expect(editorView.getEditorView().dom).toBe(editorDom);
+      expect(editorDom.isConnected).toBe(true);
+    } finally {
+      controller.destroy();
+      rootContainer.remove();
+    }
+  });
+
+  it("opens Changes from New tab while keeping the editor tab available", () => {
+    const rootContainer = document.createElement("div");
+    document.body.append(rootContainer);
+    const stores = createCockpitStoreBundle();
+    const editorView = new HiloEditorView({
+      initialDocumentId: "src/main.ts",
+      initialContent: "",
+      ipcChannel: new InMemoryBinaryHostBridge(),
+    });
+    const controller = new CockpitDomController({ rootContainer, stores, editorView });
+    stores.selectFileFromTree("src/main.ts", "const ready = true;");
+    stores.toggleInspector(false);
+
+    const editorTab = rootContainer.querySelector<HTMLElement>(
+      '.hilo-zone-4-header [data-path="src/main.ts"]',
+    );
+    expect(rootContainer.querySelector(".hilo-review-button")).toBeNull();
+    rootContainer.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
+    rootContainer
+      .querySelector<HTMLButtonElement>('.hilo-inspector-launcher [aria-keyshortcuts="1"]')
+      ?.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(
+      rootContainer.querySelector('[data-review-tab="true"]')?.getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(rootContainer.querySelector(".hilo-zone-4-changes-empty")?.hasAttribute("hidden")).toBe(
+      false,
+    );
+    expect(editorTab?.getAttribute("aria-selected")).toBe("false");
+
+    editorTab?.click();
+    expect(editorTab?.getAttribute("aria-selected")).toBe("true");
+    expect(rootContainer.querySelector(".hilo-zone-4-changes-empty")?.hasAttribute("hidden")).toBe(
+      true,
+    );
+    const inspector = (controller as unknown as { inspector: Inspector }).inspector;
+    inspector.showTurnReview(
+      [
+        {
+          path: "src/other.ts",
+          added: 1,
+          removed: 1,
+          preview: {
+            oldText: "old",
+            newText: "new",
+            added: 1,
+            removed: 1,
+            lines: [
+              { kind: "-", text: "old" },
+              { kind: "+", text: "new" },
+            ],
+          },
+        },
+      ],
+      "GitHub Copilot",
+    );
+    const turnReview = rootContainer.querySelector(".hilo-zone-4-turn-review");
+    expect(turnReview?.querySelector("h3")?.textContent).toBe("other.ts · GitHub Copilot");
+    expect(turnReview?.querySelector("h3")?.title).toBe("src/other.ts");
+    expect(turnReview?.querySelector('[data-kind="+"]')?.textContent).toContain("new");
+    expect(turnReview?.closest(".hilo-zone-4-review-host")?.hasAttribute("hidden")).toBe(false);
+    editorTab?.click();
+    expect(turnReview?.isConnected).toBe(false);
+    expect(editorView.getStoreSnapshot().mountCount).toBe(1);
+    controller.destroy();
+    editorView.destroy();
+    rootContainer.remove();
+  });
+
   it("keeps opened files as header tabs and closes them with the x", () => {
     const rootContainer = document.createElement("div");
     document.body.appendChild(rootContainer);
@@ -177,6 +318,68 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+  it("keeps views in launcher order, with independent Files tabs and one Changes tab", () => {
+    const { stores, root } = setup();
+    stores.toggleInspector(true);
+    stores.setFileTree(
+      ["hello.py", "monitor.c"].map((path) => ({
+        path,
+        name: path,
+        depth: 0,
+        isDirectory: false,
+        validationState: "UnchangedBlue",
+      })),
+    );
+    const add = root.querySelector<HTMLButtonElement>(".hilo-zone-4-header .hilo-header-tab-add");
+    const header = root.querySelector<HTMLElement>(".hilo-zone-4-header");
+    if (!add || !header) throw new Error("Missing inspector header");
+    const tabs = () => [...header.querySelectorAll<HTMLElement>("[role=tab]")];
+    const labels = () => tabs().map((tab) => tab.textContent);
+    const active = () => header.querySelector('[aria-selected="true"]');
+    const choose = (key: string) =>
+      root
+        .querySelector<HTMLButtonElement>(`.hilo-inspector-launcher [aria-keyshortcuts="${key}"]`)
+        ?.click();
+    const selectFile = (path: string) =>
+      root.querySelector<HTMLElement>(`.hilo-zone-4-tree-column [data-path="${path}"]`)?.click();
+
+    const initial = labels()[0];
+    add.click();
+    add.click();
+    choose("1");
+    expect(labels()).toEqual([initial, "New tab", "Changes"]);
+    const changes = active();
+
+    const firstFiles = tabs()[1];
+    firstFiles?.click();
+    choose("2");
+    selectFile("hello.py");
+    expect(active()).toBe(firstFiles);
+    expect(labels()).toEqual([initial, "hello.py", "Changes"]);
+
+    add.click();
+    const secondFiles = tabs()[3];
+    choose("2");
+    selectFile("monitor.c");
+    expect(active()).toBe(secondFiles);
+    expect(labels()).toEqual([initial, "hello.py", "Changes", "monitor.c"]);
+
+    firstFiles?.click();
+    expect(stores.zone4.getState().activeDocumentId).toBe("hello.py");
+    secondFiles?.click();
+    expect(stores.zone4.getState().activeDocumentId).toBe("monitor.c");
+
+    add.click();
+    choose("1");
+    expect(active()).toBe(changes);
+    expect(labels()).toEqual([initial, "hello.py", "Changes", "monitor.c"]);
+
+    secondFiles?.querySelector<HTMLButtonElement>(".hilo-header-tab-close")?.click();
+    firstFiles?.click();
+    expect(active()).toBe(firstFiles);
+    expect(labels()).toEqual([initial, "hello.py", "Changes"]);
+  });
+
   it("keeps unsaved edits of a project while another project is shown", () => {
     const { stores } = setup();
     stores.setProjectPath("/projects/a");
@@ -206,6 +409,8 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
 
   it("asks before closing a tab with unsaved changes and honours each choice", async () => {
     const { stores, editorView, tab, close, dialog, choose } = setup();
+    stores.setProjectPath("/projects/a");
+    stores.toggleInspector(true);
     stores.selectFileFromTree("src/a.ts", "const a = 1;");
     editorView.dispatchUserEdit(0, 0, "// ");
 
@@ -216,13 +421,16 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     expect(dialog()).toBeNull();
     expect(tab("src/a.ts")).not.toBeNull();
     expect(stores.isDocumentUnsaved("src/a.ts")).toBe(true);
+    expect(stores.zone1.getState().inspectorOpen).toBe(true);
 
     close("src/a.ts");
     choose("discard");
     await settle();
     expect(tab("src/a.ts")).toBeNull();
     expect(stores.getDocumentContent("src/a.ts")).toBeUndefined();
+    expect(stores.zone1.getState().inspectorOpen).toBe(false);
 
+    stores.toggleInspector(true);
     stores.selectFileFromTree("src/c.ts", "const c = 1;");
     editorView.dispatchUserEdit(0, 0, "// ");
     close("src/c.ts");
@@ -231,6 +439,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     await settle();
     expect(tab("src/c.ts")).toBeNull();
     expect(stores.isDocumentUnsaved("src/c.ts")).toBe(false);
+    expect(stores.zone1.getState().inspectorOpen).toBe(false);
   });
 
   it("closes a tab without asking when it has no unsaved changes", () => {
@@ -239,6 +448,42 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     close("src/a.ts");
     expect(dialog()).toBeNull();
     expect(tab("src/a.ts")).toBeNull();
+  });
+
+  it.each([
+    { label: "New tab", shortcut: null },
+    { label: "Changes", shortcut: "1" },
+    { label: "Files", shortcut: "2" },
+  ])("collapses the panel when $label is its last tab", ({ label, shortcut }) => {
+    const { stores, root, close } = setup();
+    stores.setProjectPath("/projects/a");
+    stores.selectFileFromTree("src/first.ts", "const first = true;");
+    const toggle = root.querySelector<HTMLButtonElement>(".hilo-inspector-toggle");
+    const header = root.querySelector<HTMLElement>(".hilo-zone-4-header");
+    const shell = root.querySelector<HTMLElement>(".hilo-cockpit-shell");
+    toggle?.click();
+    if (shortcut) {
+      root
+        .querySelector<HTMLButtonElement>(
+          `.hilo-inspector-launcher [aria-keyshortcuts="${shortcut}"]`,
+        )
+        ?.click();
+    }
+
+    close("src/first.ts");
+    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(header?.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expect(header?.querySelector('[role="tab"]')?.textContent).toBe(label);
+
+    close(label);
+    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(header?.hidden).toBe(true);
+    expect(shell?.style.gridTemplateColumns.endsWith(" 0px")).toBe(true);
+
+    toggle?.click();
+    expect(header?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+      "New tab",
+    );
   });
 
   it("gives each work group its own file tabs, and an empty group shows the empty state", () => {
@@ -405,6 +650,38 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     const openFile = (path: string) => inspector.openFile(path);
     return { stores, editorView, ipcChannel, openFile, root };
   }
+
+  it("tries another file when the random Files selection cannot be read", async () => {
+    const read = vi.fn(async (path: string) => {
+      if (path === "image.png") throw new Error("Cannot read binary file");
+      return "int main() { return 0; }";
+    });
+    const { stores, editorView, root } = setupWithDisk(read);
+    stores.setProjectPath("/projects/a");
+    stores.setFileTree(
+      ["image.png", "main.c"].map((path) => ({
+        path,
+        name: path,
+        depth: 0,
+        isDirectory: false,
+        validationState: "UnchangedBlue",
+      })),
+    );
+    root.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
+    const random = vi.spyOn(Math, "random").mockReturnValueOnce(0);
+    try {
+      root
+        .querySelector<HTMLButtonElement>('.hilo-inspector-launcher [aria-keyshortcuts="2"]')
+        ?.click();
+    } finally {
+      random.mockRestore();
+    }
+    await settle();
+
+    expect(read.mock.calls).toEqual([["image.png"], ["main.c"]]);
+    expect(root.querySelector('[data-files-tab="true"]')?.textContent).toBe("main.c");
+    expect(editorView.getDocumentText()).toBe("int main() { return 0; }");
+  });
 
   it("loads the other project's file into the editor when both have the same relative path", async () => {
     const disk: Record<string, string> = {

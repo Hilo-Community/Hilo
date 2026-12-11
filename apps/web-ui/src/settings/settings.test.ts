@@ -1,10 +1,5 @@
 // @vitest-environment happy-dom
-import {
-  HiloEditorView,
-  InMemoryBinaryHostBridge,
-  type PromptInput,
-  promptInputOf,
-} from "@hilo/editor-cm6";
+import { HiloEditorView, InMemoryBinaryHostBridge } from "@hilo/editor-cm6";
 import { describe, expect, it, vi } from "vitest";
 import { CockpitDomController, createCockpitStoreBundle } from "../index.js";
 import { WORK_MODE_KEY, readWorkMode, saveWorkMode } from "../state/work-mode.js";
@@ -20,9 +15,15 @@ import {
 } from "./agent-registry.js";
 import { SettingsPage } from "./settings-page.js";
 
-/** The CodeMirror field whose content has `label`. */
-const fieldIn = (root: ParentNode, label: string) =>
-  promptInputOf(root.querySelector(`[aria-label="${label}"]`)?.closest(".cm-editor") ?? null);
+const settingsSearch = (root: ParentNode, label = "Search settings") => {
+  const search = root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!search) throw new Error(`Missing ${label} field`);
+  return search;
+};
+const editSearch = (search: HTMLInputElement, value: string) => {
+  search.value = value;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+};
 const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
@@ -99,16 +100,76 @@ const click = (root: ParentNode, label: string) => {
 const cards = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(".hilo-registry-card")];
 
 describe("agent registry state", () => {
+  it("shows local rows on the opening click while the network is still pending", async () => {
+    const { host } = fakeHost(listing([agent("cached")], [installed("cached")]));
+    let finish!: (value: AgentRegistryListing) => void;
+    const remote = new Promise<AgentRegistryListing>((resolve) => {
+      finish = resolve;
+    });
+    const page = new SettingsPage(document, { agentRegistry: host });
+    page.showGeneral();
+    await settle();
+    expect(vi.mocked(host.list).mock.calls).toEqual([[false]]);
+    vi.mocked(host.list).mockReturnValueOnce(remote);
+    page.showExternalAgents();
+    expect(buttons(page.element, "CACHED settings")).toHaveLength(1);
+    expect(page.element.querySelector(".hilo-registry-alert")?.hasAttribute("hidden")).toBe(true);
+    finish(listing([agent("new")]));
+    await settle();
+    expect(cards(page.element).map((c) => c.dataset.agent)).toEqual(["new"]);
+    page.showGeneral();
+    page.showExternalAgents();
+    expect(vi.mocked(host.list).mock.calls).toEqual([[false], [true]]);
+    page.destroy();
+  });
+
+  it("ignores a local snapshot that arrives after the fresh catalog", async () => {
+    const { host } = fakeHost(listing([agent("new")]));
+    let finish!: (value: AgentRegistryListing) => void;
+    vi.mocked(host.list).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const page = new SettingsPage(document, { agentRegistry: host });
+    page.showExternalAgents();
+    await settle();
+    finish(listing([agent("old")]));
+    await settle();
+    expect(cards(page.element).map((c) => c.dataset.agent)).toEqual(["new"]);
+    page.destroy();
+  });
+
+  it("keeps the sidebar and matching sections mounted across searches", async () => {
+    const { host } = fakeHost(listing([agent("codex")]));
+    const page = new SettingsPage(document, { agentRegistry: host });
+    document.body.append(page.element);
+    page.showGeneral();
+    const nav = page.element.querySelector(".hilo-settings-nav-label");
+    const search = settingsSearch(page.element);
+    editSearch(search, "reg");
+    const result = page.element.querySelector('[data-section="external-agents"]');
+    expect(result).not.toBeNull();
+    editSearch(search, "registry");
+    expect(page.element.querySelector('[data-section="external-agents"]')).toBe(result);
+    editSearch(search, "");
+    page.showExternalAgents();
+    await settle();
+    expect(page.element.querySelector(".hilo-settings-nav-label")).toBe(nav);
+    expect(vi.mocked(host.list).mock.calls).toEqual([[false], [true]]);
+    page.destroy();
+  });
+
   it("returns an existing Settings page to External Agents after a filtered search", async () => {
     const { host } = fakeHost(listing([agent("codex")]));
     const page = new SettingsPage(document, { agentRegistry: host });
     page.show();
-    const search = fieldIn(page.element, "Search settings");
-    search?.setText("no matching section");
+    const search = settingsSearch(page.element);
+    editSearch(search, "no matching section");
     expect(page.element.textContent).toContain("No settings found");
     page.showExternalAgents();
     await settle();
-    expect(search?.getText()).toBe("");
+    expect(search.value).toBe("");
     expect(page.element.querySelector(".hilo-registry")).not.toBeNull();
     page.destroy();
   });
@@ -117,6 +178,9 @@ describe("agent registry state", () => {
     const open = vi.fn(async () => {});
     const panel = new AgentRegistryPanel(document, { ...fake.host, open });
     await settle();
+    expect(open).not.toHaveBeenCalled();
+    expect(buttons(panel.element, "Open CODEX")).toHaveLength(0);
+    click(panel.element, "CODEX settings");
     expect(open).not.toHaveBeenCalled();
     const button = buttons(panel.element, "Open CODEX")[0];
     expect(button?.textContent).toBe("Open");
@@ -213,6 +277,28 @@ describe("agent registry state", () => {
     expect(store.getState().failures).toEqual({});
   });
 
+  it("expires each agent failure separately from the latest installation notice", async () => {
+    const { host } = fakeHost(listing([agent("a"), agent("b")]));
+    vi.mocked(host.install).mockRejectedValueOnce(new Error("Download failed"));
+    const store = new AgentRegistryStore(host);
+    vi.useFakeTimers();
+    try {
+      await store.load();
+      const [a, b] = store.getState().agents as [RegistryAgent, RegistryAgent];
+      await store.install(a);
+      vi.advanceTimersByTime(3000);
+      await store.install(b);
+      vi.advanceTimersByTime(2000);
+      expect(store.getState().failures).toEqual({});
+      expect(store.getState().notice).toContain("installed");
+      vi.advanceTimersByTime(3000);
+      expect(store.getState().notice).toBe("");
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores a second click while an install is running", async () => {
     const { host } = fakeHost(listing([agent("a")]));
     let finish: (value: InstalledAgent | null) => void = () => undefined;
@@ -274,7 +360,6 @@ describe("agent registry rows", () => {
     origin: "network" as const,
     refreshError: null,
     query: "",
-    filter: "all" as const,
     pending: {},
     awaiting: {},
     failures: {},
@@ -282,7 +367,7 @@ describe("agent registry rows", () => {
     notice: "",
   };
 
-  it("filters by installation, searches name, id and description, and sorts by name", () => {
+  it("searches name, id and description, and sorts by name", () => {
     const state = {
       ...base,
       agents: [
@@ -295,8 +380,6 @@ describe("agent registry rows", () => {
     const names = (change: Partial<AgentRegistryState>) =>
       visibleRows({ ...state, ...change }).map((row) => row.agent.name);
     expect(names({})).toEqual(["Alpha", "Mid", "Zeta"]);
-    expect(names({ filter: "installed" })).toEqual(["Mid"]);
-    expect(names({ filter: "available" })).toEqual(["Alpha", "Zeta"]);
     expect(names({ query: "  RUST " })).toEqual(["Alpha"]);
     expect(names({ query: "zeta" })).toEqual(["Zeta"]);
     expect(names({ query: "nothing" })).toEqual([]);
@@ -340,9 +423,14 @@ describe("agent registry panel", () => {
   it("installs from the card and then offers to remove it", async () => {
     const { panel, host } = await mount(listing([agent("a")]));
     click(panel.element, "Install A 1.0.0");
+    const installing = buttons(panel.element, "Install A 1.0.0")[0];
+    expect(installing?.getAttribute("aria-busy")).toBe("true");
+    expect(installing?.querySelector(".hilo-registry-spinner")).not.toBeNull();
+    expect(installing?.textContent).toBe("");
     await settle();
     expect(host.install).toHaveBeenCalledWith("a", "1.0.0");
     expect(buttons(panel.element, "Install A 1.0.0")).toHaveLength(0);
+    click(panel.element, "A settings");
     click(panel.element, "Remove A");
     await settle();
     expect(host.uninstall).toHaveBeenCalledWith("a@1.0.0");
@@ -350,7 +438,7 @@ describe("agent registry panel", () => {
     panel.destroy();
   });
 
-  it("toggles Account configuration and Unlink confirmation on installed agent cards", async () => {
+  it("opens a separate settings page with the account and unlink confirmation", async () => {
     const fake = fakeHost(listing([agent("a")], [installed("a")]));
     const account = {
       status: vi.fn(async () => ({
@@ -367,24 +455,42 @@ describe("agent registry panel", () => {
     document.body.append(panel.element);
     await settle();
 
-    expect(buttons(panel.element, "Account A")).toHaveLength(1);
-    expect(buttons(panel.element, "Unlink A")).toHaveLength(1);
-
-    click(panel.element, "Account A");
+    expect(cards(panel.element)[0]?.querySelectorAll("button")).toHaveLength(1);
+    expect(buttons(panel.element, "A settings")[0]?.querySelector("svg")).not.toBeNull();
+    expect(account.status).not.toHaveBeenCalled();
+    click(panel.element, "A settings");
+    expect(cards(panel.element)).toHaveLength(1);
+    expect(panel.element.querySelector(".hilo-agent-actions")).toBeNull();
+    expect(panel.element.textContent).not.toContain("Loading account");
+    panel.showCatalog();
     await settle();
-    expect(buttons(panel.element, "Account A")[0]?.getAttribute("aria-expanded")).toBe("true");
+    expect(cards(panel.element)).toHaveLength(1);
+    click(panel.element, "A settings");
+    await settle();
+    expect(panel.element.querySelector("h2")?.textContent).toBe("External Agents / A");
+    expect(panel.element.querySelector('h2 [aria-current="page"]')?.textContent).toBe("A");
+    expect(panel.element.querySelector(".hilo-registry-toolbar")).toBeNull();
+    expect(buttons(panel.element, "Account A")).toHaveLength(0);
     expect(panel.element.querySelector('input[aria-label="GitHub API key"]')).not.toBeNull();
-
-    // Opening Unlink closes Account and still asks for confirmation before signing out.
-    click(panel.element, "Unlink A");
+    const actions = panel.element.querySelector(".hilo-agent-actions");
+    expect(panel.element.querySelector(".hilo-registry-detail")?.lastElementChild).toBe(actions);
+    expect(panel.element.querySelector(".hilo-registry-title")).toBeNull();
+    expect(
+      [...panel.element.querySelectorAll(".hilo-agent-actions button")].map((b) => b.textContent),
+    ).toEqual(["Open", "Disconnect", "Remove"]);
+    const key = settingsSearch(panel.element, "GitHub API key");
+    key.focus();
+    await panel.store.load();
+    expect(document.activeElement).toBe(key);
+    click(panel.element, "Disconnect A");
+    expect(panel.element.contains(key)).toBe(true);
     await settle();
-    expect(buttons(panel.element, "Account A")[0]?.getAttribute("aria-expanded")).toBe("false");
-    expect(buttons(panel.element, "Unlink A")[0]?.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.element.querySelector(".hilo-agent-actions")).toBeNull();
     expect(panel.element.querySelector('input[aria-label="GitHub API key"]')).toBeNull();
     expect(account.signOut).not.toHaveBeenCalled();
     const confirm = [
       ...panel.element.querySelectorAll<HTMLButtonElement>(".hilo-agent-account button"),
-    ].find((b) => b.textContent === "Unlink");
+    ].find((b) => b.textContent === "Disconnect");
     confirm?.click();
     await settle();
     expect(account.signOut).toHaveBeenCalledWith("a");
@@ -410,36 +516,42 @@ describe("agent registry panel", () => {
     expect(card.textContent).toContain("v2.0.0");
     const version = card.querySelector(".hilo-registry-version--update") as HTMLElement;
     expect(version.title).toBe("Installed 1.0.0; 2.0.0 is available.");
-    // Remove is still offered, in the ⋯ menu, which stays closed until asked.
-    const menu = card.querySelector<HTMLElement>('[role="menu"]');
-    expect(menu?.hidden).toBe(true);
-    expect(buttons(menu as HTMLElement, "Remove A")).toHaveLength(1);
-    click(panel.element, "More actions for A");
-    expect(cards(panel.element)[0]?.querySelector<HTMLElement>('[role="menu"]')?.hidden).toBe(
-      false,
-    );
+    expect(buttons(card, "Update A to 2.0.0")).toHaveLength(0);
+    click(panel.element, "A settings");
+    const actions = panel.element.querySelector(".hilo-agent-actions");
+    expect(actions?.querySelector('[role="menu"], svg')).toBeNull();
+    expect(actions?.textContent).toContain("1.0.0 → 2.0.0");
+    expect(buttons(panel.element, "Remove A")).toHaveLength(1);
     click(panel.element, "Update A to 2.0.0");
     await settle();
     expect(host.install).toHaveBeenCalledWith("a", "2.0.0");
     panel.destroy();
   });
 
-  it("filters and searches without reloading", async () => {
+  it("returns to the filtered list with focus on the agent without reloading", async () => {
+    const { panel, host } = await mount(listing([agent("a"), agent("b")], [installed("b")]));
+    editSearch(settingsSearch(panel.element, "Search agents"), "b");
+    click(panel.element, "B settings");
+    click(panel.element, "Back to External Agents");
+    expect(cards(panel.element)).toHaveLength(1);
+    expect(document.activeElement).toBe(buttons(panel.element, "B settings")[0]);
+    click(panel.element, "B settings");
+    panel.element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(panel.element.querySelector("h2")?.textContent).toBe("External Agents");
+    expect(host.list).toHaveBeenCalledTimes(1);
+    panel.destroy();
+  });
+
+  it("searches all agents without installation filters or reloading", async () => {
     const { panel, host } = await mount(
       listing([agent("alpha"), agent("beta")], [installed("beta")]),
     );
-    const filter = (label: string) =>
-      [...panel.element.querySelectorAll(".hilo-registry-filters button")].find(
-        (b) => b.textContent === label,
-      ) as HTMLButtonElement;
-    filter("Installed").click();
-    expect(cards(panel.element).map((c) => c.dataset.agent)).toEqual(["beta"]);
-    expect(filter("Installed").getAttribute("aria-pressed")).toBe("true");
-    filter("All").click();
-    const search = fieldIn(panel.element, "Search agents") as PromptInput;
-    search.setText("alp");
+    const search = settingsSearch(panel.element, "Search agents");
+    expect(panel.element.querySelector(".hilo-registry-filters")).toBeNull();
+    expect(cards(panel.element).map((c) => c.dataset.agent)).toEqual(["alpha", "beta"]);
+    editSearch(search, "alp");
     expect(cards(panel.element).map((c) => c.dataset.agent)).toEqual(["alpha"]);
-    search.setText("zzz");
+    editSearch(search, "zzz");
     expect(panel.element.querySelector(".hilo-registry-empty")?.textContent).toContain(
       "No agents match",
     );
@@ -482,7 +594,6 @@ describe("agent registry panel", () => {
     target.focus();
     expect(document.activeElement).toBe(target);
     panel.store.setQuery("");
-    panel.store.setFilter("all");
     await settle();
     const after = buttons(panel.element, "Install B 1.0.0")[0];
     expect(after).not.toBe(target);
@@ -553,6 +664,7 @@ describe("settings page", () => {
       "Terminal",
       "Keyboard Shortcuts",
       "Source Control",
+      "Cloud",
       "External Agents",
     ]);
     expect(root.querySelector(".hilo-settings-subnav")).toBeNull();
@@ -569,17 +681,20 @@ describe("settings page", () => {
     const { root, page, cleanup } = mount();
     page.showExternalAgents();
     await settle();
-    const search = fieldIn(root, "Search settings") as PromptInput;
-    search.setText("registry");
+    const search = settingsSearch(root);
+    editSearch(search, "registry");
     expect(root.querySelector(".hilo-registry")).not.toBeNull();
-    search.setText("xyzxyz");
+    editSearch(search, "xyzxyz");
     expect(root.querySelector(".hilo-registry")).toBeNull();
     expect(root.querySelector('[role="status"]')?.textContent).toContain("No settings found");
-    root
-      .querySelector('[aria-label="Search settings"]')
-      ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(search.getText()).toBe("");
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(search.value).toBe("");
     expect(root.querySelector(".hilo-registry")).not.toBeNull();
+    editSearch(search, "xyzxyz");
+    const clear = root.querySelector<HTMLButtonElement>(".hilo-settings-empty button");
+    clear?.click();
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
     cleanup();
   });
 
@@ -604,7 +719,7 @@ describe("settings page", () => {
     await settle();
     expect(root.querySelector(".hilo-registry")).toBe(registry);
     expect(host.install).toHaveBeenCalledWith("a", "1.0.0");
-    expect(buttons(root, "Remove A")).toHaveLength(1);
+    expect(buttons(root, "A settings")).toHaveLength(1);
     cleanup();
   });
 });
@@ -744,7 +859,7 @@ describe("hidden agents", () => {
   it("leaves out little-used agents unless they are installed", () => {
     const state = {
       ...new AgentRegistryStore(fakeHost(listing([])).host).getState(),
-      agents: [agent("opencode"), agent("goose"), agent("sigit")],
+      agents: [agent("opencode"), agent("goose"), agent("gitlab-duo"), agent("sigit")],
       installed: [
         { id: "i1", agentId: "sigit", name: "Sigit", version: "1.0.0", distribution: "npm" },
       ],

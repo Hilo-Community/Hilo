@@ -761,7 +761,7 @@ mod tests {
                 .environment
                 .get(std::ffi::OsStr::new("COPILOT_MODEL"))
                 .and_then(|v| v.to_str()),
-            Some("gemini-2.5-flash")
+            Some("gemini-3.8-flash")
         );
         assert_eq!(
             google_runtime

@@ -147,6 +147,10 @@ jobs:
       - name: Run Clippy (0 warnings enforced)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Run LOT-017 integration tests with PostgreSQL
+        if: runner.os == 'Linux'
+        run: pnpm test:lot017
+
       - name: Run Cargo workspace tests
         if: runner.os != 'Windows'
         run: cargo test --workspace --no-fail-fast

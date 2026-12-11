@@ -16,6 +16,7 @@
     "format": "biome format --write .",
     "typecheck": "tsc -b",
     "test": "pnpm -r test",
+    "test:lot017": "bash scripts/test-lot017.sh",
     "fetch:js-debug": "node scripts/fetch-js-debug.mjs",
     "build": "tsc -b && pnpm --filter @hilo/web-ui build && pnpm --filter @hilo/desktop-tauri build",
     "test:performance": "vitest run --config vitest.performance.config.ts"

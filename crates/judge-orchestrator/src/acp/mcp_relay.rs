@@ -11,7 +11,7 @@ use super::{
     protocol::{AcpEvent, MAX_FILE_BYTES, MAX_MESSAGE_BYTES},
 };
 use crate::{
-    broker::{BrokerError, ToolBroker},
+    broker::{BrokerError, ExecutionError, ToolBroker},
     policy::{Decision, SignedTaskSpec},
     Lease, Millis,
 };
@@ -97,11 +97,29 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
     }
     let call_id = format!("mcp-{n}");
     let proposal = method == "tools/call" && message["params"]["name"] == "propose_edit";
+    let arguments = &message["params"]["arguments"];
+    let path = proposal.then(|| proposal_path(arguments).ok()).flatten();
+    // Only tool calls are shown in the panel: the handshake and listings are plumbing.
+    let tool = |name: &str, status: &str, reason: Option<String>| {
+        if method == "tools/call" {
+            (context.events)(AcpEvent::Tool {
+                id: call_id.clone(),
+                kind: name.into(),
+                status: status.into(),
+                locations: path
+                    .as_ref()
+                    .map_or_else(|| json!([]), |path| json!([{"path":path,"line":1}])),
+                reason,
+            });
+        }
+    };
     let (name, capability, args) = if proposal {
-        let arguments = &message["params"]["arguments"];
         let args = match proposal_args(arguments) {
             Ok(args) => args,
-            Err(reason) => return Ok(Some(tool_result(id, &reason, true))),
+            Err(reason) => {
+                tool("propose_edit", "failed", Some(reason.clone()));
+                return Ok(Some(tool_result(id, &reason, true)));
+            }
         };
         ("propose_edit", ToolCapability::WriteWorktree, args)
     } else {
@@ -122,20 +140,7 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
         preconditions: vec![],
         idempotency_key: format!("mcp:{}:{n}", context.lease.generation()),
     };
-    // Only tool calls are shown in the panel: the handshake and listings are plumbing.
-    let shown = method == "tools/call";
-    let tool = |status: &str, reason: Option<String>| {
-        if shown {
-            (context.events)(AcpEvent::Tool {
-                id: call_id.clone(),
-                kind: name.into(),
-                status: status.into(),
-                locations: json!([]),
-                reason,
-            });
-        }
-    };
-    tool("running", None);
+    tool(name, "running", None);
     let answer = match context.broker.execute(
         &context.lease,
         &context.signed,
@@ -144,16 +149,19 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
         (context.clock)(),
     ) {
         Ok(outcome) if outcome.succeeded => Ok(outcome.summary),
-        Ok(outcome) => Err(outcome.summary),
+        Ok(outcome) => Err(("failed", outcome.summary)),
+        Err(BrokerError::Execution(ExecutionError::NotStarted(reason))) if proposal => {
+            Err(("failed", reason))
+        }
         // The relay has no way to ask the user mid-request: a call that needs consent is refused.
         Err(BrokerError::Policy(Decision::RequiresApproval(_, reason))) => {
-            Err(format!("requires Host approval: {reason}"))
+            Err(("denied", format!("requires Host approval: {reason}")))
         }
-        Err(other) => Err(other.to_string()),
+        Err(other) => Err(("denied", other.to_string())),
     };
     match answer {
         Ok(response) => {
-            tool("done", None);
+            tool(name, "done", None);
             if proposal {
                 Ok(Some(tool_result(id, &response, false)))
             } else if method == "tools/list" {
@@ -167,8 +175,8 @@ fn relay(context: &RelayContext, next: &AtomicU64, line: &str) -> Result<Option<
                 Ok(Some(response))
             }
         }
-        Err(reason) => {
-            tool("denied", Some(reason.clone()));
+        Err((status, reason)) => {
+            tool(name, status, Some(reason.clone()));
             Ok(Some(if proposal {
                 tool_result(id, &reason, true)
             } else {
@@ -182,30 +190,33 @@ fn error(id: &Value, message: String) -> String {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":NOT_AUTHORIZED,"message":message}}).to_string()
 }
 
+fn proposal_path(arguments: &Value) -> Result<String, String> {
+    let path = arguments["path"]
+        .as_str()
+        .ok_or("Include `path` as a string.")?;
+    crate::policy::paths::normalize(path)
+        .filter(|path| !path.is_empty() && path.len() <= 4096)
+        .ok_or_else(|| "Use a file path relative to the project root.".into())
+}
+
 fn proposal_args(arguments: &Value) -> Result<BTreeMap<String, ToolArgValue>, String> {
     let argument = |field: &str| {
         arguments[field]
             .as_str()
             .ok_or_else(|| format!("Include `{field}` as a string."))
     };
-    let path = argument("path")?;
+    let path = proposal_path(arguments)?;
     let old = argument("old_text")?;
     let new = argument("new_text")?;
     if arguments.as_object().map(serde_json::Map::len) != Some(3) {
         return Err("Send only `path`, `old_text`, and `new_text`.".into());
     }
-    let path = crate::policy::paths::normalize(path)
-        .filter(|path| !path.is_empty() && path.len() <= 4096)
-        .ok_or("Use a file path relative to the project root.")?;
     for (field, text) in [("old_text", old), ("new_text", new)] {
         if text.len() > MAX_FILE_BYTES {
             return Err(format!(
                 "`{field}` exceeds the {MAX_FILE_BYTES}-byte limit."
             ));
         }
-    }
-    if old == new {
-        return Err("`new_text` must differ from `old_text`.".into());
     }
     Ok(BTreeMap::from([
         ("path".into(), ToolArgValue::Text(path)),
@@ -222,7 +233,7 @@ fn proposal_tool() -> Value {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Path relative to the project root"},
-                "old_text": {"type": "string", "description": "Exact complete file contents you read, including trailing newlines"},
+                "old_text": {"type": "string", "description": "Complete file contents from the project snapshot. Preserve whitespace. One added or omitted line terminator at the end is tolerated."},
                 "new_text": {"type": "string", "description": "Complete replacement file contents"}
             },
             "required": ["path", "old_text", "new_text"],
