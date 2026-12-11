@@ -16,6 +16,8 @@ export interface NativeChatHost {
     messages: readonly { role: "user" | "assistant"; content: string }[],
   ): Promise<string>;
   cancel(requestId: string): Promise<void>;
+  /** Fires when local Ollama models or settings change (e.g. a pull completes in Settings). */
+  onStatusChanged?(listener: () => void): () => void;
 }
 
 /** Something attached to the next message (a note left on a line of a reviewed change). */

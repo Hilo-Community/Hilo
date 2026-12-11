@@ -19,7 +19,7 @@ export const SETTINGS_SECTIONS = [
     label: "Agents",
     groups: ["Conversation"],
     keywords:
-      "agents conversation submit enter newline messages queue interrupt execution approvals sandbox commands network permissions ai completion ollama local model completion qwen suggestions privacy offline",
+      "agents conversation submit enter newline messages queue interrupt execution approvals sandbox commands network permissions ai completion local chat local acp ollama runtime install pull remove delete model qwen qwen3 netguard hilo-netguard suggestions privacy offline",
   },
   {
     id: "code",

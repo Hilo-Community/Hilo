@@ -70,7 +70,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        # Use the Intel runner pool because hosted macOS ARM64 jobs have timed out in queue.
+        os: [macos-15-intel, ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -152,8 +153,17 @@ jobs:
         run: pnpm test:lot017
 
       - name: Run Cargo workspace tests
+        id: workspace-tests
         if: runner.os != 'Windows'
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --no-fail-fast -- --skip blocking_judge_loop_reports_red_then_green_within_the_retry_cap
+
+      # The Judge's two-second budget measures real processes. Run it after the rest of
+      # the suite so other Cargo test executables cannot compete for the runner.
+      - name: Check the Judge first-verdict budget in isolation
+        if: ${{ !cancelled() && (steps.workspace-tests.outcome == 'success' || steps.workspace-tests.outcome == 'failure') }}
+        run: >-
+          cargo test --package judge-orchestrator --test lot015_judge
+          blocking_judge_loop_reports_red_then_green_within_the_retry_cap -- --exact
 
       # Build using the runner's credentials so Cargo can write to its cache. Only the test
       # executables need a standard-user token for AppContainer's temporary directory ownership.

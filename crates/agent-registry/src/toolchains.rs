@@ -56,7 +56,7 @@ pub fn host_toolchains() -> HostToolchains {
         }
     }
     #[cfg(target_os = "macos")]
-    if let Some(sdk) = macos_sdk(Path::new("/var/select/developer_dir")) {
+    if let Some(sdk) = active_macos_sdk() {
         toolchains.add(sdk);
     }
     toolchains
@@ -100,14 +100,28 @@ pub fn rust_toolchain(cargo_home: &Path, rustup_home: &Path) -> Option<HostToolc
     Some(toolchains)
 }
 
-/// macOS: `DEVELOPER_DIR` and `SDKROOT` of the active developer directory (the `xcode-select`
-/// link), so that the linker finds the SDK without running `xcodebuild` in the sandbox. Read
-/// from the link, nothing is executed. Only set when that SDK exists.
-pub fn macos_sdk(developer_dir_link: &Path) -> Option<HostToolchains> {
-    let developer = std::fs::read_link(developer_dir_link).ok()?;
-    if !developer.is_absolute() {
+#[cfg(target_os = "macos")]
+fn active_macos_sdk() -> Option<HostToolchains> {
+    // Ask the host for the effective selection, including DEVELOPER_DIR and the default
+    // installation when xcode-select has no developer_dir symlink.
+    let output = std::process::Command::new("/usr/bin/xcode-select")
+        .arg("--print-path")
+        .output()
+        .ok()?;
+    if !output.status.success() {
         return None;
     }
+    let path = std::str::from_utf8(&output.stdout).ok()?.trim_end();
+    macos_sdk(Path::new(path))
+}
+
+/// Resolve the selected developer directory and share the files xcrun needs read-only.
+/// The SDK is resolved on the host so the linker can use it inside the sandbox.
+pub fn macos_sdk(developer_dir: &Path) -> Option<HostToolchains> {
+    if !developer_dir.is_absolute() {
+        return None;
+    }
+    let developer = developer_dir.canonicalize().ok()?;
     let sdk = [
         "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
         "SDKs/MacOSX.sdk",
@@ -115,7 +129,18 @@ pub fn macos_sdk(developer_dir_link: &Path) -> Option<HostToolchains> {
     .iter()
     .map(|relative| developer.join(relative))
     .find(|sdk| sdk.is_dir())?;
+    // With full Xcode, xcrun also reads files in Contents alongside Developer. Share
+    // that bundle's Contents even when the runner installs Xcode under a versioned name.
+    let read_root = developer
+        .parent()
+        .filter(|contents| {
+            developer.ends_with("Contents/Developer")
+                && contents.parent().and_then(Path::extension) == Some("app".as_ref())
+        })
+        .unwrap_or(&developer)
+        .to_path_buf();
     Some(HostToolchains {
+        read_only_paths: vec![read_root],
         environment: BTreeMap::from([
             ("DEVELOPER_DIR".into(), developer.into_os_string()),
             ("SDKROOT".into(), sdk.into_os_string()),
@@ -193,9 +218,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_sdk_comes_from_the_developer_dir_link_only_when_it_exists() {
+    fn a_versioned_xcode_bundle_shares_its_contents_read_only_when_its_sdk_exists() {
         let root = tempfile::tempdir().unwrap();
-        let developer = root.path().join("Xcode.app/Contents/Developer");
+        let contents = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("Xcode_16.4.app/Contents");
+        let developer = contents.join("Developer");
         let link = root.path().join("developer_dir");
         std::os::unix::fs::symlink(&developer, &link).unwrap();
         assert_eq!(macos_sdk(&link), None);
@@ -210,7 +240,7 @@ mod tests {
             found.environment.get(&OsString::from("DEVELOPER_DIR")),
             Some(&developer.into_os_string())
         );
-        assert!(found.read_only_paths.is_empty());
+        assert_eq!(found.read_only_paths, [contents]);
         assert_eq!(macos_sdk(&root.path().join("no-link")), None);
     }
 }

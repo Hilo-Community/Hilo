@@ -25,10 +25,6 @@ const CHANGES_ICON = tabIcon(
 );
 const FILES_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="currentColor" stroke-width="0.2" stroke-linejoin="round" d="M19.435 19.94H4.565a2.5 2.5 0 0 1-2.5-2.5V6.56a2.5 2.5 0 0 1 2.5-2.5h5.27a2.5 2.5 0 0 1 2.457 2.04l.042.222a.5.5 0 0 0 .491.408h6.61a2.5 2.5 0 0 1 2.5 2.5v8.21a2.5 2.5 0 0 1-2.5 2.5M4.565 5.06a1.5 1.5 0 0 0-1.5 1.5v10.88a1.5 1.5 0 0 0 1.5 1.5h14.87a1.5 1.5 0 0 0 1.5-1.5V9.23a1.5 1.5 0 0 0-1.5-1.5h-6.61a1.5 1.5 0 0 1-1.474-1.225l-.042-.221A1.5 1.5 0 0 0 9.835 5.06Z"/></svg>';
-const TERMINAL_ICON = tabIcon(
-  '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 9 2.5 2.5L8 14m5.5 0H16"/>',
-  1.2,
-);
 const NEW_TAB_ICON = tabIcon('<path d="M12 4v16M4 12h16"/>', 1.5);
 const ADD_TAB_ICON = tabIcon('<path d="M12 5v14M5 12h14"/>', 1.5);
 
@@ -38,7 +34,6 @@ export interface InspectorOptions {
   readonly editorView: HiloEditorView;
   readonly header: HTMLElement;
   readonly startWithEmptyInspector?: boolean;
-  readonly openTerminal?: () => void;
   readonly readWorkspaceFile?: (path: string) => Promise<string>;
   /** Asks the user for a project folder; shown in the file tree while no project is open. */
   readonly openWorkspace?: () => Promise<readonly CockpitFileTreeNode[] | null>;
@@ -191,16 +186,6 @@ export class Inspector {
           this.selectFiles(key);
           this.tree.focusFilter();
         },
-      },
-      {
-        label: UI_STRINGS.terminal.title,
-        icon: TERMINAL_ICON,
-        run: options.openTerminal
-          ? () => {
-              this.setCanAddTabs(true);
-              options.openTerminal?.();
-            }
-          : undefined,
       },
     ]);
 

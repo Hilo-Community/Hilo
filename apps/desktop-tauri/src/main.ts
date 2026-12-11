@@ -184,11 +184,26 @@ function bootDesktopApp(host: HTMLElement): () => void {
           send: (requestId, messages) =>
             invoke<string>("native_chat_command", { requestId, messages }),
           cancel: (requestId) => invoke<void>("cancel_native_chat_command", { requestId }),
+          onStatusChanged: (listener) => {
+            let stopChanged: (() => void) | undefined;
+            let stopped = false;
+            void listen("local-ai-changed", () => {
+              if (!stopped) listener();
+            }).then((unlisten) => {
+              if (stopped) unlisten();
+              else stopChanged = unlisten;
+            });
+            return () => {
+              stopped = true;
+              stopChanged?.();
+            };
+          },
         },
         cloudHost,
         judgeHost: createTauriJudgeHost(invoke, listen),
         agentRegistryHost: createTauriAgentRegistryHost(invoke),
-        openSettingsWindow: () => invoke<void>("open_settings_window_command"),
+        openSettingsWindow: (section) =>
+          invoke<void>("open_settings_window_command", section ? { section } : undefined),
         // F5: debug the shown JavaScript file (vscode-js-debug, trusted workspaces only).
         debugHost: createTauriDebugHost(invoke, () => new Channel<ArrayBuffer>()),
         // The decision is taken in a native dialog owned by the Rust side (commands/trust.rs).
