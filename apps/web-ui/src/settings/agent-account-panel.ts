@@ -388,6 +388,7 @@ export class AgentUnlinkPanel {
     this.element.setAttribute("aria-label", `Unlink ${agent.name}`);
     this.content = doc.createElement("div");
     this.notice = doc.createElement("p");
+    this.notice.className = "hilo-agent-account-notice";
     this.notice.setAttribute("role", "status");
     this.element.append(this.content, this.notice);
     void this.load();

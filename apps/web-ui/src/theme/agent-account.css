@@ -47,6 +47,7 @@
   line-height: 1.5;
 }
 
+.hilo-agent-account > div:empty,
 .hilo-agent-account-notice:empty {
   display: none;
 }
