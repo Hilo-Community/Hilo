@@ -32,3 +32,21 @@ installed runtime; `ORT_DYLIB_PATH` is checked explicitly and errors include the
 required version and configuration. Missing runtime leaves lexical/AST retrieval
 available. Quantized model downloads occur only after host opt-in. The model
 cache and persistent `vectors.sqlite` live in the configured workspace cache.
+
+## Tree-sitter grammars (LOT-007)
+
+The context engine uses the Rust bindings from `tree-sitter` 0.25.10. The
+`tree-sitter-typescript` crate supplies both TypeScript and TSX. JavaScript,
+JSON and CSS use their respective grammar crates. Cargo builds the native
+parsers from the locked packages with the platform C toolchain. Opening a
+workspace does not load a grammar or scanner from that workspace.
+
+The parser reads UTF-8 bytes from Rope chunks. Editor transactions use the
+host-core offset converter before applying each `Tree::edit`. The desktop
+keeps one active syntax tree and replays up to 256 queued edits on its next
+analysis request. A replaced buffer or longer queue triggers a cold parse.
+The latency test times the tree update. Symbol extraction, hashing and graph
+indexing happen separately when a consumer requests them.
+
+Run `cargo test -p context-engine --test lot007_ast_and_impact_proptest -- --nocapture`
+to compare incremental and cold parses and print the 200-edit p95.

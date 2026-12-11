@@ -357,6 +357,7 @@ fn unisolated_wrapped_command_on_windows_fails_closed_without_user_token_fallbac
                 enforces_memory_limit: true,
                 enforces_process_limit: true,
                 enforces_cpu_limit: true,
+                enforces_file_limit: false,
                 supports_local_proxy: false,
             }
         }

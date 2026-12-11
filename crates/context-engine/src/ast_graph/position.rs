@@ -194,3 +194,26 @@ pub fn apply_editor_transaction_and_collect_edits(
     }
     Ok(edits)
 }
+
+impl From<Point> for tree_sitter::Point {
+    fn from(point: Point) -> Self {
+        Self::new(point.row as usize, point.column as usize)
+    }
+}
+
+impl From<tree_sitter::Point> for Point {
+    fn from(point: tree_sitter::Point) -> Self {
+        Self::new(point.row as u32, point.column as u32)
+    }
+}
+
+impl<'a> RopeTextProvider<'a> {
+    /// Tree-sitter can request a byte in the middle of a UTF-8 scalar.
+    pub(super) fn bytes_at(&self, offset: usize) -> &'a [u8] {
+        if offset >= self.len_bytes() {
+            return &[];
+        }
+        let (chunk, start, _, _) = self.rope.chunk_at_byte(offset);
+        &chunk.as_bytes()[offset - start..]
+    }
+}

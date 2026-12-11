@@ -42,10 +42,10 @@ revision, producing exactly the planned content.
 
 ## Decisions and deviations from the spec
 
-1. **Syntax tree.** LOT-007's tree is line-granular (one node per line), not Tree-sitter. A
-   symbol's block is found by a lexical scan from its declaration line (strings, template
-   literals and comments skipped). A declaration the line classifier takes for a syntax error
-   (`function f(` with the parameters on the next lines) is found from the text.
+1. **Syntax tree.** The Judge uses the LOT-007 Tree-sitter ranges for top-level declarations,
+   direct class members and impacted symbols. Node replacements check the exact node hash.
+   Line-based proposals may include indentation and the trailing newline when the full
+   block hash matches. A nearby declaration on the same line stays outside the edit.
 2. **Node verification.** The sandboxed Host probe in `compile.cjs` uses the project's
    TypeScript compiler to check the root project and emit JavaScript in memory. It records
    the source paths behind the emitted files. An excluded source, disabled type checking

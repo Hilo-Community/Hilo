@@ -9,6 +9,10 @@
 pub mod audit;
 pub mod bubblewrap;
 mod common;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::LinuxLaunchResources;
 pub mod engine;
 pub mod error;
 pub mod fargate;

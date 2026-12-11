@@ -74,6 +74,8 @@ pub struct SandboxedChild {
     on_finish: Option<FinishHook>,
     /// Declared last: purged after the process tree is gone.
     _tmp: TmpDir,
+    #[cfg(target_os = "linux")]
+    linux: Option<crate::LinuxLaunchResources>,
 }
 
 impl std::fmt::Debug for SandboxedChild {
@@ -94,6 +96,8 @@ impl SandboxedChild {
         stdin_piped: bool,
         on_finish: Option<FinishHook>,
     ) -> Result<Self, SandboxError> {
+        #[cfg(target_os = "linux")]
+        let mut linux = None;
         let Started {
             process,
             stdin,
@@ -101,6 +105,11 @@ impl SandboxedChild {
             stderr,
         } = match launch {
             Launch::Command(command) => start_command(command, stdin_piped)?,
+            #[cfg(target_os = "linux")]
+            Launch::LinuxCommand(command, resources) => {
+                linux = Some(resources);
+                start_command(command, stdin_piped)?
+            }
             #[cfg(windows)]
             Launch::AppContainer(config) => start_app_container(config, stdin_piped)?,
         };
@@ -114,6 +123,8 @@ impl SandboxedChild {
             reaped: false,
             on_finish,
             _tmp: tmp,
+            #[cfg(target_os = "linux")]
+            linux,
         };
         // If supervision cannot be completed, `supervised` is dropped, which kills the child:
         // never run unsupervised.
@@ -188,6 +199,8 @@ impl SandboxedChild {
         }
         // The child is gone; whatever it left running in its tree goes too.
         self.process.clean_up();
+        #[cfg(target_os = "linux")]
+        drop(self.linux.take());
         if let Some(hook) = self.on_finish.take() {
             (hook.0)();
         }

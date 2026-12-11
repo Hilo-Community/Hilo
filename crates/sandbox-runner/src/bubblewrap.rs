@@ -25,31 +25,47 @@
 //! `userns` permission, `bwrap` fails and so does the self-test, with that hint: the sandbox is
 //! unavailable, never silently weaker.
 //!
-//! Limits: the CPU budget is enforced (`prlimit --cpu`); memory and process-count limits are not
-//! (that takes cgroups, and `RLIMIT_NPROC` does not count per sandbox), so a request for them is
-//! refused. A request for the local proxy is refused too: the sandbox has no route to the Host's
-//! loopback by design (`LOT-014` will hand it a Unix socket instead). Landlock is not used yet.
-//! The kernel does not report what it refused here, so there are no denial audit events.
+//! A private launcher applies Landlock inside the namespaces before running the
+//! requested executable. Optional delegated cgroups enforce memory and task
+//! limits across the tree. CPU time and individual file size use rlimits.
+//! Linux has no route to the Host's loopback in this engine.
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use std::ffi::{OsStr, OsString};
+#[cfg(any(target_os = "linux", all(test, unix)))]
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
-use crate::common::{check_program_is_readable, cpu_seconds, CONTAINER_SOCKETS, HOME_SECRETS};
+#[cfg(target_os = "linux")]
+use crate::common::check_program_is_readable;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use crate::common::{cpu_seconds, CONTAINER_SOCKETS, HOME_SECRETS};
 use crate::engine::{EngineCapabilities, Launch, OsSandboxEngine};
 use crate::error::SandboxError;
+#[cfg(target_os = "linux")]
+use crate::linux::{Delegation, LinuxLaunchResources};
+#[cfg(target_os = "linux")]
 use crate::probe;
-use crate::spec::{NetworkPolicy, ValidatedSpec};
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use crate::spec::NetworkPolicy;
+use crate::spec::ValidatedSpec;
 use crate::OsSandboxKind;
 
 const BWRAP_CANDIDATES: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"];
-const PRLIMIT_CANDIDATES: &[&str] = &["/usr/bin/prlimit", "/bin/prlimit"];
+const ENGINE: &str = "linux-landlock-bubblewrap";
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const LAUNCHER: &str = "/.hilo-landlock";
+#[cfg(any(target_os = "linux", all(test, unix)))]
+const ENVIRONMENT: &str = "/.hilo-environment";
 /// Read-only inside the sandbox (symbolic links, as on merged-`/usr` systems, are recreated).
+#[cfg(any(target_os = "linux", all(test, unix)))]
 const SYSTEM_ROOTS: &[&str] = &[
     "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt",
 ];
 /// The only parts of `/etc` that exist inside; each is skipped if the system does not have it.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 const ETC_ENTRIES: &[&str] = &[
     "/etc/ld.so.cache",
     "/etc/ld.so.conf",
@@ -67,8 +83,10 @@ const ETC_ENTRIES: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct BubblewrapEngine {
     bwrap: PathBuf,
-    prlimit: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    delegation: Option<Delegation>,
     /// Canonical home directory whose secrets are hidden if a shared path contains them.
+    #[cfg(target_os = "linux")]
     home: PathBuf,
 }
 
@@ -92,10 +110,12 @@ impl BubblewrapEngine {
                 .find(|path| path.is_file())
         };
         Ok(Self {
+            #[cfg(target_os = "linux")]
             home,
             // Missing: the self-test says so, with the fix.
             bwrap: first_file(BWRAP_CANDIDATES).unwrap_or_else(|| BWRAP_CANDIDATES[0].into()),
-            prlimit: first_file(PRLIMIT_CANDIDATES),
+            #[cfg(target_os = "linux")]
+            delegation: Delegation::discover(),
         })
     }
 
@@ -117,9 +137,11 @@ impl BubblewrapEngine {
 }
 
 /// The arguments of `bwrap` (and of the wrapper that sets the CPU budget).
+#[cfg(any(target_os = "linux", all(test, unix)))]
 #[derive(Default)]
 struct Args(Vec<OsString>);
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
 impl Args {
     fn flags(&mut self, flags: &[&str]) {
         self.0.extend(flags.iter().map(OsString::from));
@@ -138,6 +160,7 @@ impl Args {
 }
 
 /// Every path the process may read: the system, the worktree, the read-only paths.
+#[cfg(target_os = "linux")]
 fn readable_roots(spec: &ValidatedSpec) -> Vec<PathBuf> {
     SYSTEM_ROOTS
         .iter()
@@ -148,10 +171,12 @@ fn readable_roots(spec: &ValidatedSpec) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(crate) fn render_args(
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn render_args(
     spec: &ValidatedSpec,
     home: &Path,
-    prlimit: Option<&Path>,
+    launcher: &Path,
+    environment: &Path,
 ) -> Result<Vec<OsString>, SandboxError> {
     let mut args = Args::default();
     args.flags(&[
@@ -170,9 +195,7 @@ pub(crate) fn render_args(
     match spec.network {
         NetworkPolicy::Denied => args.flags(&["--unshare-net"]),
         NetworkPolicy::LocalProxyOnly(_) => {
-            return Err(SandboxError::NetworkPolicyNotEnforceable {
-                engine: "linux-bubblewrap",
-            })
+            return Err(SandboxError::NetworkPolicyNotEnforceable { engine: ENGINE })
         }
     }
 
@@ -261,26 +284,42 @@ pub(crate) fn render_args(
     }
     // The root and the tmpfs mounts of `/etc` and `/dev` (separate mounts, which a remount of `/`
     // does not reach) are now read-only. What stays writable: the worktree, and a private `/tmp`.
+    args.bind("--ro-bind", launcher, LAUNCHER);
+    args.bind("--ro-bind", environment, ENVIRONMENT);
     for mount in ["/etc", "/dev", "/"] {
         args.with("--remount-ro", mount);
     }
     args.with("--chdir", &spec.cwd);
 
-    if let Some(seconds) = cpu_seconds(&spec.limits) {
-        let prlimit = prlimit.ok_or(SandboxError::LimitNotEnforceable {
-            engine: "linux-bubblewrap",
-            limit: "CPU time",
-        })?;
-        args.0.push(prlimit.into());
-        args.0.push(format!("--cpu={seconds}").into());
-        args.0.push("--".into());
+    args.flags(&["--", LAUNCHER, ENVIRONMENT]);
+    for path in &spec.read_only_paths {
+        args.with("ro", path);
     }
+    for path in &spec.writable_paths {
+        args.with("rw", path);
+    }
+    args.with(
+        if spec.worktree_read_only { "ro" } else { "rw" },
+        &spec.worktree_root,
+    );
+    args.with("rw", &spec.tmp_dir);
+    if !shared_under_tmp {
+        args.with("rw", "/tmp");
+    }
+    if let Some(seconds) = cpu_seconds(&spec.limits) {
+        args.with("cpu", seconds.to_string());
+    }
+    if let Some(bytes) = spec.limits.max_file_bytes {
+        args.with("file", bytes.to_string());
+    }
+    args.flags(&["--"]);
     args.0.push(spec.program.clone().into());
     args.0.extend(spec.args.iter().cloned());
     Ok(args.0)
 }
 
 /// Why `bwrap` may have failed to start, when the cause is the restriction of user namespaces.
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn userns_hint(stderr: &str) -> Option<&'static str> {
     const SYMPTOMS: &[&str] = &[
         "RTM_NEWADDR",
@@ -300,34 +339,45 @@ fn userns_hint(stderr: &str) -> Option<&'static str> {
 
 impl OsSandboxEngine for BubblewrapEngine {
     fn capabilities(&self) -> EngineCapabilities {
+        #[cfg(target_os = "linux")]
+        let (memory, pids) = self
+            .delegation
+            .as_ref()
+            .map_or((false, false), |group| (group.memory, group.pids));
+        #[cfg(not(target_os = "linux"))]
+        let (memory, pids) = (false, false);
         EngineCapabilities {
-            name: "linux-bubblewrap",
+            name: ENGINE,
             kind: OsSandboxKind::LinuxLandlockBubblewrap,
-            enforces_memory_limit: false,
-            enforces_process_limit: false,
-            enforces_cpu_limit: self.prlimit.is_some(),
+            enforces_memory_limit: memory,
+            enforces_process_limit: pids,
+            enforces_cpu_limit: cfg!(target_os = "linux"),
+            enforces_file_limit: cfg!(target_os = "linux"),
             supports_local_proxy: false,
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn self_test(&self) -> Result<(), SandboxError> {
-        if !cfg!(target_os = "linux") {
-            return Err(SandboxError::unavailable(
-                "bubblewrap is used on Linux only",
-            ));
-        }
+        Err(SandboxError::unavailable(
+            "bubblewrap is used on Linux only",
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn self_test(&self) -> Result<(), SandboxError> {
         if !self.bwrap.is_file() {
             return Err(SandboxError::unavailable(format!(
                 "{} is not installed; install the `bubblewrap` package",
                 self.bwrap.display()
             )));
         }
-        let (bwrap, prlimit) = (self.bwrap.clone(), self.prlimit.clone());
+        let bwrap = self.bwrap.clone();
         probe::run(
-            "bubblewrap",
+            ENGINE,
             |home| BubblewrapEngine {
                 bwrap,
-                prlimit,
+                delegation: None,
                 home,
             },
             // `bash` opens TCP connections itself; if it is not there the probe says so.
@@ -337,16 +387,79 @@ impl OsSandboxEngine for BubblewrapEngine {
         )
     }
 
+    #[cfg(not(target_os = "linux"))]
+    fn prepare(&self, _spec: &ValidatedSpec) -> Result<Launch, SandboxError> {
+        self.self_test()?;
+        Err(SandboxError::unavailable(
+            "bubblewrap is used on Linux only",
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
     fn prepare(&self, spec: &ValidatedSpec) -> Result<Launch, SandboxError> {
+        // Never allow writes to kernel control files even when a caller grants
+        // a wider path than it intended.
+        for path in std::iter::once(&spec.worktree_root).chain(&spec.writable_paths) {
+            if [Path::new("/sys"), Path::new("/proc"), Path::new("/dev")]
+                .iter()
+                .any(|system| path.starts_with(system) || system.starts_with(path))
+            {
+                return Err(SandboxError::InvalidSpec(
+                    "a writable sandbox path overlaps a kernel filesystem".into(),
+                ));
+            }
+        }
         check_program_is_readable(spec, &readable_roots(spec))?;
-        let args = render_args(spec, &self.home, self.prlimit.as_deref())?;
-        let mut command = Command::new(&self.bwrap);
-        command
-            .args(args)
-            .current_dir(&spec.cwd)
-            .env_clear()
-            .envs(spec.environment());
-        Ok(Launch::Command(command))
+        let limits = spec.limits;
+        let group = match (limits.max_memory_bytes, limits.max_processes) {
+            (None, None) => None,
+            (memory, tasks) => {
+                let caps = self.capabilities();
+                if memory.is_some() && !caps.enforces_memory_limit {
+                    return Err(SandboxError::LimitNotEnforceable {
+                        engine: ENGINE,
+                        limit: "memory",
+                    });
+                }
+                if tasks.is_some() && !caps.enforces_process_limit {
+                    return Err(SandboxError::LimitNotEnforceable {
+                        engine: ENGINE,
+                        limit: "process count",
+                    });
+                }
+                Some(
+                    self.delegation
+                        .as_ref()
+                        .expect("delegation checked")
+                        .create(&spec.run_id, limits)?,
+                )
+            }
+        };
+        let resources = LinuxLaunchResources::new(group, spec)?;
+        let args = render_args(
+            spec,
+            &self.home,
+            &resources.helper_source(),
+            &resources.environment_source(),
+        )?;
+        let mut command = if let Some(group) = &resources.group {
+            // Fixed shell code. The task environment and executable are only
+            // activated by the private launcher after bubblewrap is active.
+            let mut bootstrap = Command::new("/bin/sh");
+            bootstrap
+                .args([
+                    "-c",
+                    r#"printf '0\n' > "$1" || exit 125; shift; exec "$@""#,
+                    "hilo-cgroup",
+                ])
+                .arg(group.membership())
+                .arg(&self.bwrap);
+            bootstrap
+        } else {
+            Command::new(&self.bwrap)
+        };
+        command.args(args).env_clear();
+        Ok(Launch::LinuxCommand(command, resources))
     }
 }
 
@@ -412,7 +525,15 @@ mod tests {
     #[test]
     fn every_namespace_is_unshared_nothing_is_inherited_and_the_root_is_read_only() {
         let f = fixture();
-        let args = strings(&render_args(&f.spec, &f.home, None).unwrap());
+        let args = strings(
+            &render_args(
+                &f.spec,
+                &f.home,
+                Path::new("/test-helper"),
+                Path::new("/test-environment"),
+            )
+            .unwrap(),
+        );
         for flag in [
             "--die-with-parent",
             "--new-session",
@@ -454,7 +575,13 @@ mod tests {
             args.windows(2)
                 .any(|pair| pair[0] == "--tmpfs" && pair[1] == "/tmp")
         };
-        let under_tmp = render_args(&f.spec, &f.home, None).unwrap();
+        let under_tmp = render_args(
+            &f.spec,
+            &f.home,
+            Path::new("/test-helper"),
+            Path::new("/test-environment"),
+        )
+        .unwrap();
         assert_eq!(
             with_tmp(&under_tmp),
             !f.spec.worktree_root.starts_with("/tmp")
@@ -465,19 +592,37 @@ mod tests {
         elsewhere.spec.cwd = elsewhere.spec.worktree_root.clone();
         elsewhere.spec.read_only_paths = vec!["/home/u/project/node_modules".into()];
         assert!(with_tmp(
-            &render_args(&elsewhere.spec, &elsewhere.home, None).unwrap()
+            &render_args(
+                &elsewhere.spec,
+                &elsewhere.home,
+                Path::new("/test-helper"),
+                Path::new("/test-environment")
+            )
+            .unwrap()
         ));
         // A shared path under /tmp removes it.
         elsewhere.spec.read_only_paths = vec!["/tmp/shared-packages".into()];
         assert!(!with_tmp(
-            &render_args(&elsewhere.spec, &elsewhere.home, None).unwrap()
+            &render_args(
+                &elsewhere.spec,
+                &elsewhere.home,
+                Path::new("/test-helper"),
+                Path::new("/test-environment")
+            )
+            .unwrap()
         ));
     }
 
     #[test]
     fn the_worktree_is_the_only_writable_bind() {
         let f = fixture();
-        let args = render_args(&f.spec, &f.home, None).unwrap();
+        let args = render_args(
+            &f.spec,
+            &f.home,
+            Path::new("/test-helper"),
+            Path::new("/test-environment"),
+        )
+        .unwrap();
         let writable: Vec<&OsString> = args
             .windows(3)
             .filter(|triple| triple[0] == "--bind")
@@ -490,7 +635,13 @@ mod tests {
     #[test]
     fn secrets_inside_a_shared_path_are_hidden_after_the_binds() {
         let f = fixture();
-        let args = render_args(&f.spec, &f.home, None).unwrap();
+        let args = render_args(
+            &f.spec,
+            &f.home,
+            Path::new("/test-helper"),
+            Path::new("/test-environment"),
+        )
+        .unwrap();
         let share = position(&args, "--ro-bind", &f.home).unwrap();
         let ssh = position(&args, "--tmpfs", &f.home.join(".ssh")).expect(".ssh not hidden");
         let netrc = args
@@ -508,26 +659,34 @@ mod tests {
         // And one outside every shared path is not touched: it does not exist inside anyway.
         let mut unshared = fixture();
         unshared.spec.read_only_paths.clear();
-        let args = render_args(&unshared.spec, &unshared.home, None).unwrap();
+        let args = render_args(
+            &unshared.spec,
+            &unshared.home,
+            Path::new("/test-helper"),
+            Path::new("/test-environment"),
+        )
+        .unwrap();
         assert!(position(&args, "--tmpfs", &unshared.home.join(".ssh")).is_none());
     }
 
     #[test]
-    fn the_cpu_budget_goes_through_prlimit_and_is_refused_without_it() {
+    fn the_launcher_applies_cpu_and_file_limits_before_exec() {
         let mut f = fixture();
         f.spec.limits.max_cpu_time = Some(std::time::Duration::from_millis(1500));
-        let args =
-            strings(&render_args(&f.spec, &f.home, Some(Path::new("/usr/bin/prlimit"))).unwrap());
-        let wrapper = args
-            .iter()
-            .position(|arg| arg == "/usr/bin/prlimit")
-            .unwrap();
-        assert_eq!(&args[wrapper + 1..wrapper + 3], ["--cpu=2", "--"]);
-        assert_eq!(args[wrapper + 3], "/bin/sh");
-        assert!(matches!(
-            render_args(&f.spec, &f.home, None),
-            Err(SandboxError::LimitNotEnforceable { .. })
-        ));
+        f.spec.limits.max_file_bytes = Some(4096);
+        let args = strings(
+            &render_args(
+                &f.spec,
+                &f.home,
+                Path::new("/test-helper"),
+                Path::new("/test-environment"),
+            )
+            .unwrap(),
+        );
+        assert!(args
+            .windows(4)
+            .any(|args| args == ["cpu", "2", "file", "4096"]));
+        assert!(args.windows(2).any(|args| args == ["--", "/bin/sh"]));
     }
 
     #[test]
@@ -535,7 +694,12 @@ mod tests {
         let mut f = fixture();
         f.spec.network = NetworkPolicy::LocalProxyOnly("127.0.0.1:8080".parse().unwrap());
         assert!(matches!(
-            render_args(&f.spec, &f.home, None),
+            render_args(
+                &f.spec,
+                &f.home,
+                Path::new("/test-helper"),
+                Path::new("/test-environment")
+            ),
             Err(SandboxError::NetworkPolicyNotEnforceable { .. })
         ));
     }

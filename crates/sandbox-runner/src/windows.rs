@@ -262,6 +262,7 @@ impl OsSandboxEngine for AppContainerEngine {
             enforces_memory_limit: true,
             enforces_process_limit: true,
             enforces_cpu_limit: true,
+            enforces_file_limit: false,
             supports_local_proxy: self.netguard_available(),
         }
     }
@@ -378,6 +379,7 @@ const PROBE_LIMITS: ResourceLimits = ResourceLimits {
     max_processes: None,
     max_memory_bytes: None,
     max_cpu_time: None,
+    max_file_bytes: None,
 };
 
 fn stdout(output: &RunOutput) -> String {

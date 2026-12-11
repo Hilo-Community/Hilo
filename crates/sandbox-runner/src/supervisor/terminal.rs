@@ -59,7 +59,15 @@ mod native {
             lifetime: Duration,
             on_finish: FinishHook,
         ) -> Result<Box<dyn SandboxedTerminal>, SandboxError> {
+            #[cfg(not(target_os = "linux"))]
             let Launch::Command(command) = launch;
+            #[cfg(target_os = "linux")]
+            let Launch::Command(command) = launch
+            else {
+                return Err(SandboxError::unavailable(
+                    "Linux sandbox PTY is unavailable",
+                ));
+            };
             let mut builder = CommandBuilder::new(command.get_program());
             builder.args(command.get_args());
             builder.env_clear();

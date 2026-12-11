@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use context_engine::{is_test_file_path, ImpactAnalyzer};
 use host_core::{ropey::Rope, Utf8Span};
 
-use super::blocks::block_end;
 use super::compiler::parse;
 
 /// Hops followed from a changed symbol to the tests that use it.
@@ -20,7 +19,7 @@ pub fn touched_symbols(path: &str, text: &str, spans: &[Utf8Span]) -> Vec<String
     let mut names = BTreeSet::new();
     for symbol in tree.symbols() {
         let start = symbol.span_utf8.start.as_usize();
-        let end = block_end(text, start);
+        let end = symbol.span_utf8.end.as_usize();
         let touched = spans.iter().any(|span| {
             let (from, to) = (span.start.as_usize(), span.end.as_usize());
             from < end && start < to.max(from + 1)

@@ -1,9 +1,4 @@
-//! Where a symbol's code starts and ends.
-//!
-//! The `LOT-007` syntax tree is line-granular: a declaration node covers its first line only.
-//! A `ChangeSet` replaces whole symbols, so the block of a declaration is computed here by
-//! scanning from its line, outside strings, template literals and comments, until its brackets
-//! are balanced again and the statement does not continue on the next line.
+//! Resolve edit anchors from Tree-sitter declarations and class bodies.
 
 use context_engine::{SymbolKind, SyntaxTree};
 use host_core::{ropey::Rope, Utf8ByteOffset, Utf8Span};
@@ -12,7 +7,9 @@ use host_core::{ropey::Rope, Utf8ByteOffset, Utf8Span};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolBlock {
     pub span_utf8: Utf8Span,
-    /// `None` for a class member, which the line-granular tree does not classify.
+    /// Exact syntax range before line-oriented whitespace expansion.
+    pub node_span_utf8: Utf8Span,
+    /// `None` for a class member, which has no standalone SymbolKind.
     pub kind: Option<SymbolKind>,
 }
 
@@ -24,382 +21,92 @@ pub enum BlockLookup {
     Ambiguous,
 }
 
-/// Resolves `fqn` (`name`, or `Class.member`) in `rope`. When several declarations share the
-/// outermost indentation, the one starting at `hint` wins; without a match the lookup is
-/// ambiguous rather than guessed.
-pub fn resolve_symbol(rope: &Rope, tree: &SyntaxTree, fqn: &str, hint: Option<u32>) -> BlockLookup {
-    let text = rope.to_string();
-    let (head, member) = match fqn.split_once('.') {
-        Some((head, member)) => (head, Some(member)),
-        None => (fqn, None),
-    };
-    let candidates = declarations(&text, tree, head);
-    let Some(min_indent) = candidates
-        .iter()
-        .map(|(start, _)| indentation(&text, *start))
-        .min()
-    else {
-        return BlockLookup::NotFound;
-    };
-    let outermost: Vec<_> = candidates
-        .into_iter()
-        .filter(|(start, _)| indentation(&text, *start) == min_indent)
-        .collect();
-    let (start, kind) = match outermost.as_slice() {
-        [only] => *only,
-        many => {
-            let by_hint = hint.and_then(|hint| {
-                many.iter().find(|(start, _)| {
-                    *start <= hint as usize && (hint as usize) < block_end(&text, *start)
-                })
-            });
-            match by_hint {
-                Some(found) => *found,
-                None => return BlockLookup::Ambiguous,
-            }
+/// Keep indentation and the line ending for line-oriented edits, without
+/// extending into a neighbouring declaration or a trailing comment.
+fn edit_span(text: &str, span: Utf8Span) -> Utf8Span {
+    let mut start = span.start.as_usize();
+    let mut end = span.end.as_usize();
+    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    if text[line..start].trim().is_empty() {
+        start = line;
+    }
+    if let Some((rest, _)) = text[end..].split_once('\n') {
+        if rest.trim().is_empty() {
+            end += rest.len() + 1;
         }
-    };
-    let end = block_end(&text, start);
-    match member {
-        None => BlockLookup::Found(SymbolBlock {
-            span_utf8: span(start, end),
-            kind,
-        }),
-        Some(member) => match member_start(&text, start, end, member) {
-            MemberLookup::Found(member_start) => BlockLookup::Found(SymbolBlock {
-                span_utf8: span(member_start, block_end(&text, member_start)),
-                kind: None,
-            }),
-            MemberLookup::NotFound => BlockLookup::NotFound,
-            MemberLookup::Ambiguous => BlockLookup::Ambiguous,
-        },
     }
-}
-
-/// Line starts declaring `name`: the syntax tree's, or, when the tree has none (it classifies
-/// one line at a time and takes `function f(` without its `)` for a syntax error), the lines
-/// whose text declares it.
-fn declarations(text: &str, tree: &SyntaxTree, name: &str) -> Vec<(usize, Option<SymbolKind>)> {
-    let from_tree: Vec<_> = tree
-        .symbols()
-        .into_iter()
-        .filter(|symbol| symbol.name == name)
-        .map(|symbol| (symbol.span_utf8.start.as_usize(), Some(symbol.kind)))
-        .collect();
-    if !from_tree.is_empty() {
-        return from_tree;
-    }
-    let mut found = Vec::new();
-    let mut line_start = 0;
-    for line in text.split_inclusive('\n') {
-        if let Some(kind) = declared_kind(line, name) {
-            found.push((line_start, Some(kind)));
-        }
-        line_start += line.len();
-    }
-    found
-}
-
-fn declared_kind(line: &str, name: &str) -> Option<SymbolKind> {
-    let mut rest = line.trim_start();
-    for prefix in ["export ", "default ", "declare ", "async "] {
-        rest = rest.strip_prefix(prefix).map_or(rest, str::trim_start);
-    }
-    let (kind, after) = [
-        ("function* ", SymbolKind::Function),
-        ("function ", SymbolKind::Function),
-        ("abstract class ", SymbolKind::Class),
-        ("class ", SymbolKind::Class),
-        ("interface ", SymbolKind::Interface),
-        ("type ", SymbolKind::TypeAlias),
-        ("const ", SymbolKind::ConstOrVariable),
-        ("let ", SymbolKind::ConstOrVariable),
-        ("var ", SymbolKind::ConstOrVariable),
-    ]
-    .into_iter()
-    .find_map(|(keyword, kind)| rest.strip_prefix(keyword).map(|after| (kind, after)))?;
-    let after = after.trim_start().strip_prefix(name)?;
-    let boundary = after.chars().next().map_or(true, |c| {
-        !(c.is_ascii_alphanumeric() || c == '_' || c == '$')
-    });
-    boundary.then_some(kind)
-}
-
-/// The top-level symbol whose block contains `[start, end)` of `text`, with its block.
-pub fn enclosing_symbol(
-    text: &str,
-    tree: &SyntaxTree,
-    start: usize,
-    end: usize,
-) -> Option<(String, Utf8Span)> {
-    tree.symbols()
-        .into_iter()
-        .filter(|symbol| indentation(text, symbol.span_utf8.start.as_usize()) == 0)
-        .find_map(|symbol| {
-            let block_start = symbol.span_utf8.start.as_usize();
-            let block_end = block_end(text, block_start);
-            (block_start <= start && end <= block_end)
-                .then(|| (symbol.name, span(block_start, block_end)))
-        })
-}
-
-fn span(start: usize, end: usize) -> Utf8Span {
     Utf8Span::new(
         Utf8ByteOffset::new(start as u32),
         Utf8ByteOffset::new(end as u32),
     )
 }
 
-fn indentation(text: &str, line_start: usize) -> usize {
-    text[line_start..]
-        .bytes()
-        .take_while(|byte| *byte == b' ' || *byte == b'\t')
-        .count()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Code,
-    LineComment,
-    BlockComment,
-    Quote(u8),
-    Template,
-}
-
-/// Lexical state of a scan: the open brackets (`b'T'` marks a template `${`) and the mode.
-struct Scanner {
-    mode: Mode,
-    stack: Vec<u8>,
-    opened_brace: bool,
-}
-
-impl Scanner {
-    fn new() -> Self {
-        Self {
-            mode: Mode::Code,
-            stack: Vec::new(),
-            opened_brace: false,
-        }
-    }
-
-    /// Feeds the byte at `i` (with `next` the byte after it); returns how many bytes it took.
-    fn step(&mut self, byte: u8, next: Option<u8>) -> usize {
-        match self.mode {
-            Mode::LineComment => {
-                if byte == b'\n' {
-                    self.mode = Mode::Code;
-                }
-                1
-            }
-            Mode::BlockComment => {
-                if byte == b'*' && next == Some(b'/') {
-                    self.mode = Mode::Code;
-                    2
-                } else {
-                    1
-                }
-            }
-            Mode::Quote(quote) => {
-                if byte == b'\\' {
-                    2
-                } else {
-                    if byte == quote || byte == b'\n' {
-                        self.mode = Mode::Code;
-                    }
-                    1
-                }
-            }
-            Mode::Template => match byte {
-                b'\\' => 2,
-                b'`' => {
-                    self.mode = Mode::Code;
-                    1
-                }
-                b'$' if next == Some(b'{') => {
-                    self.stack.push(b'T');
-                    self.mode = Mode::Code;
-                    2
-                }
-                _ => 1,
-            },
-            Mode::Code => match byte {
-                b'/' if next == Some(b'/') => {
-                    self.mode = Mode::LineComment;
-                    2
-                }
-                b'/' if next == Some(b'*') => {
-                    self.mode = Mode::BlockComment;
-                    2
-                }
-                b'\'' | b'"' => {
-                    self.mode = Mode::Quote(byte);
-                    1
-                }
-                b'`' => {
-                    self.mode = Mode::Template;
-                    1
-                }
-                b'{' | b'(' | b'[' => {
-                    if byte == b'{' {
-                        self.opened_brace = true;
-                    }
-                    self.stack.push(byte);
-                    1
-                }
-                b'}' | b')' | b']' => {
-                    if self.stack.pop() == Some(b'T') {
-                        self.mode = Mode::Template;
-                    }
-                    1
-                }
-                _ => 1,
-            },
-        }
-    }
-
-    fn balanced(&self) -> bool {
-        self.stack.is_empty() && matches!(self.mode, Mode::Code | Mode::LineComment)
-    }
-}
-
-/// Lines ending with one of these continue on the next line.
-const CONTINUATIONS: &[&str] = &[
-    "=",
-    "=>",
-    "(",
-    "[",
-    ",",
-    "+",
-    "-",
-    "*",
-    "/",
-    "?",
-    ":",
-    "&&",
-    "||",
-    "??",
-    ".",
-    "|",
-    "&",
-    "<",
-    "extends",
-    "implements",
-];
-
-/// End (exclusive, after the newline) of the statement starting at `start`.
+/// Compatibility helper for callers with a TypeScript declaration offset.
+/// Callers with an existing tree can use the declaration span directly.
+#[must_use]
 pub fn block_end(text: &str, start: usize) -> usize {
-    let bytes = text.as_bytes();
-    let mut scanner = Scanner::new();
-    let mut line_start = start;
-    let mut i = start;
-    while i < bytes.len() {
-        let byte = bytes[i];
-        if byte == b'\n' {
-            let was_comment = scanner.mode == Mode::LineComment;
-            scanner.step(byte, None);
-            if scanner.balanced() {
-                let line = code_part(&text[line_start..i], was_comment);
-                let continues = CONTINUATIONS.iter().any(|c| line.ends_with(c));
-                if scanner.opened_brace || !continues {
-                    return i + 1;
-                }
+    let rope = Rope::from_str(text);
+    let tree = super::compiler::parse(&rope, "buffer.ts");
+    tree.symbols()
+        .into_iter()
+        .find_map(|symbol| {
+            let span = edit_span(text, symbol.span_utf8);
+            (span.start.as_usize() == start || symbol.span_utf8.start.as_usize() == start)
+                .then_some(span.end.as_usize())
+        })
+        .unwrap_or(start)
+}
+
+pub fn resolve_symbol(rope: &Rope, tree: &SyntaxTree, fqn: &str, hint: Option<u32>) -> BlockLookup {
+    let text = rope.to_string();
+    let (head, member) = fqn
+        .split_once('.')
+        .map_or((fqn, None), |(head, member)| (head, Some(member)));
+    let mut candidates = Vec::new();
+    for symbol in tree.symbols().into_iter().filter(|s| s.name == head) {
+        if let Some(member) = member {
+            for span in tree.member_spans(symbol.span_utf8, member) {
+                candidates.push(SymbolBlock {
+                    span_utf8: edit_span(&text, span),
+                    node_span_utf8: span,
+                    kind: None,
+                });
             }
-            i += 1;
-            line_start = i;
-            continue;
+        } else {
+            candidates.push(SymbolBlock {
+                span_utf8: edit_span(&text, symbol.span_utf8),
+                node_span_utf8: symbol.span_utf8,
+                kind: Some(symbol.kind),
+            });
         }
-        let next = bytes.get(i + 1).copied();
-        i += scanner.step(byte, next).min(bytes.len() - i);
     }
-    bytes.len()
-}
-
-/// A line without its trailing `//` comment (approximate: the first `//` outside quotes).
-fn code_part(line: &str, had_comment: bool) -> &str {
-    let line = line.trim_end_matches('\r');
-    if !had_comment {
-        return line.trim_end();
+    if candidates.is_empty() {
+        return BlockLookup::NotFound;
     }
-    let mut scanner = Scanner::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if scanner.mode == Mode::Code && bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            return line[..i].trim_end();
-        }
-        i += scanner.step(bytes[i], bytes.get(i + 1).copied());
+    if candidates.len() > 1 {
+        candidates.retain(|block| {
+            hint.is_some_and(|byte| {
+                block.span_utf8.start.as_u32() <= byte && byte < block.span_utf8.end.as_u32()
+            })
+        });
     }
-    line.trim_end()
-}
-
-enum MemberLookup {
-    Found(usize),
-    NotFound,
-    Ambiguous,
-}
-
-/// Start of the line declaring `member` directly in the class body `[start, end)`.
-fn member_start(text: &str, start: usize, end: usize, member: &str) -> MemberLookup {
-    let bytes = text.as_bytes();
-    let mut scanner = Scanner::new();
-    let mut found = Vec::new();
-    let mut i = start;
-    while i < end {
-        if bytes[i] == b'\n' {
-            scanner.step(b'\n', None);
-            i += 1;
-            if scanner.stack.len() == 1
-                && scanner.mode == Mode::Code
-                && declares(&text[i..end], member)
-            {
-                found.push(i);
-            }
-            continue;
-        }
-        i += scanner.step(bytes[i], bytes.get(i + 1).copied());
-    }
-    match found.as_slice() {
-        [] => MemberLookup::NotFound,
-        [only] => MemberLookup::Found(*only),
-        _ => MemberLookup::Ambiguous,
+    if candidates.len() == 1 {
+        BlockLookup::Found(candidates.remove(0))
+    } else {
+        BlockLookup::Ambiguous
     }
 }
 
-const MODIFIERS: &[&str] = &[
-    "public",
-    "private",
-    "protected",
-    "static",
-    "async",
-    "readonly",
-    "override",
-    "abstract",
-    "declare",
-    "get",
-    "set",
-];
-
-fn declares(line: &str, member: &str) -> bool {
-    let mut rest = line.lines().next().unwrap_or("").trim_start();
-    loop {
-        let before = rest;
-        for modifier in MODIFIERS {
-            if let Some(after) = rest.strip_prefix(modifier) {
-                if after.starts_with(char::is_whitespace) {
-                    rest = after.trim_start();
-                }
-            }
-        }
-        rest = rest.strip_prefix('*').unwrap_or(rest).trim_start();
-        if rest == before {
-            break;
-        }
-    }
-    rest.strip_prefix(member).is_some_and(|after| {
-        after
-            .chars()
-            .next()
-            .is_some_and(|c| matches!(c, '(' | '<' | '=' | ':' | ' ' | '?' | '!'))
+pub fn enclosing_symbol(
+    text: &str,
+    tree: &SyntaxTree,
+    start: usize,
+    end: usize,
+) -> Option<(String, Utf8Span)> {
+    tree.symbols().into_iter().find_map(|symbol| {
+        let span = edit_span(text, symbol.span_utf8);
+        (span.start.as_usize() <= start && end <= span.end.as_usize())
+            .then_some((symbol.name, span))
     })
 }
 
@@ -463,6 +170,21 @@ mod tests {
         let rope = Rope::from_str(source);
         assert_eq!(
             resolve_symbol(&rope, &tree(&rope), "Money.missing", None),
+            BlockLookup::NotFound
+        );
+    }
+
+    #[test]
+    fn same_line_declarations_and_regex_literals_do_not_move_anchors() {
+        let code = "const braces = /[}]/; function real() { return /[{}]/; } const next = 1;";
+        assert_eq!(
+            block_text(code, "real"),
+            "function real() { return /[{}]/; }"
+        );
+        let text = "/*\nfunction fake() {}\n*/\nconst value = 2;";
+        let rope = Rope::from_str(text);
+        assert_eq!(
+            resolve_symbol(&rope, &tree(&rope), "fake", None),
             BlockLookup::NotFound
         );
     }

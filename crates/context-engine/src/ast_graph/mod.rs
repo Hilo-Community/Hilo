@@ -12,13 +12,11 @@ use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod extract;
 mod impact;
-mod line_classifier;
 mod position;
 mod syntax_tree;
 
 pub use impact::*;
 pub use position::*;
 pub use syntax_tree::*;
-
-use line_classifier::*;

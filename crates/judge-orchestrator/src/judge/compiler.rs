@@ -348,7 +348,14 @@ fn resolve_operation(
                     });
                 }
             }
-            let current = slice(text, block.span_utf8);
+            // The context index hashes exact grammar nodes. Earlier proposals
+            // also include indentation and the trailing line break.
+            let target = if hash(slice(text, block.node_span_utf8)) == *expected_block_blake3 {
+                block.node_span_utf8
+            } else {
+                block.span_utf8
+            };
+            let current = slice(text, target);
             if hash(current) != *expected_block_blake3 {
                 return Err(CompileError::TargetChanged {
                     file: file.to_string(),
@@ -361,11 +368,7 @@ fn resolve_operation(
             if current.ends_with('\n') && !replacement.is_empty() && !replacement.ends_with('\n') {
                 replacement.push('\n');
             }
-            Ok((
-                block.span_utf8,
-                replacement,
-                block.span_utf8 != *expected_span_utf8,
-            ))
+            Ok((target, replacement, target != *expected_span_utf8))
         }
         ChangeOperation::SymbolSearchReplace {
             anchor_symbol,
@@ -498,6 +501,27 @@ mod tests {
         assert!(
             file.result_text[result_span.start.as_usize()..result_span.end.as_usize()]
                 .contains("é𝄞")
+        );
+    }
+
+    #[test]
+    fn exact_index_hash_can_replace_one_node_without_swallowing_the_next() {
+        let source = "export function a() { return /}/; } export function b() {}\n";
+        let rope = Rope::from_str(source);
+        let tree = parse(&rope, "src/money.ts");
+        let symbol = &tree.symbols()[0];
+        let cs = changeset(vec![ChangeOperation::AstNodeReplace {
+            file_path: "src/money.ts".into(),
+            symbol_fqn: symbol.name.clone(),
+            ast_node_kind: symbol.kind.sexp_tag().into(),
+            expected_span_utf8: symbol.span_utf8,
+            expected_block_blake3: symbol.node_blake3_hash.clone(),
+            replacement_code: "export function a() {}".into(),
+        }]);
+        let result = compile(source, &cs).unwrap();
+        assert_eq!(
+            result.files[0].result_text,
+            "export function a() {} export function b() {}\n"
         );
     }
 

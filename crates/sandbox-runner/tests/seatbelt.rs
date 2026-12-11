@@ -542,3 +542,24 @@ fn proxy_address_must_be_loopback() {
         Err(SandboxError::InvalidSpec(_))
     ));
 }
+
+#[test]
+fn seatbelt_caps_individual_file_sizes() {
+    let world = world();
+    let mut spec = sh(
+        &world,
+        "dd if=/dev/zero of=bounded.bin bs=4096 count=4",
+        &[],
+    );
+    spec.limits.max_file_bytes = Some(4097);
+    let output = runner(&world, &Arc::new(MemoryAuditSink::default()))
+        .run(&spec)
+        .unwrap();
+    assert!(!output.termination.success(), "{output:?}");
+    assert_eq!(
+        fs::metadata(world.worktree.join("bounded.bin"))
+            .unwrap()
+            .len(),
+        4096
+    );
+}
