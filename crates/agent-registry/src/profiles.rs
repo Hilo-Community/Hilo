@@ -1,6 +1,18 @@
 //! Reviewed, bundled agent knowledge. The ACP session layer never branches on agent names.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::OnceLock,
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderLocality {
+    #[default]
+    PublicHttps,
+    LocalLoopback,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -13,6 +25,8 @@ pub struct ProviderProfile {
     pub key_prefix: String,
     /// Exact DNS names, never suffixes or wildcard patterns.
     pub account_hosts: Vec<String>,
+    #[serde(default)]
+    pub locality: ProviderLocality,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +120,180 @@ pub fn provider_profiles() -> &'static [ProviderProfile] {
     &profiles().providers
 }
 
+fn has_forbidden_origin_path(path: &str) -> bool {
+    if path.contains(['\\', '@', '?', '#', '\0'])
+        || path.contains("//")
+        || path.split('/').any(|seg| seg == ".." || seg == ".")
+    {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")
+}
+
+fn valid_public_dns_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && !host.ends_with('.')
+        && host.parse::<IpAddr>().is_err()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && ![
+            ".localhost",
+            ".local",
+            ".internal",
+            ".test",
+            ".invalid",
+            ".example",
+        ]
+        .iter()
+        .any(|suffix| host.ends_with(suffix))
+}
+
+/// Parses a strict loopback HTTP origin (`http://127.0.0.1:<port>[/path]` or
+/// `http://[::1]:<port>[/path]`). Rejects `https://`, `localhost`, non-loopback IPs,
+/// credentials, queries, fragments, and path traversal.
+pub fn parse_loopback_http_origin(raw: &str) -> Result<(String, u16, String), String> {
+    if raw.contains(['?', '#', '@', '\\', '\0'])
+        || raw.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return Err(format!(
+            "local loopback destination must not contain credentials, query, fragment, or control characters: {raw}"
+        ));
+    }
+    let rest = raw.strip_prefix("http://").ok_or_else(|| {
+        format!("local loopback destination must use lowercase http:// scheme: {raw}")
+    })?;
+    let (authority, raw_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let (host, port_str) = if let Some(after_open) = authority.strip_prefix('[') {
+        let (addr, tail) = after_open
+            .split_once(']')
+            .ok_or_else(|| format!("malformed IPv6 loopback authority: {raw}"))?;
+        let ip = addr
+            .parse::<Ipv6Addr>()
+            .map_err(|_| format!("invalid IPv6 loopback literal: {raw}"))?;
+        if ip != Ipv6Addr::LOCALHOST || addr != "::1" {
+            return Err(format!("local loopback IPv6 host must be [::1]: {raw}"));
+        }
+        let port = tail.strip_prefix(':').ok_or_else(|| {
+            format!("local loopback destination requires an explicit port: {raw}")
+        })?;
+        ("[::1]".to_owned(), port)
+    } else {
+        let (addr, port) = authority.rsplit_once(':').ok_or_else(|| {
+            format!("local loopback destination requires an explicit port: {raw}")
+        })?;
+        let ip = addr.parse::<Ipv4Addr>().map_err(|_| {
+            format!("local loopback host must be a literal loopback IP (never localhost): {raw}")
+        })?;
+        if ip != Ipv4Addr::LOCALHOST || addr != "127.0.0.1" {
+            return Err(format!("local loopback IPv4 host must be 127.0.0.1: {raw}"));
+        }
+        ("127.0.0.1".to_owned(), port)
+    };
+    let port: u16 = port_str
+        .parse()
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| format!("invalid local loopback port: {raw}"))?;
+    if !raw_path.is_empty() && has_forbidden_origin_path(raw_path) {
+        return Err(format!("invalid local loopback base path: {raw}"));
+    }
+    let normalized_base = if raw_path.is_empty() || raw_path == "/" {
+        String::new()
+    } else {
+        raw_path.trim_end_matches('/').to_owned()
+    };
+    Ok((host, port, normalized_base))
+}
+
+/// Validates a `ProviderProfile` strictly according to its `ProviderLocality`.
+pub fn validate_provider_profile(provider: &ProviderProfile) -> Result<(), String> {
+    if provider.id.is_empty()
+        || !provider
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(format!("invalid provider id: {}", provider.id));
+    }
+    match provider.locality {
+        ProviderLocality::PublicHttps => {
+            if !provider.upstream.starts_with("https://") {
+                return Err(format!(
+                    "public provider {} upstream must start with https://",
+                    provider.id
+                ));
+            }
+            if provider.upstream.contains(['?', '#', '@', '\\', '\0']) {
+                return Err(format!(
+                    "public provider {} upstream must not carry credentials, query, or fragment",
+                    provider.id
+                ));
+            }
+            let after_scheme = provider
+                .upstream
+                .strip_prefix("https://")
+                .unwrap_or_default();
+            let authority = after_scheme.split('/').next().unwrap_or_default();
+            let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+            if !valid_public_dns_host(host) {
+                return Err(format!(
+                    "public provider {} upstream host must be a public DNS name",
+                    provider.id
+                ));
+            }
+            if provider.account_hosts.is_empty() {
+                return Err(format!(
+                    "public provider {} must list at least one account host",
+                    provider.id
+                ));
+            }
+            for host in &provider.account_hosts {
+                if !valid_public_dns_host(host) {
+                    return Err(format!(
+                        "public provider {} has invalid account host {host}",
+                        provider.id
+                    ));
+                }
+            }
+            if provider.key_header.is_empty() {
+                return Err(format!(
+                    "public provider {} must define keyHeader",
+                    provider.id
+                ));
+            }
+            Ok(())
+        }
+        ProviderLocality::LocalLoopback => {
+            parse_loopback_http_origin(&provider.upstream)?;
+            if !provider.account_hosts.is_empty() {
+                return Err(format!(
+                    "local loopback provider {} must not declare public accountHosts",
+                    provider.id
+                ));
+            }
+            if !provider.key_header.is_empty() || !provider.key_prefix.is_empty() {
+                return Err(format!(
+                    "local loopback provider {} must not configure secret injection headers",
+                    provider.id
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,16 +317,14 @@ mod tests {
         let mut ids = BTreeSet::new();
         for provider in &profiles.providers {
             assert!(ids.insert(&provider.id));
-            assert!(provider.upstream.starts_with("https://"));
-            assert!(!provider.account_hosts.is_empty());
-            for host in &provider.account_hosts {
-                assert!(host.contains('.'));
-                assert!(host.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || b == b'.'
-                    || b == b'-'));
-            }
+            validate_provider_profile(provider)
+                .unwrap_or_else(|err| panic!("invalid provider {}: {err}", provider.id));
         }
+        let local = provider_profile("local-ollama").expect("local-ollama provider must exist");
+        assert_eq!(local.locality, ProviderLocality::LocalLoopback);
+        assert_eq!(local.protocol, "openai");
+        assert_eq!(local.upstream, "http://127.0.0.1:11434/v1");
+        assert!(local.account_hosts.is_empty());
         ids.clear();
         for agent in &profiles.agents {
             assert!(ids.insert(&agent.id));
@@ -205,5 +391,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn provider_locality_validation_is_strictly_separated() {
+        let mut public = provider_profile("openai").unwrap().clone();
+        assert_eq!(public.locality, ProviderLocality::PublicHttps);
+        assert!(validate_provider_profile(&public).is_ok());
+
+        for bad_public in [
+            "http://api.openai.com/v1",
+            "https://127.0.0.1:11434/v1",
+            "https://[::1]:11434/v1",
+            "https://localhost/v1",
+            "https://api.openai.com/v1?x=1",
+            "https://user:pass@api.openai.com/v1",
+        ] {
+            public.upstream = bad_public.into();
+            assert!(
+                validate_provider_profile(&public).is_err(),
+                "PublicHttps must refuse {bad_public}"
+            );
+        }
+
+        let mut local = provider_profile("local-ollama").unwrap().clone();
+        assert_eq!(local.locality, ProviderLocality::LocalLoopback);
+        assert!(validate_provider_profile(&local).is_ok());
+
+        local.upstream = "http://[::1]:11434/v1".into();
+        assert!(validate_provider_profile(&local).is_ok());
+
+        for bad_local in [
+            "https://127.0.0.1:11434/v1",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1/v1",
+            "http://127.0.0.1:0/v1",
+            "http://192.168.1.10:11434/v1",
+            "http://10.0.0.1:11434/v1",
+            "http://api.openai.com:443/v1",
+            "http://user:pass@127.0.0.1:11434/v1",
+            "http://127.0.0.1:11434/v1?foo=bar",
+            "http://127.0.0.1:11434/v1#frag",
+            "http://127.0.0.1:11434/v1/../secret",
+        ] {
+            local.upstream = bad_local.into();
+            assert!(
+                validate_provider_profile(&local).is_err(),
+                "LocalLoopback must refuse {bad_local}"
+            );
+        }
+
+        local.upstream = "http://127.0.0.1:11434/v1".into();
+        local.account_hosts = vec!["example.com".into()];
+        assert!(validate_provider_profile(&local).is_err());
+
+        local.account_hosts.clear();
+        local.key_header = "authorization".into();
+        assert!(validate_provider_profile(&local).is_err());
     }
 }

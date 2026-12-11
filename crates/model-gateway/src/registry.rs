@@ -92,14 +92,39 @@ impl ModelRegistry {
     }
 
     pub fn local_chat() -> Self {
-        let mut entry = ollama(
+        let mut small = ollama(
             "qwen2.5-coder:1.5b",
             "Qwen2.5-Coder 1.5B (local chat)",
             2 * GIB,
             32_768,
         );
-        entry.capabilities.max_output_tokens = 2_048;
-        Self::new(vec![entry]).expect("built-in chat registry is valid")
+        small.capabilities.max_output_tokens = 2_048;
+        let mut large = ollama(
+            "qwen2.5-coder:7b",
+            "Qwen2.5-Coder 7B (local chat)",
+            6 * GIB,
+            32_768,
+        );
+        large.capabilities.max_output_tokens = 4_096;
+        Self::new(vec![small, large]).expect("built-in chat registry is valid")
+    }
+
+    /// Local tool-calling models supported by the sandboxed Local ACP adapter over Ollama.
+    pub fn local_acp() -> Self {
+        let mut coder = ollama(
+            "qwen2.5-coder:7b",
+            "Qwen2.5-Coder 7B (local ACP)",
+            6 * GIB,
+            32_768,
+        );
+        coder.capabilities.supports_structured_tool_calls = true;
+        coder.capabilities.max_output_tokens = 4_096;
+
+        let mut qwen3 = ollama("qwen3:8b", "Qwen3 8B (local ACP)", 6 * GIB, 32_768);
+        qwen3.capabilities.supports_structured_tool_calls = true;
+        qwen3.capabilities.max_output_tokens = 8_192;
+
+        Self::new(vec![coder, qwen3]).expect("built-in local ACP registry is valid")
     }
 
     pub fn entries(&self) -> &[ModelEntry] {
@@ -169,6 +194,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_acp_registry_exposes_tool_calling_local_only_models() {
+        let registry = ModelRegistry::local_acp();
+        assert_eq!(registry.entries().len(), 2);
+        assert!(registry.get("ollama/qwen2.5-coder:7b").is_some());
+        assert!(registry.get("ollama/qwen3:8b").is_some());
+        assert!(registry.entries().iter().all(|entry| {
+            entry.destination == AuthorizedDestination::LocalOnly
+                && entry.kind == ModelProviderKind::LocalOllama
+                && entry.capabilities.supports_structured_tool_calls
+        }));
+    }
+
+    #[test]
     fn builtin_models_are_local_only() {
         let registry = ModelRegistry::builtin();
         assert!(registry
@@ -220,5 +258,27 @@ mod tests {
             ModelRegistry::new(vec![entry.clone(), entry.clone()]),
             Err(RegistryError::Duplicate(entry.id))
         );
+    }
+
+    #[test]
+    fn local_chat_models_are_valid_local_loopback_entries() {
+        let registry = ModelRegistry::local_chat();
+        assert!(registry.validate().is_ok());
+        assert_eq!(registry.entries().len(), 2);
+        let small = registry
+            .get("ollama/qwen2.5-coder:1.5b")
+            .expect("1.5b chat model");
+        let large = registry
+            .get("ollama/qwen2.5-coder:7b")
+            .expect("7b chat model");
+        assert_eq!(small.min_free_memory_bytes, 2 * GIB);
+        assert_eq!(small.capabilities.max_output_tokens, 2_048);
+        assert_eq!(large.min_free_memory_bytes, 6 * GIB);
+        assert_eq!(large.capabilities.max_output_tokens, 4_096);
+        for entry in registry.entries() {
+            assert_eq!(entry.destination, AuthorizedDestination::LocalOnly);
+            assert_eq!(entry.kind, ModelProviderKind::LocalOllama);
+            assert_eq!(entry.endpoint, OLLAMA_DEFAULT_ENDPOINT);
+        }
     }
 }

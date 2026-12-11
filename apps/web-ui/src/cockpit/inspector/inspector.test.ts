@@ -93,7 +93,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
       ).toBe("New tab");
       expect(
         Array.from(launcher.querySelectorAll("button"), (button) => button.textContent),
-      ).toEqual(["Changes1", "Files2", "Terminal"]);
+      ).toEqual(["Changes1", "Files2"]);
       expect(launcher.querySelector("input")).toBeNull();
 
       changes?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));

@@ -241,6 +241,16 @@
         "facebook.com",
         "www.facebook.com"
       ]
+    },
+    {
+      "id": "local-ollama",
+      "name": "Ollama (local)",
+      "protocol": "openai",
+      "upstream": "http://127.0.0.1:11434/v1",
+      "keyHeader": "",
+      "keyPrefix": "",
+      "accountHosts": [],
+      "locality": "localLoopback"
     }
   ],
   "agents": [
@@ -609,6 +619,20 @@
         "anthropic": ["ANTHROPIC_API_KEY"]
       },
       "accountMethods": ["terminal-auth", "login"]
+    },
+    {
+      "id": "local-ollama-acp",
+      "providers": ["local-ollama"],
+      "homeVariables": {},
+      "environment": {},
+      "setup": [],
+      "baseUrlVariables": {
+        "local-ollama": ["HILO_LOCAL_ACP_BASE_URL"]
+      },
+      "tokenVariables": {
+        "local-ollama": ["HILO_LOCAL_ACP_TOKEN"]
+      },
+      "accountMethods": []
     }
   ]
 }

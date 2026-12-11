@@ -5,6 +5,7 @@ members = [
     "crates/host-core",
     "crates/agent-registry",
     "crates/agent-gateway",
+    "crates/local-acp-adapter",
     "crates/model-gateway",
     "crates/context-engine",
     "crates/judge-orchestrator",

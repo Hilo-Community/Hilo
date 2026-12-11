@@ -45,10 +45,16 @@ pub async fn open_settings_window_command(
     app: AppHandle,
     section: Option<String>,
 ) -> Result<(), String> {
-    let section = if section.as_deref() == Some("cloud") {
-        "cloud"
-    } else {
-        "general"
+    let section = match section.as_deref() {
+        Some("appearance") => "appearance",
+        Some("agents") => "agents",
+        Some("code") => "code",
+        Some("terminal") => "terminal",
+        Some("shortcuts") => "shortcuts",
+        Some("source-control") => "source-control",
+        Some("cloud") => "cloud",
+        Some("external-agents") => "external-agents",
+        _ => "general",
     };
     prepare_settings(&app, Some(section)).await
 }

@@ -240,7 +240,10 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     stores.setWorkGroupLayout("nope", null);
     expect(stores.navigation.getState().groups).toHaveLength(1);
   });
-  function mount(nativeChat?: CockpitDomControllerOptions["nativeChat"]) {
+  function mount(
+    nativeChat?: CockpitDomControllerOptions["nativeChat"],
+    openSettingsWindow?: CockpitDomControllerOptions["openSettingsWindow"],
+  ) {
     const root = document.createElement("div");
     document.body.appendChild(root);
     const chat = (chatId: string) => ({
@@ -261,6 +264,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
       stores,
       editorView,
       ...(nativeChat ? { nativeChat } : {}),
+      ...(openSettingsWindow ? { openSettingsWindow } : {}),
       agentRegistryHost: {
         list: async () => ({
           agents: [],
@@ -312,6 +316,69 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
       { role: "user", content: "Hello" },
     ]);
     expect(stores.zone3.getState().messagesByChatId.a).toEqual([]);
+    cleanup();
+  });
+
+  it("shows an Open Agents Settings action on missing local chat model errors without breaking the composer", async () => {
+    let fireChanged: (() => void) | undefined;
+    const send = vi
+      .fn<NonNullable<CockpitDomControllerOptions["nativeChat"]>["send"]>()
+      .mockRejectedValueOnce("Ollama: model 'qwen2.5-coder:1.5b' not found")
+      .mockResolvedValueOnce("Ready now");
+    const openSettingsWindow = vi.fn(async () => undefined);
+    const { root, stores, editorView, cleanup } = mount(
+      {
+        send,
+        cancel: vi.fn(async () => undefined),
+        onStatusChanged: (listener) => {
+          fireChanged = listener;
+          return () => {
+            fireChanged = undefined;
+          };
+        },
+      },
+      openSettingsWindow,
+    );
+    root.querySelector<HTMLButtonElement>(".hilo-header-tab-add")?.click();
+    const entry = [...document.querySelectorAll<HTMLButtonElement>(".hilo-new-panel-item")].find(
+      (item) => item.textContent?.trim() === UI_STRINGS.chat.localChat,
+    );
+    entry?.click();
+    const chatId = stores.zone3.getState().activeChatId;
+    const cell = root.querySelector(`[data-chat-id="${chatId}"].hilo-chat-cell`);
+    const submit = (text: string) => {
+      promptInputOf(cell?.querySelector(".hilo-agent-composer .cm-editor") ?? null)?.setText(text);
+      cell?.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+    };
+
+    submit("Hi");
+    await vi.waitFor(() => {
+      const status = cell?.querySelector<HTMLElement>(".hilo-agent-status");
+      expect(status?.hidden).toBe(false);
+      expect(status?.textContent).toContain("model 'qwen2.5-coder:1.5b' not found");
+    });
+
+    const openBtn = cell?.querySelector<HTMLButtonElement>(
+      'button[data-action="open-agents-settings"]',
+    );
+    expect(openBtn?.textContent).toBe("Open Agents Settings");
+    openBtn?.click();
+    expect(openSettingsWindow).toHaveBeenCalledWith("agents");
+
+    // Once the model is installed in Settings, local-ai-changed clears the stale error banner.
+    fireChanged?.();
+    expect(cell?.querySelector<HTMLElement>(".hilo-agent-status")?.hidden).toBe(true);
+
+    // Composer remains operational and editor was never remounted.
+    submit("Try again");
+    await vi.waitFor(() =>
+      expect(stores.zone3.getState().messagesByChatId[chatId]?.at(-1)).toMatchObject({
+        role: "assistant",
+        content: "Ready now",
+      }),
+    );
+    expect(stores.zone3.getState().messagesByChatId.a).toEqual([]);
+    expect(editorView.getStoreSnapshot().mountCount).toBe(1);
     cleanup();
   });
 

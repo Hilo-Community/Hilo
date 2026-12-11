@@ -1,0 +1,29 @@
+[package]
+name = "local-acp-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Lightweight sandboxed ACP v1 stdio adapter for local Ollama via Hilo's L7 AgentGateway"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "hilo-local-acp"
+path = "src/main.rs"
+
+[dependencies]
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["stream"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "=1.54.1", features = ["rt", "net", "io-util", "io-std", "sync", "time", "macros"] }
+tokio-util = { version = "=0.7.20", default-features = false }
+url = "=2.5.8"
+
+[dev-dependencies]
+hyper = { version = "=1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+http-body-util = "=0.1.5"
+bytes = "=1.12.1"

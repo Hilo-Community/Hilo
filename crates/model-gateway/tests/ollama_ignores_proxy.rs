@@ -37,4 +37,19 @@ async fn proxy_variables_do_not_reroute_the_local_runtime() {
     assert_eq!(completion.text, "ok");
     assert_eq!(proxy.connections(), 0);
     assert_eq!(ollama.connections(), 1);
+
+    let pull_server = FakeServer::start("{\"status\":\"success\"}\n", Duration::ZERO).await;
+    let mut pull_entry = ModelRegistry::local_chat().entries()[0].clone();
+    pull_entry.endpoint = format!("http://{}", pull_server.address);
+    for key in ["HTTPS_PROXY", "https_proxy"] {
+        std::env::set_var(key, format!("http://{}", proxy.address));
+    }
+    model_gateway::ollama::pull_model(&pull_entry, &CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+    model_gateway::ollama::delete_model(&pull_entry)
+        .await
+        .unwrap();
+    assert_eq!(proxy.connections(), 0);
+    assert_eq!(pull_server.connections(), 2);
 }

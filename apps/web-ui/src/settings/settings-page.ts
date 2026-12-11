@@ -122,8 +122,11 @@ export class SettingsPage {
   }
   /** What opening Settings shows: General, with nothing focused (no outline on arrival). */
   showGeneral(): void {
+    this.showSection("general");
+  }
+  showSection(section: SettingsSectionId): void {
     this.element.hidden = false;
-    this.select("general", false);
+    this.select(section, false);
   }
   showCloud() {
     this.element.hidden = false;
