@@ -23,6 +23,7 @@ pub fn capabilities(name: &'static str) -> EngineCapabilities {
         enforces_memory_limit: false,
         enforces_process_limit: false,
         enforces_cpu_limit: false,
+        enforces_file_limit: false,
         supports_local_proxy: false,
     }
 }
@@ -93,6 +94,7 @@ impl OsSandboxEngine for FullCapabilitiesEngine {
             enforces_memory_limit: true,
             enforces_process_limit: true,
             enforces_cpu_limit: true,
+            enforces_file_limit: false,
             supports_local_proxy: true,
             ..capabilities("full-test")
         }

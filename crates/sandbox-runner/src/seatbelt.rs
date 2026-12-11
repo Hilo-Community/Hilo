@@ -322,6 +322,7 @@ impl OsSandboxEngine for SeatbeltEngine {
             enforces_memory_limit: false,
             enforces_process_limit: false,
             enforces_cpu_limit: true,
+            enforces_file_limit: true,
             supports_local_proxy: true,
         }
     }
@@ -457,18 +458,27 @@ impl OsSandboxEngine for SeatbeltEngine {
             command.arg("-D").arg(parameter);
         }
         command.arg("-p").arg(&profile.text);
-        match cpu_seconds(&spec.limits) {
-            None => {
-                command.arg(&spec.program);
-            }
-            Some(seconds) => {
-                // `RLIMIT_CPU`: the kernel sends SIGXCPU, then SIGKILL, at the budget.
-                command
-                    .args(["/bin/sh", "-c", r#"ulimit -t "$0" && exec "$@""#])
-                    .arg(seconds.to_string())
-                    .arg(&spec.program);
-            }
+        let cpu = cpu_seconds(&spec.limits);
+        let file = spec.limits.max_file_bytes;
+        if cpu.is_some() || file.is_some() {
+            // macOS /bin/sh uses 1 KiB blocks for ulimit -f. Round down so an
+            // unaligned budget is never exceeded. Lower both soft and hard limits.
+            command
+                .args([
+                    "/bin/sh",
+                    "-c",
+                    r#"
+[ -z "$1" ] || ulimit -t "$1" || exit 125
+[ -z "$2" ] || ulimit -f "$2" || exit 125
+shift 2
+exec "$@"
+"#,
+                    "hilo-limits",
+                ])
+                .arg(cpu.map_or_else(String::new, |value| value.to_string()))
+                .arg(file.map_or_else(String::new, |value| (value / 1024).to_string()));
         }
+        command.arg(&spec.program);
         command
             .args(&spec.args)
             .current_dir(&spec.cwd)

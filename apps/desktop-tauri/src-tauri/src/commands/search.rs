@@ -120,27 +120,22 @@ fn analyze_document(
     session_generation: u32,
 ) -> Result<DesktopAstAnalysis, String> {
     let state = app.state::<DesktopAppState>();
-    // Confirming import edges asks vtsls, which can take a while. The next analysis shows the
-    // result.
-    {
+    let (tree, imports) =
+        crate::bridge::document_ast(&state.bridge, document_id, session_generation)
+            .ok_or_else(|| "The active document session changed or is unavailable".to_string())?;
+    if let Some(imports) = imports {
         let app = app.clone();
         let document_id = document_id.to_owned();
         tauri::async_runtime::spawn_blocking(move || {
-            crate::commands::semantic::enrich_import_edges(
+            crate::commands::semantic::confirm_document_imports(
                 &app.state::<DesktopAppState>(),
                 &document_id,
                 session_generation,
+                imports,
             )
         });
     }
-    // Only the (O(1)) rope copy happens under the bridge lock: the parse does not hold up edits.
-    let rope = state
-        .bridge
-        .lock()
-        .map_err(|_| "desktop document bridge lock poisoned".to_string())?
-        .document_rope(document_id, session_generation)
-        .ok_or_else(|| "The active document session is unavailable".to_string())?;
-    let symbols = crate::bridge::document_symbols(document_id, &rope);
+    let symbols = tree.symbols();
     let symbol_pairs: Vec<(&str, &str)> = symbols
         .iter()
         .map(|symbol| (document_id, symbol.name.as_str()))

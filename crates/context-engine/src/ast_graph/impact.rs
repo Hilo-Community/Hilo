@@ -43,6 +43,7 @@ pub struct IndexedWorkspaceFile {
     pub imports: Vec<ImportDeclaration>,
     pub referenced_identifiers: BTreeSet<String>,
     pub has_syntax_error: bool,
+    pub named_exports: BTreeSet<String>,
 }
 
 /// Impacted test file returned by `ImpactAnalyzer::find_impacted_tests` (`LOT-007`).
@@ -70,6 +71,8 @@ pub fn is_test_file_path(path: &str) -> bool {
         || lower.ends_with(".spec.tsx")
         || lower.ends_with(".test.js")
         || lower.ends_with(".spec.js")
+        || lower.ends_with(".test.jsx")
+        || lower.ends_with(".spec.jsx")
         || lower.contains("/__tests__/")
 }
 
@@ -119,6 +122,11 @@ pub(super) fn resolve_import_specifier(
         format!("{stripped}.ts"),
         format!("{stripped}.tsx"),
         format!("{stripped}.js"),
+        format!("{stripped}.jsx"),
+        format!("{stripped}.mjs"),
+        format!("{stripped}.cjs"),
+        format!("{stripped}/index.js"),
+        format!("{stripped}/index.jsx"),
         format!("{stripped}/index.ts"),
         format!("{stripped}/index.tsx"),
     ];
@@ -171,6 +179,7 @@ impl ImpactAnalyzer {
                 imports,
                 referenced_identifiers,
                 has_syntax_error: tree.has_error(),
+                named_exports: tree.projection().exports.clone(),
             },
         );
         self.rebuild_dependency_edges();
@@ -380,6 +389,7 @@ impl ImpactAnalyzer {
                                 .iter()
                                 .filter(|s| s.exported)
                                 .map(|s| s.name.clone())
+                                .chain(importer_meta.named_exports.iter().cloned())
                                 .collect();
                             let next_symbols = if exported_from_importer.is_empty() {
                                 active_symbols.clone()

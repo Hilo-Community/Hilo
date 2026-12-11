@@ -118,6 +118,9 @@ impl<E: OsSandboxEngine> OsNativeSandbox<E> {
         if spec.limits.max_cpu_time.is_some() && !caps.enforces_cpu_limit {
             return Err(refuse_limit("CPU time"));
         }
+        if spec.limits.max_file_bytes.is_some() && !caps.enforces_file_limit {
+            return Err(refuse_limit("file size"));
+        }
         if matches!(spec.network, NetworkPolicy::LocalProxyOnly(_)) && !caps.supports_local_proxy {
             return Err(SandboxError::NetworkPolicyNotEnforceable { engine: caps.name });
         }
@@ -355,6 +358,7 @@ mod tests {
                 enforces_memory_limit: true,
                 enforces_process_limit: true,
                 enforces_cpu_limit: true,
+                enforces_file_limit: false,
                 supports_local_proxy: false,
             }
         }
@@ -404,6 +408,7 @@ mod tests {
                 enforces_memory_limit: false,
                 enforces_process_limit: false,
                 enforces_cpu_limit: true,
+                enforces_file_limit: false,
                 supports_local_proxy: true,
             }
         }

@@ -267,7 +267,7 @@ fn the_local_proxy_is_refused_because_there_is_no_route_to_the_hosts_loopback() 
 }
 
 /// Scenario 3, Linux part: processes that leave the process group (`setsid`) die with the
-/// namespace; the CPU budget is enforced; memory and process-count budgets are refused.
+/// namespace.
 #[test]
 fn a_process_that_escapes_its_group_still_dies_with_the_namespace() {
     let world = world();
@@ -288,7 +288,7 @@ fn a_process_that_escapes_its_group_still_dies_with_the_namespace() {
 }
 
 #[test]
-fn the_cpu_budget_is_enforced_and_unenforceable_limits_are_refused() {
+fn the_cpu_budget_is_enforced_and_missing_delegation_fails_closed() {
     let world = world();
     let sink = Arc::new(MemoryAuditSink::default());
     let runner = runner(&world, &sink);
@@ -326,13 +326,20 @@ fn the_cpu_budget_is_enforced_and_unenforceable_limits_are_refused() {
         let mut spec = sh(&world, "true", &[]);
         spec.limits.max_memory_bytes = memory;
         spec.limits.max_processes = processes;
-        assert!(
-            matches!(
-                runner.run(&spec),
-                Err(SandboxError::LimitNotEnforceable { .. })
-            ),
-            "{field} limit accepted"
-        );
+        let caps = runner.capabilities();
+        if (memory.is_some() && caps.enforces_memory_limit)
+            || (processes.is_some() && caps.enforces_process_limit)
+        {
+            assert!(runner.run(&spec).unwrap().termination.success());
+        } else {
+            assert!(
+                matches!(
+                    runner.run(&spec),
+                    Err(SandboxError::LimitNotEnforceable { .. })
+                ),
+                "{field} limit accepted"
+            );
+        }
     }
 }
 
@@ -377,7 +384,7 @@ fn the_native_sandbox_of_this_machine_passes_its_self_test_and_runs_programs() {
     let sink = Arc::new(MemoryAuditSink::default());
     let runner = native_sandbox(sink.clone())
         .unwrap_or_else(|error| panic!("Linux must provide a native sandbox here: {error}"));
-    assert_eq!(runner.capabilities().name, "linux-bubblewrap");
+    assert_eq!(runner.capabilities().name, "linux-landlock-bubblewrap");
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let spec = SandboxSpec::new(&root, "/usr/bin/true");
@@ -582,4 +589,98 @@ fn a_private_tmp_exists_when_the_worktree_is_in_a_cache_directory() {
     assert!(output.termination.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "y\nprivate\n");
     assert!(!Path::new("/tmp/private").exists());
+}
+
+#[test]
+fn the_kernel_enforces_individual_file_size() {
+    let world = world();
+    let mut spec = sh(
+        &world,
+        "dd if=/dev/zero of=bounded.bin bs=4096 count=4",
+        &[],
+    );
+    spec.limits.max_file_bytes = Some(4097);
+    let output = runner(&world, &Arc::new(MemoryAuditSink::default()))
+        .run(&spec)
+        .unwrap();
+    assert!(!output.termination.success(), "{output:?}");
+    assert_eq!(
+        fs::metadata(world.worktree.join("bounded.bin"))
+            .unwrap()
+            .len(),
+        4097
+    );
+}
+
+#[test]
+#[ignore = "requires a delegated cgroup v2 with memory and pids enabled"]
+fn delegated_cgroup_bounds_descendants_and_is_removed() {
+    let world = world();
+    let runner = runner(&world, &Arc::new(MemoryAuditSink::default()));
+    let caps = runner.capabilities();
+    assert!(caps.enforces_process_limit && caps.enforces_memory_limit);
+    let delegated = PathBuf::from(std::env::var_os("HILO_SANDBOX_CGROUP").unwrap());
+
+    // The test is bounded even if the kernel limit is missing.
+    let mut children = sh(
+        &world,
+        r#"
+python3 -c '
+import subprocess
+children = []
+try:
+    for _ in range(24):
+        children.append(subprocess.Popen(["/usr/bin/sleep", "5"]))
+except BlockingIOError:
+    print("limited", len(children))
+else:
+    raise SystemExit("pids.max was not enforced")
+finally:
+    for child in children:
+        child.terminate()
+        child.wait()
+'
+"#,
+        &[],
+    );
+    children.limits.max_processes = Some(12);
+    let output = runner.run(&children).unwrap();
+    assert!(output.termination.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("limited "));
+
+    let mut memory = sh(
+        &world,
+        r#"
+exec /usr/bin/python3 -c 'import subprocess, sys
+p = subprocess.Popen(["/usr/bin/python3", "-c", "a = bytearray(48 * 1024 * 1024); import time; time.sleep(5)"])
+a = bytearray(48 * 1024 * 1024)
+print("allocated", flush=True)
+sys.exit(p.wait())
+'
+"#,
+        &[],
+    );
+    memory.limits.max_memory_bytes = Some(80 * 1024 * 1024);
+    memory.limits.wall_timeout = Duration::from_secs(10);
+    let output = runner.run(&memory).unwrap();
+    assert!(
+        matches!(
+            output.termination,
+            Termination::Exited {
+                signal: Some(9),
+                ..
+            } | Termination::Exited {
+                code: Some(137),
+                ..
+            }
+        ),
+        "{output:?}"
+    );
+    assert!(fs::read_dir(delegated).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("hilo-")
+    }));
 }

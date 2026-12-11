@@ -16,10 +16,25 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Does nothing without a running TypeScript server (untrusted workspace, or none installed).
 /// Every question names the buffer's revision: if the user edits meanwhile, the server refuses
 /// the rest and nothing is confirmed from a text that no longer exists.
+#[cfg(all(test, unix))]
 pub(crate) fn enrich_import_edges(
     state: &DesktopAppState,
     document_id: &str,
     session_generation: u32,
+) -> usize {
+    let Some((_, Some(document))) =
+        crate::bridge::document_ast(&state.bridge, document_id, session_generation)
+    else {
+        return 0;
+    };
+    confirm_document_imports(state, document_id, session_generation, document)
+}
+
+pub(crate) fn confirm_document_imports(
+    state: &DesktopAppState,
+    document_id: &str,
+    session_generation: u32,
+    document: crate::bridge::DocumentImports,
 ) -> usize {
     // Servers, root and index from one scope: an edge is confirmed in the workspace it was read in.
     let workspace = state.workspace();
@@ -27,14 +42,6 @@ pub(crate) fn enrich_import_edges(
         return 0;
     };
     let Some(root) = workspace.root() else {
-        return 0;
-    };
-    let Some(document) = state
-        .bridge
-        .lock()
-        .ok()
-        .and_then(|bridge| bridge.document_imports(document_id, session_generation))
-    else {
         return 0;
     };
     let Ok(relative) = document.disk_path.strip_prefix(root) else {

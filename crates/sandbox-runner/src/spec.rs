@@ -34,7 +34,10 @@ pub struct ResourceLimits {
     pub max_output_bytes: u64,
     pub max_processes: Option<u32>,
     pub max_memory_bytes: Option<u64>,
+    /// CPU time per process on native Unix; aggregate on Windows Job Objects.
     pub max_cpu_time: Option<Duration>,
+    /// Maximum size of an individual file written by the task, in bytes.
+    pub max_file_bytes: Option<u64>,
 }
 
 impl Default for ResourceLimits {
@@ -45,6 +48,7 @@ impl Default for ResourceLimits {
             max_processes: None,
             max_memory_bytes: None,
             max_cpu_time: None,
+            max_file_bytes: None,
         }
     }
 }
@@ -168,6 +172,7 @@ impl SandboxSpec {
         }
         if self.limits.max_processes == Some(0)
             || self.limits.max_memory_bytes == Some(0)
+            || self.limits.max_file_bytes == Some(0)
             || self.limits.max_cpu_time.is_some_and(|time| time.is_zero())
         {
             return Err(invalid(

@@ -138,6 +138,7 @@ impl OsSandboxEngine for FargateEngine {
             // ECS does not cap process count inside a container.
             enforces_process_limit: false,
             enforces_cpu_limit: true,
+            enforces_file_limit: false,
             // The remote task is not reachable at any loopback address of this host.
             supports_local_proxy: false,
         }

@@ -19,6 +19,7 @@ pub struct EngineCapabilities {
     pub enforces_memory_limit: bool,
     pub enforces_process_limit: bool,
     pub enforces_cpu_limit: bool,
+    pub enforces_file_limit: bool,
     /// Can allow exactly one loopback address (`NetworkPolicy::LocalProxyOnly`).
     pub supports_local_proxy: bool,
 }
@@ -66,6 +67,9 @@ pub trait OsSandboxEngine: Send + Sync + 'static {
 pub enum Launch {
     /// A command that is already isolated (it runs the sandbox tool itself).
     Command(Command),
+    /// A Linux command with its private launcher and optional task cgroup.
+    #[cfg(target_os = "linux")]
+    LinuxCommand(Command, crate::LinuxLaunchResources),
     /// A process started inside a Windows AppContainer and Job Object.
     #[cfg(windows)]
     AppContainer(Box<sandbox_windows::LaunchConfig>),
