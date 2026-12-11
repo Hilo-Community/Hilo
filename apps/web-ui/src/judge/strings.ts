@@ -4,7 +4,9 @@ export const JUDGE_STRINGS = {
   panel: "Change review",
   verifying: (attempt: number) => `Judge: verifying attempt ${attempt}…`,
   firstVerdict: (label: string, seconds: string) =>
-    `Judge: ${label} on impacted tests (${seconds} s)`,
+    `Judge: ${label} on the first check (${seconds} s)`,
+  firstCheckPassed: (seconds: string) =>
+    `Judge: first check passed (${seconds} s). Verification continues…`,
   retrying: (attempt: number) => `Judge: failed, sent back to the agent (attempt ${attempt})`,
   ready: (label: string) => `Change ready for review: ${label}`,
   open: "Open review",

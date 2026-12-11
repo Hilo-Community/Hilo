@@ -14,7 +14,7 @@ use super::pipeline::{ToolCommand, VerificationPlan};
 /// Workspace-relative entry points, resolved by Node.js from the worktree it runs in.
 const VITEST: &str = "node_modules/vitest/vitest.mjs";
 const BIOME: &str = "node_modules/@biomejs/biome/bin/biome";
-const TSC: &str = "node_modules/typescript/lib/tsc.js";
+const TYPESCRIPT: &str = "node_modules/typescript/lib/typescript.js";
 
 /// Node.js and what the sandbox must let it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +78,11 @@ pub fn node_verification_plan(
     Some(VerificationPlan {
         vitest: tool(VITEST),
         biome: tool(BIOME),
-        typescript: tool(TSC),
+        typescript: root.join(TYPESCRIPT).is_file().then(|| ToolCommand {
+            program: toolchain.node.clone(),
+            leading_args: vec!["-e".into(), include_str!("compile.cjs").into()],
+            env: Vec::new(),
+        }),
         full_suite: true,
         languages: language_plan(gate),
         read_only_paths: toolchain.read_only_paths.clone(),
@@ -94,7 +98,7 @@ mod tests {
     fn the_windows_plan_runs_no_tool_and_an_untrusted_workspace_gets_no_plan() {
         let workspace = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
-        for entry in [VITEST, BIOME, TSC] {
+        for entry in [VITEST, BIOME, TYPESCRIPT] {
             let path = workspace.path().join(entry);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();

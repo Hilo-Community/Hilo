@@ -1,8 +1,8 @@
-import { type PromptInput, createPromptInput } from "@hilo/editor-cm6";
 import { FOLDER_ICON, PLUS_ICON } from "../../sidebar/icons.js";
 import { listProjects } from "../../state/workspace-navigation.js";
 import type { CockpitSearchResultItem, CockpitStoreBundle } from "../../stores/index.js";
 import { fileTreeIconSvg } from "../../theme/file-tree-icons.js";
+import { textInput } from "../../ui/text-input.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 import { sessionIcon } from "../panels/session-presentation.js";
@@ -24,7 +24,7 @@ export class SearchDialog {
   readonly overlay: HTMLElement;
   private backgroundElements: HTMLElement[] = [];
   private previousFocus: HTMLElement | null = null;
-  private readonly input: PromptInput;
+  private readonly input: HTMLInputElement;
   private readonly filters: HTMLElement;
   private filter: SearchFilter = "all";
   private readonly scrollbar: ThinScrollbar;
@@ -52,6 +52,11 @@ export class SearchDialog {
     body.className = "hilo-search-dialog-body";
     const header = doc.createElement("div");
     header.className = "hilo-search-dialog-header";
+    this.input = textInput(doc);
+    this.input.placeholder = UI_STRINGS.search.placeholder;
+    this.input.setAttribute("aria-label", UI_STRINGS.search.input);
+    this.input.maxLength = 2000;
+    header.append(this.input);
     this.filters = doc.createElement("div");
     this.filters.className = "hilo-search-filters";
     this.filters.setAttribute("role", "group");
@@ -79,23 +84,21 @@ export class SearchDialog {
     this.element.append(body);
     this.scrollbar = attachThinScrollbar(viewport, this.results, "y");
 
-    this.input = createPromptInput(header, {
-      placeholder: UI_STRINGS.search.placeholder,
-      ariaLabel: UI_STRINGS.search.input,
-      maxLength: 2000,
-      maxHeight: 32,
-      onSubmit: () => this.runSearch(),
-      onEscape: () => this.close(),
-      onChange: (text) => {
-        if (!this.element.open) return;
-        this.cancelPending();
-        if (!text.trim()) {
-          this.runSearch();
-          return;
-        }
-        this.renderResults([], text.trim(), true);
-        this.timer = setTimeout(() => this.runSearch(), 180);
-      },
+    this.input.addEventListener("input", () => {
+      if (!this.element.open) return;
+      const query = this.input.value.trim();
+      if (!query) {
+        this.runSearch();
+        return;
+      }
+      this.cancelPending();
+      this.renderResults([], query, true);
+      this.timer = setTimeout(() => this.runSearch(), 180);
+    });
+    this.input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      this.runSearch();
     });
     this.element.addEventListener("keydown", (event) => this.navigateResults(event), true);
     this.element.addEventListener("keydown", (event) => {
@@ -132,7 +135,7 @@ export class SearchDialog {
   open(): void {
     if (this.element.open) return;
     const { searchQuery } = this.options.stores.zone2.getState();
-    if (this.input.getText() !== searchQuery) this.input.setText(searchQuery);
+    if (this.input.value !== searchQuery) this.input.value = searchQuery;
     this.refreshResults();
     const active = this.element.ownerDocument.activeElement;
     this.previousFocus = active instanceof HTMLElement ? active : null;
@@ -150,7 +153,6 @@ export class SearchDialog {
   destroy(): void {
     this.close();
     for (const unsubscribe of this.unsubscribers) unsubscribe();
-    this.input.destroy();
     this.scrollbar.destroy();
     this.overlay.remove();
   }
@@ -168,7 +170,7 @@ export class SearchDialog {
 
   private trapFocus(event: KeyboardEvent): void {
     const controls = Array.from(
-      this.element.querySelectorAll<HTMLElement>(".cm-content, button:not([disabled])"),
+      this.element.querySelectorAll<HTMLElement>("input, button:not([disabled])"),
     );
     const first = controls[0];
     const last = controls.at(-1);
@@ -189,7 +191,7 @@ export class SearchDialog {
   private runSearch(): void {
     this.cancelPending();
     const { stores, searchWorkspace } = this.options;
-    const query = this.input.getText().trim();
+    const query = this.input.value.trim();
     if (!query || !searchWorkspace) {
       stores.runGlobalSearch(query);
       return;
@@ -212,7 +214,7 @@ export class SearchDialog {
 
   private refreshResults(): void {
     const { searchQuery, searchResults } = this.options.stores.zone2.getState();
-    const query = this.element.open ? this.input.getText().trim() : searchQuery;
+    const query = this.element.open ? this.input.value.trim() : searchQuery;
     this.renderResults(query === searchQuery ? searchResults : [], query, query !== searchQuery);
   }
 
@@ -381,7 +383,7 @@ export class SearchDialog {
     const rows = [...this.results.querySelectorAll("button")];
     if (!rows.length) return;
     const index = rows.findIndex((row) => row === event.target);
-    if (index < 0 && !this.input.element.contains(event.target as Node)) return;
+    if (index < 0 && event.target !== this.input) return;
     event.preventDefault();
     event.stopPropagation();
     const next = rows[index + (event.key === "ArrowDown" ? 1 : -1)];

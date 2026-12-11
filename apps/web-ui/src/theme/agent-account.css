@@ -1,31 +1,66 @@
 .hilo-agent-account {
-  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
-  margin-top: 8px;
-  padding-top: 14px;
-  border-top: 1px solid var(--color-divider);
+  margin-top: 20px;
+  padding-bottom: 16px;
+  container-type: inline-size;
 }
 
-.hilo-agent-account[hidden] {
+.hilo-agent-account[hidden],
+.hilo-agent-account-body [hidden] {
   display: none;
 }
 
-.hilo-agent-account > div,
-.hilo-agent-account-body {
+.hilo-agent-account > div {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.hilo-agent-account-provider {
+.hilo-registry-box.hilo-registry-detail {
+  padding: 0;
+  background: transparent;
+}
+
+.hilo-registry-detail .hilo-agent-account:not(:has(.hilo-agent-account-body)) {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--color-card);
+}
+
+.hilo-agent-account > .hilo-agent-account-body {
+  gap: 24px;
+}
+
+.hilo-agent-account-row {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 0.5px solid var(--color-overlay-soft);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--color-card);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.hilo-agent-account-network > p,
+.hilo-agent-account-provider > p,
+.hilo-agent-account-provider > h4,
+.hilo-agent-account-network > h4 {
+  padding-inline: 8px;
+}
+
+.hilo-agent-account-provider a {
+  color: var(--color-sidebar-highlight);
+  text-decoration: none;
+}
+
+.hilo-agent-account-provider a:is(:hover, :focus-visible) {
+  text-decoration: underline;
 }
 
 .hilo-agent-account h4,
@@ -36,17 +71,31 @@
 }
 
 .hilo-agent-account h4 {
-  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
   font-size: 12px;
-  font-weight: 600;
+  line-height: 18px;
+  font-weight: 500;
 }
 
 .hilo-agent-account p {
-  color: var(--color-text-secondary);
+  color: var(--color-text-muted);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
+.hilo-agent-account .hilo-agent-account-security {
+  margin-top: 7px;
+}
+
+.hilo-agent-account .hilo-agent-account-notice {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.hilo-agent-account > div:empty,
 .hilo-agent-account > div:empty,
 .hilo-agent-account-notice:empty {
   display: none;
@@ -59,11 +108,6 @@
   border-radius: 6px;
   background: var(--agent-diff-remove-fill);
   color: var(--color-text-primary);
-}
-
-.hilo-agent-account-notice[data-tone="success"] {
-  color: var(--agent-done);
-  font-weight: 500;
 }
 
 .hilo-agent-account-warning {
@@ -98,46 +142,48 @@
 
 .hilo-agent-account label {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   color: var(--color-text-primary);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 400;
 }
 
-.hilo-agent-account input,
-.hilo-agent-account textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--color-input-border);
-  border-radius: 6px;
-  background: var(--color-composer);
-  color: var(--color-text-primary);
-  font-size: 12px;
+.hilo-agent-account-badge {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--color-selected);
+  color: var(--color-text-secondary);
+  font-size: 11px;
 }
 
-.hilo-agent-account input::placeholder {
-  color: var(--color-text-placeholder);
+.hilo-agent-account input {
+  width: 200px;
+  max-width: 60%;
+  margin-left: auto;
+  font-weight: 400;
 }
 
-.hilo-agent-account input:focus-visible,
-.hilo-agent-account textarea:focus-visible {
-  outline: 1px solid var(--agent-focus);
-  border-color: var(--agent-focus);
+@container (max-width: 360px) {
+  .hilo-agent-account-provider .hilo-agent-account-row {
+    align-items: flex-end;
+  }
+
+  .hilo-agent-account label {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .hilo-agent-account input {
+    max-width: 100%;
+    width: 100%;
+  }
 }
 
 .hilo-agent-account .hilo-registry-actions {
   flex-wrap: wrap;
-}
-
-.hilo-agent-account .hilo-registry-actions button {
-  border-color: var(--color-button-border);
-}
-
-.hilo-agent-account .hilo-registry-actions button[aria-pressed="true"] {
-  border-color: var(--agent-focus);
-  background: var(--color-selected);
-  font-weight: 500;
+  margin-top: 0;
 }
 
 /* A pending sign-in is the only thing to do: the output area becomes a column and the card sits

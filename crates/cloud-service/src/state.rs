@@ -37,6 +37,7 @@ pub type LedgerFactory = dyn Fn(Uuid, Uuid) -> Box<dyn DeploymentLedger> + Send 
 pub struct AppState {
     pub pool: PgPool,
     pub publish_factory: Arc<dyn Fn(Uuid, Uuid) -> CloudStaticPublishService + Send + Sync>,
+    pub pages_project: Option<String>,
     pub(crate) publish_tenant_id: Option<Uuid>,
     pub(crate) publish_lock: Arc<std::sync::Mutex<()>>,
 }
@@ -60,6 +61,7 @@ impl AppState {
         Self {
             pool,
             publish_factory,
+            pages_project: None,
             publish_tenant_id: None,
             publish_lock: Arc::default(),
         }

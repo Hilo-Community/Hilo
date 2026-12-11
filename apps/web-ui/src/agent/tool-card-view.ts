@@ -3,56 +3,13 @@ import { TOOL_CHEVRON_ICON, TOOL_KIND_ICONS } from "../theme/icons.js";
 import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
 import { highlightedDiffSource } from "./diff-highlighting.js";
 import { type DiffLine, diffLines } from "./diff.js";
-import { formatDuration } from "./duration.js";
+import { wholeDuration } from "./duration.js";
+import { reconcileElements } from "./reconcile-elements.js";
 import type { ToolCard } from "./store.js";
 import type { FileDiff } from "./tool-details.js";
 
-export type ToolVariant = "simple" | "command" | "diff";
-export function toolVariant(kind: string): ToolVariant {
-  if (kind === "execute") return "command";
-  if (kind === "edit" || kind === "delete") return "diff";
-  return "simple";
-}
-/** A title that names only the tool ("Terminal"), not what this call does. */
-function genericTitle(title: string): boolean {
-  const text = title.trim().toLowerCase();
-  return !text || text === "terminal" || text === UI_STRINGS.agent.toolCall.toLowerCase();
-}
-export function toolLabel(tool: ToolCard): { verb: string; target: string } {
-  const verbs = UI_STRINGS.agent.toolVerbs;
-  const kind = Object.hasOwn(verbs, tool.kind) ? (tool.kind as keyof typeof verbs) : "other";
-  const tense = tool.status === "running" ? 1 : tool.status === "done" ? 2 : 0;
-  if (tool.kind === "execute" && !tool.edit) {
-    // A command moved to the background keeps running after the call returned.
-    if (tool.background && tool.status === "done")
-      return {
-        verb: UI_STRINGS.agent.inBackground,
-        target: tool.description ?? tool.command ?? "",
-      };
-    // What the agent says the command is for reads better than the shell line itself, which
-    // stays in the card's body.
-    if (tool.description) return { verb: "", target: tool.description };
-    // The command is still being written: the agent has only said it will use a terminal.
-    if (
-      !tool.command &&
-      genericTitle(tool.title) &&
-      (tool.status === "pending" || tool.status === "running")
-    )
-      return { verb: "", target: UI_STRINGS.agent.preparingCommand };
-  }
-  const target = tool.edit?.path ?? tool.locations[0]?.path ?? tool.command ?? tool.title;
-  return {
-    verb: verbs[kind][tense],
-    target: toolVariant(tool.kind) === "diff" ? baseName(target) : target,
-  };
-}
-/** The files a tool changed: what the agent reported, or the proposal the Host holds. */
-export function toolDiffs(tool: ToolCard): FileDiff[] {
-  if (tool.diffs?.length) return tool.diffs;
-  const edit = tool.edit;
-  return edit ? [{ path: edit.path, oldText: edit.oldText, newText: edit.newText }] : [];
-}
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+import { baseName, toolPresentation } from "./tool-presentation.js";
+
 /** A diff longer than this is shown short, with a button for the rest. */
 const PREVIEW_ROWS = 18;
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -80,6 +37,7 @@ export class CardView {
   private readonly chevron: HTMLElement;
   private readonly state: HTMLElement;
   private userOpen: boolean | undefined;
+  private headerAction: (() => void) | undefined;
   constructor(doc: Document) {
     this.element = el(doc, "article", "hilo-agent-card");
     this.header = el(doc, "button", "hilo-agent-card-header");
@@ -103,6 +61,10 @@ export class CardView {
     this.disclosure.append(clip);
     this.element.append(this.header, this.disclosure);
     this.header.addEventListener("click", () => {
+      if (this.headerAction) {
+        this.headerAction();
+        return;
+      }
       this.userOpen = this.header.getAttribute("aria-expanded") !== "true";
       this.setOpen(this.userOpen);
     });
@@ -122,6 +84,7 @@ export class CardView {
      * arriving with its end), so the conversation would grow by it and shrink back: a jolt.
      */
     bodyChanged = false,
+    headerAction?: () => void,
   ): void {
     this.element.dataset.status = status;
     this.icon.className = `hilo-agent-card-icon${file ? ` explorer-icon ${fileTreeIconColor(file)}` : ""}`;
@@ -142,11 +105,13 @@ export class CardView {
     if (this.state.textContent) this.header.insertBefore(this.state, this.chevron);
     else this.state.remove();
     this.state.setAttribute("aria-hidden", "true");
-    this.header.disabled = !hasBody;
+    this.headerAction = headerAction;
+    this.header.disabled = !hasBody && !headerAction;
     this.chevron.hidden = !hasBody;
     const open = hasBody && (this.userOpen ?? autoOpen);
     const folding = !open && this.element.dataset.open === "true" && this.userOpen === undefined;
     this.setOpen(open, folding && bodyChanged);
+    if (headerAction) this.header.removeAttribute("aria-expanded");
   }
   private setOpen(open: boolean, instant = false): void {
     if (instant) {
@@ -170,24 +135,26 @@ export class ToolCardView {
   private previous: ToolCard | undefined;
   private density: string | undefined;
   private failed = false;
+  private commandBlock: HTMLElement | undefined;
+  private commandOutput: { frame: HTMLElement; text: HTMLElement } | undefined;
   /** Files whose long diff the reader opened in full; kept when the card updates. */
   private readonly expanded = new Set<string>();
   constructor(private readonly doc: Document) {
     this.card = new CardView(doc);
-    this.card.element.classList.add("hilo-agent-tool");
+    this.card.element.classList.add("hilo-agent-tool", "hilo-agent-activity");
   }
   update(tool: ToolCard, openLocation: (path: string, line: number) => void): HTMLElement {
     // The Appearance setting: compact and normal show one line per step, detailed opens every one.
     const density = this.doc.documentElement.dataset.toolDensity;
     if (tool === this.previous && density === this.density) return this.card.element;
     this.density = density;
-    const variant = toolVariant(tool.kind);
-    const thinking = tool.kind === "think";
-    this.card.element.classList.toggle("hilo-agent-activity", thinking);
+    const { kind, variant, verb, target, detail, command, locations, diffs } =
+      toolPresentation(tool);
+    const thinking = kind === "think";
     this.card.element.classList.toggle("hilo-agent-thinking", thinking);
     this.card.element.dataset.variant = variant;
-    let { verb, target } = toolLabel(tool);
-    const changes = (variant === "diff" ? toolDiffs(tool) : []).map((file) => {
+    this.card.element.dataset.kind = kind;
+    const changes = diffs.map((file) => {
       const lines = diffLines(file.oldText, file.newText);
       return {
         file,
@@ -199,13 +166,6 @@ export class ToolCardView {
     const first = changes[0]?.file;
     this.card.extra.replaceChildren();
     if (first) {
-      // Keep the action verb, followed by the file's name or a count for several files.
-      if (changes.length === 1) {
-        target = baseName(first.path);
-      } else {
-        verb = `${verb} ${uiText.fileCount(changes.length)}`;
-        target = "";
-      }
       const added = changes.reduce((sum, change) => sum + change.added, 0);
       const removed = changes.reduce((sum, change) => sum + change.removed, 0);
       this.card.extra.setAttribute("aria-label", uiText.diffCount(added, removed));
@@ -213,15 +173,23 @@ export class ToolCardView {
     } else {
       this.card.extra.removeAttribute("aria-label");
       // A tool that took a while says so; the quick ones need no number.
-      if (tool.durationMs !== undefined && tool.durationMs >= 1000)
+      if (variant !== "diff" && tool.durationMs !== undefined && tool.durationMs >= 1000)
         this.card.extra.append(
-          el(this.doc, "span", "hilo-agent-card-time", formatDuration(tool.durationMs)),
+          el(this.doc, "span", "hilo-agent-card-time", wholeDuration(tool.durationMs)),
         );
     }
-    this.card.element.querySelector(".hilo-agent-locations.is-inline")?.remove();
     const body: HTMLElement[] = [];
-    if (variant === "command") body.push(this.command(tool));
-    else if (thinking && tool.output)
+    const readLocation =
+      kind === "read" && locations.length === 1 && !tool.reason && !tool.truncated
+        ? locations[0]
+        : undefined;
+    if (!readLocation) {
+      for (const text of detail) body.push(el(this.doc, "p", "hilo-agent-card-note", text));
+    }
+    if (variant === "command") {
+      const block = this.command(tool, command);
+      if (block.childElementCount) body.push(block);
+    } else if (thinking && tool.output)
       body.push(el(this.doc, "p", "hilo-agent-thought-text", tool.output));
     else if (changes.length) {
       if (tool.edit && !tool.diffs?.length) {
@@ -239,18 +207,18 @@ export class ToolCardView {
     if (
       tool.arguments?.length &&
       variant === "simple" &&
-      !["read", "fetch", "move", "think"].includes(tool.kind)
+      !["read", "fetch", "move", "think"].includes(kind)
     ) {
       const args = el(this.doc, "dl", "hilo-agent-arguments");
       for (const [key, value] of tool.arguments)
         args.append(el(this.doc, "dt", "", key), el(this.doc, "dd", "", value));
       body.push(args);
     }
-    if (tool.kind === "search" && tool.output)
+    if (variant !== "command" && !thinking && !readLocation && tool.output)
       body.push(el(this.doc, "pre", "hilo-agent-list", tool.output));
-    if (tool.locations.length) {
+    if (locations.length && !readLocation) {
       const list = el(this.doc, "div", "hilo-agent-locations");
-      for (const location of tool.locations) {
+      for (const location of locations) {
         const link = el(
           this.doc,
           "button",
@@ -262,43 +230,21 @@ export class ToolCardView {
         link.addEventListener("click", () => openLocation(location.path, location.line));
         list.append(link);
       }
-      // Simple reads remain single rows; the file opens from a separate, adjacent action.
-      if (variant === "simple" && tool.kind !== "search" && body.length === 0) {
-        this.card.element.querySelector(".hilo-agent-locations")?.remove();
-        list.classList.add("is-inline");
-        for (const link of list.querySelectorAll("button")) {
-          link.setAttribute("aria-label", link.textContent ?? "");
-          link.title = link.textContent ?? "";
-          link.textContent = "↗";
-        }
-        this.card.element.append(list);
-      } else body.push(list);
+      body.push(list);
     }
     if (tool.truncated)
       body.push(el(this.doc, "p", "hilo-agent-card-note", UI_STRINGS.agent.truncated));
-    const scroll = this.card.body.querySelector(".hilo-agent-command-output");
-    const scrollTop = scroll?.scrollTop ?? 0;
-    // Output follows the command while the reader is at the bottom, and stays put once they scroll up.
-    const atEnd = !scroll || scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 4;
-    this.card.body.replaceChildren(...body);
-    const nextScroll = this.card.body.querySelector(".hilo-agent-command-output");
-    if (nextScroll) {
-      nextScroll.scrollTop =
-        tool.status === "running" && atEnd ? nextScroll.scrollHeight : scrollTop;
-    }
+    reconcileElements(this.card.body, body);
     // A command opens on its first failure; subsequent updates preserve a manual toggle.
     this.failed ||= tool.status === "failed";
     const iconPath =
-      variant === "diff" && changes.length <= 1
-        ? (first?.path ?? tool.edit?.path ?? tool.locations[0]?.path)
-        : undefined;
+      variant === "diff" && changes.length <= 1 ? (first?.path ?? locations[0]?.path) : undefined;
     const autoOpen =
-      variant === "diff" ||
       // A command shows its output while it runs, and folds again when it is done.
       (variant === "command" && (this.failed || tool.status === "running")) ||
       (thinking ? tool.status === "running" : !!tool.reason);
     this.card.update(
-      tool.kind,
+      kind,
       tool.status,
       verb,
       target,
@@ -306,8 +252,11 @@ export class ToolCardView {
       density === "detailed" ? true : density ? !!tool.reason : autoOpen,
       iconPath ? baseName(iconPath) : undefined,
       tool.output !== this.previous?.output,
+      readLocation ? () => openLocation(readLocation.path, readLocation.line) : undefined,
     );
-    if (iconPath) this.card.header.title = iconPath;
+    if (readLocation)
+      this.card.header.title = [`${readLocation.path}:${readLocation.line}`, ...detail].join("\n");
+    else if (iconPath) this.card.header.title = iconPath;
     this.previous = tool;
     return this.card.element;
   }
@@ -359,22 +308,31 @@ export class ToolCardView {
       out.push(el(this.doc, "p", "hilo-agent-card-note", UI_STRINGS.agent.truncated));
     return out;
   }
-  private command(tool: ToolCard): HTMLElement {
-    const block = el(this.doc, "div", "hilo-agent-command");
-    const source = el(this.doc, "pre", "hilo-agent-command-source");
-    source.setAttribute("aria-label", UI_STRINGS.agent.command);
-    source.append(
-      el(this.doc, "span", "hilo-agent-command-prompt", "$ "),
-      this.doc.createTextNode(tool.command ?? tool.title),
-    );
-    block.append(source);
+  private command(tool: ToolCard, command: string): HTMLElement {
+    this.commandBlock ??= el(this.doc, "div", "hilo-agent-command");
+    const block = this.commandBlock;
+    const children: HTMLElement[] = [];
+    if (command) {
+      const source = el(this.doc, "pre", "hilo-agent-command-source");
+      source.setAttribute("aria-label", UI_STRINGS.agent.command);
+      source.append(
+        el(this.doc, "span", "hilo-agent-command-prompt", "$ "),
+        this.doc.createTextNode(command),
+      );
+      children.push(source);
+    }
     if (tool.output) {
-      const fade = el(this.doc, "div", "hilo-agent-output-fades");
-      const output = el(this.doc, "pre", "hilo-agent-command-output", tool.output);
-      output.tabIndex = 0;
-      output.setAttribute("aria-label", UI_STRINGS.agent.output);
-      fade.append(output);
-      block.append(fade);
+      if (!this.commandOutput) {
+        const frame = el(this.doc, "div", "hilo-agent-output-fades");
+        const text = el(this.doc, "pre", "hilo-agent-command-output");
+        text.tabIndex = 0;
+        text.setAttribute("aria-label", UI_STRINGS.agent.output);
+        frame.append(text);
+        this.commandOutput = { frame, text };
+      }
+      const { frame, text } = this.commandOutput;
+      if (text.textContent !== tool.output) text.textContent = tool.output;
+      children.push(frame);
     }
     // A result line only when something went wrong: a command that worked needs no "Done".
     const result =
@@ -385,7 +343,8 @@ export class ToolCardView {
           : tool.status === "failed"
             ? UI_STRINGS.agent.toolStates.failed
             : "";
-    if (result) block.append(el(this.doc, "p", "hilo-agent-command-result", result));
+    if (result) children.push(el(this.doc, "p", "hilo-agent-command-result", result));
+    reconcileElements(block, children);
     return block;
   }
 }

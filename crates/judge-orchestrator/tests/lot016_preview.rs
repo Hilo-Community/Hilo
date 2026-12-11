@@ -60,6 +60,10 @@ fn fixture(react: bool) -> Fixture {
             "{ \"compilerOptions\": { \"strict\": true, \"noEmit\": true, \"target\": \"ES2022\", \"module\": \"ESNext\", \"moduleResolution\": \"Bundler\", \"jsx\": \"react-jsx\", \"lib\": [\"ES2022\", \"DOM\"], \"skipLibCheck\": true, \"types\": [] }, \"include\": [\"src\"] }\n",
         ),
         (COMPONENT, BADGE),
+        (
+            "src/workspace.test.ts",
+            "import { expect, test } from 'vitest';\ntest('workspace tests run', () => expect(true).toBe(true));\n",
+        ),
     ] {
         std::fs::write(root.join(path), text).unwrap();
     }

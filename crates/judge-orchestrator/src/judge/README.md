@@ -46,8 +46,15 @@ revision, producing exactly the planned content.
    symbol's block is found by a lexical scan from its declaration line (strings, template
    literals and comments skipped). A declaration the line classifier takes for a syntax error
    (`function f(` with the parameters on the next lines) is found from the text.
-2. **`vtsls` in the Judge.** The sandboxed check runs `tsc --noEmit -p .` (the same TypeScript
-   checker `vtsls` wraps). Its errors count as `vtsls_error_count`; their source is `Compiler`.
+2. **Node verification.** The sandboxed Host probe in `compile.cjs` uses the project's
+   TypeScript compiler to check the root project and emit JavaScript in memory. It records
+   the source paths behind the emitted files. An excluded source, disabled type checking
+   for a file, or missing compiler cannot earn green from Biome alone. A complete Biome
+   report and successful required tests (impacted files and full suite) are independent
+   requirements. The first passing check is provisional. Missing coverage leaves the
+   change yellow, as does a source that changed on disk during verification. A failed
+   check takes precedence and produces red. TypeScript diagnostics count toward
+   `vtsls_error_count` with source `Compiler`.
 3. **Commands outside the ToolBroker.** The Judge's commands are the Host's (Vitest, Biome,
    TypeScript of a trusted workspace, resolved by the Host, fixed arguments). No model output
    chooses a program or an argument. They run only through `sandbox-runner` (fail closed, no
@@ -77,5 +84,7 @@ revision, producing exactly the planned content.
   reported as an error, not as a review.
 - Windows: no tool runs (worktrees there are copies without the installed packages, LOT-011);
   every change is `🟡` and the user reviews it. The real-tool tests are Unix only.
-- Only JavaScript/TypeScript tooling is planned (`node_verification_plan`). Without Node.js or
-  without the workspace's tools nothing is checked and the change is `🟡`.
+- The compiler probe checks the root tsconfig. Project references that require a separate
+  build, declaration-only changes and JavaScript without type checking stay yellow when
+  the probe cannot prove coverage. Compiler emission does not run package lifecycle
+  scripts or certify a production bundle. Other languages use their own check plans.

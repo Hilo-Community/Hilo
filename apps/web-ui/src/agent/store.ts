@@ -8,6 +8,7 @@ import {
   type ToolUpdate,
   detailsSize,
   fitDetails,
+  isWorktreePath,
   toolDetails,
 } from "./tool-details.js";
 import type { AgentTranscripts, Snapshot } from "./transcript.js";
@@ -173,6 +174,18 @@ export interface ToolCard extends ToolDetails {
   reason?: string | undefined;
   edit?: ProposedEdit | undefined;
 }
+/** Relay lifecycle events share the proposal's ID and report the transport tool name. */
+function withProposalIdentity(tool: ToolCard): ToolCard {
+  const { edit } = tool;
+  if (!edit) return tool;
+  return {
+    ...tool,
+    kind: "edit",
+    title: UI_STRINGS.agent.proposedEdit,
+    locations: [{ path: edit.path, line: 1 }],
+  };
+}
+
 export interface Thought {
   id: string;
   text: string;
@@ -221,14 +234,7 @@ function locations(value: unknown): ToolCard["locations"] {
   return value.slice(0, 128).flatMap((v) => {
     const item = record(v);
     const path = typeof item.path === "string" ? item.path : "";
-    if (
-      !path ||
-      path.startsWith("/") ||
-      path.includes("\\") ||
-      path.includes(":") ||
-      path.split("/").includes("..")
-    )
-      return [];
+    if (!isWorktreePath(path)) return [];
     return [
       {
         path,
@@ -240,11 +246,11 @@ function locations(value: unknown): ToolCard["locations"] {
     ];
   });
 }
-function status(value: unknown): ToolCard["status"] {
+function toolStatus(value: unknown): ToolCard["status"] | undefined {
   if (value === "completed" || value === "done") return "done";
   if (value === "in_progress" || value === "running") return "running";
-  if (value === "denied" || value === "failed") return value;
-  return "pending";
+  if (value === "denied" || value === "failed" || value === "pending") return value;
+  return undefined;
 }
 
 /** Metadata and message budget; bounded tool previews have a separate shared allowance. */
@@ -277,12 +283,21 @@ function retainedSize(event: AcpEvent): number {
   }
 }
 
+/** Tool IDs belong to one connection; the transcript can contain several connections. */
+function nextToolPrefix(tools: readonly ToolCard[]): string {
+  if (!tools.length) return "";
+  let connection = 1;
+  while (tools.some((tool) => tool.id.startsWith(`connection-${connection}:`))) connection++;
+  return `connection-${connection}:`;
+}
+
 /** Own subscription domain: streaming never updates Zone 4 or the editor's mount container. */
 export class AgentStore extends AtomicStore<AgentState> {
   private queue: AcpEvent[] = [];
   private queuedBytes = 0;
   private retainedBytes = 0;
   private retainedToolBytes = 0;
+  private toolIdPrefix = "";
   private messageCount = 0;
   /** When each permission was asked, to tell how long a turn waited for the user. */
   private readonly waitingSince = new Map<string, number>();
@@ -380,7 +395,8 @@ export class AgentStore extends AtomicStore<AgentState> {
         permissions: [...previous.permissions],
         elicitations: [...previous.elicitations],
       };
-      const tool = (id: string, patch: Partial<ToolCard>) => {
+      const tool = (sourceId: string, patch: Partial<ToolCard>) => {
+        const id = this.toolIdPrefix + sourceId;
         const index = s.tools.findIndex((t) => t.id === id);
         const old = s.tools[index];
         const next: ToolCard = {
@@ -400,7 +416,10 @@ export class AgentStore extends AtomicStore<AgentState> {
         )
           next.durationMs = Math.max(0, this.now() - next.startedAt);
         const before = old ? detailsSize(old) : 0;
-        const bounded = fitDetails(next, TOOL_DETAILS_BUDGET - this.retainedToolBytes + before);
+        const bounded = fitDetails(
+          withProposalIdentity(next),
+          TOOL_DETAILS_BUDGET - this.retainedToolBytes + before,
+        );
         if (index >= 0) s.tools[index] = bounded;
         else if (s.tools.length < 512) {
           s.tools.push(bounded);
@@ -529,12 +548,7 @@ export class AgentStore extends AtomicStore<AgentState> {
               .map(({ id, current }) => ({ id, value: current }));
             break;
           case "proposedEdit":
-            tool(event.edit.id, {
-              edit: event.edit,
-              kind: "edit",
-              title: UI_STRINGS.agent.proposedEdit,
-              locations: [{ path: event.edit.path, line: 1 }],
-            });
+            tool(event.edit.id, { edit: event.edit });
             break;
           case "permission":
             if (!s.permissions.some((p) => p.id === event.id) && s.permissions.length < 32) {
@@ -545,7 +559,7 @@ export class AgentStore extends AtomicStore<AgentState> {
           case "tool":
             tool(event.id, {
               kind: event.kind,
-              status: status(event.status),
+              status: toolStatus(event.status) ?? "pending",
               locations: locations(event.locations),
               reason: event.reason ?? undefined,
             });
@@ -623,15 +637,17 @@ export class AgentStore extends AtomicStore<AgentState> {
               const patch: Partial<ToolCard> = preview;
               if (delta) {
                 // More output of a running command: it is added to what is already shown.
-                const shown = s.tools.find((t) => t.id === u.toolCallId)?.output ?? "";
+                const id = this.toolIdPrefix + u.toolCallId;
+                const shown = s.tools.find((t) => t.id === id)?.output ?? "";
                 const room = Math.max(0, TOOL_OUTPUT_LIMIT - shown.length);
                 patch.output = shown + delta.slice(0, room);
                 if (delta.length > room) patch.truncated = true;
               }
-              if (typeof u.kind === "string") patch.kind = u.kind;
-              if (typeof u.title === "string") patch.title = u.title;
-              if (u.status !== undefined) patch.status = status(u.status);
-              if (u.locations !== undefined) patch.locations = locations(u.locations);
+              if (typeof u.kind === "string" && u.kind.trim()) patch.kind = u.kind;
+              if (typeof u.title === "string" && u.title.trim()) patch.title = u.title;
+              const status = toolStatus(u.status);
+              if (status) patch.status = status;
+              if (Array.isArray(u.locations)) patch.locations = locations(u.locations);
               tool(u.toolCallId, patch);
             } else if (u.sessionUpdate === "session_info_update" && typeof u.title === "string") {
               const title = u.title.replace(/\s+/g, " ").trim().slice(0, 200);
@@ -660,11 +676,14 @@ export class AgentStore extends AtomicStore<AgentState> {
     this.retainedBytes = messages.reduce((sum, message) => sum + message.text.length, 0);
     const cut = "Interrupted";
     const tools = snapshot.tools.map((t) =>
-      t.status === "pending" || t.status === "running"
-        ? { ...t, status: "denied" as const, reason: t.reason ?? cut }
-        : t,
+      withProposalIdentity(
+        t.status === "pending" || t.status === "running"
+          ? { ...t, status: "denied", reason: t.reason ?? cut }
+          : t,
+      ),
     );
     this.retainedToolBytes = tools.reduce((sum, t) => sum + detailsSize(t), 0);
+    this.toolIdPrefix = nextToolPrefix(tools);
     this.sealed = true;
     this.setState((s) => ({
       ...s,
@@ -682,6 +701,7 @@ export class AgentStore extends AtomicStore<AgentState> {
   reconnect(): void {
     this.queue = [];
     this.queuedBytes = 0;
+    this.toolIdPrefix = nextToolPrefix(this.getState().tools);
     this.sealed = true;
     this.waitingSince.clear();
     this.setState((s) => ({
@@ -771,6 +791,7 @@ export class AgentStore extends AtomicStore<AgentState> {
     this.queuedBytes = 0;
     this.retainedBytes = 0;
     this.retainedToolBytes = 0;
+    this.toolIdPrefix = "";
     this.messageCount = 0;
     this.sealed = false;
     this.waitingSince.clear();

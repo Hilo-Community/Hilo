@@ -1,4 +1,6 @@
-import { type PromptInput, createPromptInput } from "@hilo/editor-cm6";
+import { textInput } from "../ui/text-input.js";
+import { SEARCH_ICON } from "./agent-marks.js";
+import { focusMenuItem, openSettingsMenu } from "./menu.js";
 /** The controls shared by the Settings pages: cards of rows, switches and menu pickers. */
 const CHECK =
   '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5L20 6"/></svg>';
@@ -72,7 +74,7 @@ export class Picker<T extends string> {
     this.menu.hidden = true;
     this.trigger.setAttribute("aria-expanded", "false");
     this.doc.removeEventListener("pointerdown", this.onOutside, true);
-    if (focusTrigger) this.trigger.focus();
+    if (focusTrigger) this.trigger.focus({ preventScroll: true });
   }
 
   private items(): HTMLButtonElement[] {
@@ -82,12 +84,8 @@ export class Picker<T extends string> {
   }
 
   private open(): void {
-    this.menu.hidden = false;
-    this.trigger.setAttribute("aria-expanded", "true");
+    openSettingsMenu(this.trigger, this.menu);
     this.doc.addEventListener("pointerdown", this.onOutside, true);
-    (
-      this.items().find((i) => i.getAttribute("aria-checked") === "true") ?? this.items()[0]
-    )?.focus();
   }
 
   private onMenuKey(event: KeyboardEvent): void {
@@ -100,10 +98,10 @@ export class Picker<T extends string> {
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      items[(at + step + items.length) % items.length]?.focus();
+      focusMenuItem(this.menu, items[(at + step + items.length) % items.length]);
     } else if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      items[event.key === "Home" ? 0 : items.length - 1]?.focus();
+      focusMenuItem(this.menu, items[event.key === "Home" ? 0 : items.length - 1]);
     }
   }
 
@@ -226,13 +224,6 @@ export function stepper(
   return element;
 }
 
-const SEARCH_GLYPH =
-  '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="8.5"/><path d="m17 17 5 5"/></svg>';
-
-/**
- * A one-line text field drawn by CodeMirror, like the app's other fields (the sidebar and
- * workspace searches): its own caret and selection, in a bordered pill.
- */
 export function textField(
   doc: Document,
   options: {
@@ -243,18 +234,17 @@ export function textField(
     className?: string;
     onChange: (text: string) => void;
   },
-): { element: HTMLElement; input: PromptInput } {
-  const element = doc.createElement("div");
+): { element: HTMLElement; input: HTMLInputElement } {
+  const element = doc.createElement("label");
   element.className = `hilo-field${options.className ? ` ${options.className}` : ""}`;
-  if (options.search) element.insertAdjacentHTML("afterbegin", SEARCH_GLYPH);
-  const input = createPromptInput(element, {
-    placeholder: options.placeholder,
-    ariaLabel: options.ariaLabel,
-    maxLength: 2000,
-    maxHeight: 24,
-    onSubmit: () => {},
-    onChange: (text) => options.onChange(text.replace(/\n/g, " ")),
-  });
-  if (options.value) input.setText(options.value);
+  if (options.search) element.insertAdjacentHTML("afterbegin", SEARCH_ICON);
+  const input = textInput(doc);
+  input.type = "text";
+  input.placeholder = options.placeholder;
+  input.setAttribute("aria-label", options.ariaLabel);
+  input.maxLength = 2000;
+  input.value = options.value ?? "";
+  input.addEventListener("input", () => options.onChange(input.value));
+  element.append(input);
   return { element, input };
 }

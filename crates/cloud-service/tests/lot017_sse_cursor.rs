@@ -9,11 +9,9 @@ use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
 #[tokio::test]
+#[ignore = "requires PostgreSQL (pnpm test:lot017)"]
 async fn reconnecting_with_last_event_id_replays_exactly_the_events_after_it() {
-    let Some(database_url) = common::require_database() else {
-        return;
-    };
-    let pool = common::connect(&database_url).await;
+    let pool = common::connect().await;
     let (tenant_id, user_id, token) = common::seed_session(&pool).await;
     let task_id = cloud_service::db::create_task(&pool, tenant_id, user_id)
         .await
@@ -65,11 +63,9 @@ async fn reconnecting_with_last_event_id_replays_exactly_the_events_after_it() {
 }
 
 #[tokio::test]
+#[ignore = "requires PostgreSQL (pnpm test:lot017)"]
 async fn a_task_belonging_to_another_tenant_looks_not_found() {
-    let Some(database_url) = common::require_database() else {
-        return;
-    };
-    let pool = common::connect(&database_url).await;
+    let pool = common::connect().await;
     let (owner_tenant, owner_user_id, owner_token) = common::seed_session(&pool).await;
     let (_other_tenant, _other_user_id, other_token) = common::seed_session(&pool).await;
     let task_id = cloud_service::db::create_task(&pool, owner_tenant, owner_user_id)

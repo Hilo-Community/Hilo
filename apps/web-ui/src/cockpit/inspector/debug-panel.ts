@@ -1,4 +1,5 @@
 import { DEBUG_ICONS } from "../../theme/icons.js";
+import { textInput } from "../../ui/text-input.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 import { type ConsoleLineKind, DebugConsole } from "./debug-console.js";
 import { createDebugSection } from "./debug-section.js";
@@ -758,10 +759,7 @@ export class DebugPanel {
       existing.focus();
       return;
     }
-    const input = doc.createElement("input");
-    input.className = "hilo-debug-watch-input";
-    input.type = "text";
-    input.spellcheck = false;
+    const input = textInput(doc, "hilo-debug-watch-input");
     input.placeholder = UI_STRINGS.debugger.watchPlaceholder;
     input.setAttribute("aria-label", UI_STRINGS.debugger.addWatch);
     let done = false;

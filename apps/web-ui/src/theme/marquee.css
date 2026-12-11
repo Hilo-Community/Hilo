@@ -1,30 +1,33 @@
 @layer components {
-  /* A one-line label longer than its room (`ui/marquee.ts`): no "…", the cut edge fades out,
-     and the text glides along while the pointer rests on it. */
   .hilo-marquee {
     display: block;
     min-width: 0;
     overflow: hidden;
-    text-overflow: clip;
+    overflow: clip;
     white-space: nowrap;
-    scrollbar-width: none;
   }
-  .hilo-marquee::-webkit-scrollbar {
-    display: none;
+
+  .hilo-marquee > .hilo-marquee-text {
+    display: block;
+    width: max-content;
   }
+
   .hilo-marquee[data-overflow="end"] {
     mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   }
-  .hilo-marquee[data-overflow="start"] {
-    mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
-  }
-  .hilo-marquee[data-overflow="both"] {
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 28px,
-      #000 calc(100% - 28px),
-      transparent
-    );
+
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .hilo-marquee[data-overflow="end"] > .hilo-marquee-text {
+      transition: transform 180ms ease-out;
+    }
+
+    .hilo-marquee[data-overflow="end"]:hover {
+      mask-image: none;
+    }
+
+    .hilo-marquee[data-overflow="end"]:hover > .hilo-marquee-text {
+      transform: translateX(var(--marquee-offset));
+      transition: transform var(--marquee-duration) linear;
+    }
   }
 }

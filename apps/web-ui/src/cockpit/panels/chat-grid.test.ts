@@ -540,17 +540,29 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     const grid = root.querySelector<HTMLElement>(".hilo-zone-3-grid") as HTMLElement;
     const pointer = (type: string, target: HTMLElement, x: number, y: number) =>
       target.dispatchEvent(
-        Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }), {
-          pointerId: 1,
-        }),
+        Object.assign(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            button: 0,
+          }),
+          {
+            pointerId: 1,
+          },
+        ),
       );
     // The pointer is over `b`, which is 100x100 at the origin (happy-dom has no layout).
     document.elementFromPoint = () => cell("b");
     cell("b").getBoundingClientRect = () =>
       ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 }) as DOMRect;
 
-    // A short press is a click (selects), not a move.
-    pointer("pointerdown", header("a"), 50, 50);
+    // Only the drag handle suppresses native selection, even before the first move.
+    expect(pointer("pointerdown", cell("a"), 50, 50)).toBe(true);
+    const button = header("a").querySelector("button") as HTMLButtonElement;
+    expect(pointer("pointerdown", button, 50, 50)).toBe(true);
+    expect(pointer("pointerdown", header("a"), 50, 50)).toBe(false);
     pointer("pointermove", header("a"), 52, 51);
     expect(grid.dataset.dragging).toBeUndefined();
     pointer("pointerup", header("a"), 52, 51);

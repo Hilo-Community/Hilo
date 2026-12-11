@@ -26,16 +26,28 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        // Windows start hidden (tauri.conf.json, commands/window.rs) and appear once their page
-        // and its stylesheet have loaded, so opening never flashes the webview's white default.
+        .manage(commands::window::SettingsWindow::default())
         .on_page_load(|webview, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
                 let _ = webview.window().show();
+                let app = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = commands::window::prepare_settings(&app, None).await {
+                        tracing::warn!(%error, "Could not preload Settings");
+                    }
+                });
             }
         })
         // Hold the main window open until the UI has saved its state.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "settings" && window.hide().is_ok() {
+                    api.prevent_close();
+                    let _ = window.emit_to("settings", "settings-hidden", ());
+                    return;
+                }
                 let held_back = window.label() == "main"
                     && window
                         .try_state::<DesktopAppState>()
@@ -47,7 +59,7 @@ pub fn run() {
             }
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
                 if let Some(settings) = window.app_handle().get_webview_window("settings") {
-                    let _ = settings.close();
+                    let _ = settings.destroy();
                 }
             }
         })
@@ -138,6 +150,7 @@ pub fn run() {
             commands::search::search_workspace_command,
             commands::search::analyze_document_command,
             commands::migration::run_native_migration_command,
+            commands::publish::cloud_session_command,
             commands::publish::publish_build_command,
             commands::publish::rollback_build_command,
             commands::debug::debug_start_command,
@@ -162,6 +175,7 @@ pub fn run() {
             commands::trust::request_workspace_trust_command,
             commands::trust::revoke_workspace_trust_command,
             commands::window::open_settings_window_command,
+            commands::window::settings_ready_command,
             commands::window::report_unsaved_buffers_command,
             commands::window::register_close_handler_command,
             commands::window::confirm_exit_command

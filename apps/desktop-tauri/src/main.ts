@@ -5,6 +5,7 @@ import { matchesIgnored, readCodePreferences } from "@hilo/web-ui";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { cloudHost } from "./cloud-host.js";
 import "@hilo/web-ui/theme.css";
 import type { NativeMigrationReport, WorkspaceTrustReport } from "@hilo/web-ui";
 import {
@@ -198,6 +199,7 @@ function bootDesktopApp(host: HTMLElement): () => void {
             };
           },
         },
+        cloudHost,
         judgeHost: createTauriJudgeHost(invoke, listen),
         agentRegistryHost: createTauriAgentRegistryHost(invoke),
         openSettingsWindow: (section) =>

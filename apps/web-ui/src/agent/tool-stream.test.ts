@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ConversationView } from "./conversation-view.js";
 import { AgentStore } from "./store.js";
 import { TOOL_OUTPUT_LIMIT, stripTerminalEscapes, toolDetails } from "./tool-details.js";
+import { parseTranscript, serializeTranscript } from "./transcript.js";
 
 const call = (extra: Record<string, unknown>, kind = "tool_call_update") => ({
   type: "update" as const,
@@ -123,6 +124,154 @@ describe("an edit made by the agent", () => {
       (n) => n.textContent,
     );
     expect(numbers).toEqual(["1", "2", "2", "3", "4"]);
+  });
+  it("keeps a Host proposal as an edit after the MCP completion event and transcript restore", () => {
+    let now = 100;
+    const store = new AgentStore(
+      (callback) => callback(),
+      () => now,
+    );
+    const relay = {
+      type: "tool" as const,
+      id: "mcp-1",
+      kind: "propose_edit",
+      locations: [],
+      reason: null,
+    };
+    store.enqueue({ ...relay, status: "running" });
+    store.enqueue({
+      type: "proposedEdit",
+      edit: {
+        id: relay.id,
+        path: "src/route.ts",
+        baseContentHash: "base",
+        oldText: "old",
+        newText: "new",
+      },
+    });
+    now += 7700;
+    store.enqueue({ ...relay, status: "done" });
+
+    const [tool] = store.getState().tools;
+    expect(tool).toMatchObject({
+      kind: "edit",
+      status: "done",
+      locations: [{ path: "src/route.ts", line: 1 }],
+    });
+    const check = (state: AgentStore) => {
+      const elements = show(state);
+      const card = elements.find((element) => element.classList.contains("hilo-agent-tool"));
+      const summary = elements.at(-1);
+      expect(card?.querySelector(".hilo-agent-card-verb")?.textContent).toBe("Proposed edit");
+      expect(card?.querySelector(".hilo-agent-card-extra")?.textContent).toBe("+1−1");
+      expect(card?.querySelector(".hilo-agent-card-time")).toBeNull();
+      expect(card?.querySelector(".hilo-agent-card-header")?.getAttribute("aria-expanded")).toBe(
+        "false",
+      );
+      expect(summary?.querySelector(".hilo-agent-review")).not.toBeNull();
+    };
+    check(store);
+
+    const restored = new AgentStore((callback) => callback());
+    const { messages, timeline, tools, thoughts, plan } = store.getState();
+    restored.restore({
+      agentId: "copilot",
+      messages,
+      timeline,
+      tools: tools.map((saved) => ({ ...saved, kind: relay.kind, locations: [] })),
+      thoughts,
+      plan,
+    });
+    check(restored);
+  });
+  it("keeps each turn's diff when a reconnected relay reuses the same proposal ID", () => {
+    const run = (store: AgentStore, oldText: string, newText: string) => {
+      const path = "src/05.cpp";
+      store.enqueue({ type: "message", role: "user", text: "Revise the file" });
+      store.enqueue(edit("acp-echo", [], { locations: [{ path, line: 1 }] }));
+      const relay = {
+        type: "tool" as const,
+        id: "mcp-4",
+        kind: "propose_edit",
+        locations: [],
+        reason: null,
+      };
+      store.enqueue({ ...relay, status: "running" });
+      store.enqueue({
+        type: "proposedEdit",
+        edit: { id: relay.id, path, baseContentHash: "base", oldText, newText },
+      });
+      store.enqueue({ ...relay, status: "done" });
+      store.enqueue({
+        type: "update",
+        update: { sessionUpdate: "turn_complete", stopReason: "end_turn" },
+      });
+    };
+    const save = (store: AgentStore) =>
+      parseTranscript(serializeTranscript(store.getState(), "copilot") ?? "", "copilot");
+
+    const original = new AgentStore((callback) => callback());
+    run(original, "base", "first");
+    const previous = save(original);
+    if (!previous) throw new Error("Missing transcript");
+
+    const resumed = new AgentStore((callback) => callback());
+    resumed.restore(previous);
+    resumed.reconnect();
+    run(resumed, "first", "second");
+    resumed.reconnect();
+    run(resumed, "second", "third");
+
+    const saved = save(resumed);
+    const proposals = saved?.tools.filter((entry) => entry.edit) ?? [];
+    expect(proposals.map((entry) => entry.edit?.newText)).toEqual(["first", "second", "third"]);
+    expect(new Set(proposals.map((entry) => entry.id)).size).toBe(3);
+    const elements = show(resumed);
+    const edits = elements.filter((element) => element.classList.contains("hilo-agent-tool"));
+    expect(
+      edits.map((element) => element.querySelector(".hilo-agent-card-extra")?.textContent),
+    ).toEqual(["+1−1", "+1−1", "+1−1"]);
+    expect(
+      edits.map(
+        (element) =>
+          element.querySelector('.hilo-agent-diff-line[data-kind="+"] .hilo-agent-diff-text')
+            ?.textContent,
+      ),
+    ).toEqual(["first", "second", "third"]);
+    expect(
+      elements.filter((element) => element.classList.contains("hilo-agent-changes")),
+    ).toHaveLength(3);
+  });
+  it("folds a completed edit and places Review after the answer actions for one ACP diff", () => {
+    const store = new AgentStore((callback) => callback());
+    store.enqueue(edit("e", [diff("src/route.ts", "old", "new")]));
+    store.enqueue({
+      type: "update",
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Updated" } },
+    });
+    store.enqueue({
+      type: "update",
+      update: { sessionUpdate: "turn_complete", stopReason: "end_turn" },
+    });
+
+    const elements = show(store);
+    const edited = elements[0]?.querySelector<HTMLButtonElement>(".hilo-agent-card-header");
+    expect(edited?.getAttribute("aria-expanded")).toBe("false");
+    edited?.click();
+    expect(edited?.getAttribute("aria-expanded")).toBe("true");
+    expect(elements[0]?.querySelector(".hilo-agent-diff")?.textContent).toContain("new");
+
+    const summary = elements.at(-1);
+    expect(elements.at(-2)?.classList.contains("hilo-agent-response-actions")).toBe(true);
+    expect(summary?.textContent).toContain("1 file changed");
+    const review = summary?.querySelector<HTMLButtonElement>(".hilo-agent-review");
+    expect(review?.textContent).toBe("Review");
+    expect(review?.getAttribute("aria-expanded")).toBe("false");
+    review?.click();
+    expect(review?.getAttribute("aria-expanded")).toBe("true");
+    expect(summary?.querySelector(".hilo-agent-diff")?.textContent).toContain("new");
+    review?.click();
+    expect(summary?.querySelector(".hilo-agent-diff")).toBeNull();
   });
   it("shows a new file as additions only, and several files with a row each", () => {
     const store = new AgentStore((callback) => callback());

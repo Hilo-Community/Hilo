@@ -1,6 +1,7 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
 import type { FileChange } from "../../agent/changes-view.js";
 import { diffView } from "../../agent/tool-card-view.js";
+import { baseName } from "../../agent/tool-presentation.js";
 import type { JudgeReviewPanel } from "../../judge/review-panel.js";
 import { UiPreferences, browserStorage } from "../../state/ui-preferences.js";
 import type { CockpitFileTreeNode, CockpitStoreBundle } from "../../stores/index.js";
@@ -532,8 +533,7 @@ export class Inspector {
     for (const { path, preview } of changes) {
       const section = doc.createElement("section");
       const heading = doc.createElement("h3");
-      const fileName = path.slice(path.lastIndexOf("/") + 1);
-      heading.textContent = chatTitle ? `${fileName} · ${chatTitle}` : fileName;
+      heading.textContent = chatTitle ? `${baseName(path)} · ${chatTitle}` : baseName(path);
       heading.title = path;
       section.append(heading);
       if (preview) section.append(diffView(doc, preview.lines, path, preview, true));

@@ -1,3 +1,4 @@
+import { textInput } from "../../ui/text-input.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 
 const MAX_OUTPUT_LINES = 2_000;
@@ -30,10 +31,7 @@ export class DebugConsole {
     this.output.className = "hilo-debug-output";
     this.output.dataset.empty = UI_STRINGS.debugger.noOutput;
     this.output.setAttribute("role", "log");
-    this.input = doc.createElement("input");
-    this.input.className = "hilo-debug-console-input";
-    this.input.type = "text";
-    this.input.spellcheck = false;
+    this.input = textInput(doc, "hilo-debug-console-input");
     this.input.autocomplete = "off";
     this.input.placeholder = UI_STRINGS.debugger.consolePlaceholder;
     this.input.setAttribute("aria-label", UI_STRINGS.debugger.consolePlaceholder);

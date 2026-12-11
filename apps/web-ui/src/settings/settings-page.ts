@@ -1,4 +1,3 @@
-import type { PromptInput } from "@hilo/editor-cm6";
 import { browserStorage } from "../state/ui-preferences.js";
 import type { UiPreferences } from "../state/ui-preferences.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
@@ -6,6 +5,7 @@ import { AgentRegistryPanel } from "./agent-registry-panel.js";
 import type { AgentRegistryHost } from "./agent-registry.js";
 import { AgentsPanel } from "./agents-panel.js";
 import { AppearancePanel } from "./appearance-panel.js";
+import { type CloudHost, CloudPanel } from "./cloud-panel.js";
 import { CodePanel } from "./code-panel.js";
 import { textField } from "./controls.js";
 import { GeneralPanel } from "./general-panel.js";
@@ -20,7 +20,7 @@ const SECTION_KEY = "hilo.settings.section.v1";
 /** The Settings screen. Hiding it never removes or reparents the singleton code editor. */
 export class SettingsPage {
   readonly element: HTMLElement;
-  private readonly search: PromptInput;
+  private readonly search: HTMLInputElement;
   private readonly nav: HTMLElement;
   /** The scroller of the content (its native scrollbar is hidden; a thin one is drawn). */
   private readonly scroller: HTMLElement;
@@ -36,11 +36,13 @@ export class SettingsPage {
   private codePanel: CodePanel | null = null;
   private terminalPanel: TerminalPanel | null = null;
   private shortcutsPanel: ShortcutsPanel | null = null;
+  private cloudPanel: CloudPanel | null = null;
   private sourcePanel: SourceControlPanel | null = null;
 
   constructor(
     private readonly doc: Document,
     private readonly options: {
+      cloudHost?: CloudHost;
       agentRegistry: AgentRegistryHost;
       inlineCompletion?: InlineCompletionHost;
       preferences?: UiPreferences;
@@ -58,22 +60,21 @@ export class SettingsPage {
     this.element.hidden = true;
     const aside = doc.createElement("aside");
     aside.className = "hilo-settings-navigation";
-    const field = textField(doc, {
+    const searchBox = textField(doc, {
       placeholder: "Search settings…",
       ariaLabel: "Search settings",
       search: true,
       className: "hilo-settings-search",
       onChange: () => this.render(),
     });
-    const label = field.element;
-    this.search = field.input;
+    this.search = searchBox.input;
     this.nav = doc.createElement("nav");
     this.nav.className = "hilo-settings-categories";
     this.nav.setAttribute("aria-label", "Settings sections");
     const navViewport = doc.createElement("div");
     navViewport.className = "hilo-settings-viewport hilo-settings-viewport--nav";
     navViewport.append(this.nav);
-    aside.append(label, navViewport);
+    aside.append(searchBox.element, navViewport);
     const mainViewport = doc.createElement("div");
     mainViewport.className = "hilo-settings-viewport";
     this.scroller = doc.createElement("div");
@@ -88,18 +89,27 @@ export class SettingsPage {
       attachThinScrollbar(mainViewport, this.scroller, "y"),
     );
     this.element.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         event.stopPropagation();
         this.search.focus();
       }
-      if (event.key === "Escape" && this.search.getText()) {
+      if (event.key === "Escape" && this.search.value) {
         event.preventDefault();
         event.stopPropagation();
-        this.search.setText("");
+        this.search.value = "";
         this.render();
       }
     });
+    for (const section of SETTINGS_SECTIONS) {
+      const row = doc.createElement("div");
+      row.className = "hilo-settings-nav-row";
+      row.append(
+        this.button(section.label, () => this.select(section.id), "hilo-settings-nav-label"),
+      );
+      this.nav.append(row);
+    }
     this.renderNavigation(false);
   }
 
@@ -118,15 +128,18 @@ export class SettingsPage {
     this.element.hidden = false;
     this.select(section, false);
   }
+  showCloud() {
+    this.element.hidden = false;
+    this.select("cloud", false);
+  }
   showExternalAgents(): void {
-    this.show();
+    this.element.hidden = false;
     this.select("external-agents");
   }
   hide(): void {
     this.element.hidden = true;
   }
   destroy(): void {
-    this.search.destroy();
     for (const scrollbar of this.scrollbars) scrollbar.destroy();
     this.panel?.destroy();
     this.panel = null;
@@ -144,6 +157,7 @@ export class SettingsPage {
     this.terminalPanel = null;
     this.shortcutsPanel?.destroy();
     this.shortcutsPanel = null;
+    this.cloudPanel?.destroy();
     this.sourcePanel?.destroy();
     this.sourcePanel = null;
     this.element.remove();
@@ -159,8 +173,9 @@ export class SettingsPage {
   }
 
   private select(section: SettingsSectionId, focus = true): void {
+    this.panel?.showCatalog();
     this.active = section;
-    this.search.setText("");
+    this.search.value = "";
     try {
       browserStorage(this.doc)?.setItem(SECTION_KEY, section);
     } catch {
@@ -172,9 +187,27 @@ export class SettingsPage {
   }
 
   private render(): void {
-    const needle = this.search.getText().trim().toLocaleLowerCase();
+    // Build the local list off-screen. Only visiting the catalog requests network access.
+    this.panel ??= new AgentRegistryPanel(
+      this.doc,
+      this.options.agentRegistry,
+      undefined,
+      () => {
+        if (this.search.value) this.select("external-agents", false);
+      },
+      true,
+    );
+    const needle = this.search.value.trim().toLocaleLowerCase();
     this.renderNavigation(Boolean(needle));
-    this.main.replaceChildren();
+    if (!needle && this.active !== "cloud") {
+      this.cloudPanel?.destroy();
+      this.cloudPanel = null;
+    }
+    // Keep matching sections mounted as the query narrows or expands.
+    const previous = new Map(
+      [...this.main.children].map((node) => [node.getAttribute("data-section"), node]),
+    );
+    let next = this.main.firstElementChild;
     this.scroller.setAttribute(
       "aria-label",
       needle
@@ -191,7 +224,20 @@ export class SettingsPage {
           .includes(needle)
       )
         continue;
+      const existing = previous.get(section.id);
+      if (existing && existing.hasAttribute("data-result") === Boolean(needle)) {
+        while (next && next !== existing) {
+          const stale = next;
+          next = next.nextElementSibling;
+          stale.remove();
+        }
+        next = existing.nextElementSibling;
+        matches++;
+        continue;
+      }
       const content = this.doc.createElement("div");
+      content.dataset.section = section.id;
+      content.toggleAttribute("data-result", Boolean(needle));
       content.className = "hilo-settings-category is-wide";
       for (const groupName of section.groups) {
         const group = this.doc.createElement("section");
@@ -200,6 +246,9 @@ export class SettingsPage {
         if (section.id === "general") {
           this.generalPanel ??= new GeneralPanel(this.doc);
           group.append(this.generalPanel.element);
+        } else if (section.id === "cloud") {
+          this.cloudPanel ??= new CloudPanel(this.doc, this.options.cloudHost);
+          group.append(this.cloudPanel.element);
         } else if (section.id === "source-control") {
           this.sourcePanel ??= new SourceControlPanel(this.doc);
           group.append(this.sourcePanel.element);
@@ -227,7 +276,7 @@ export class SettingsPage {
           this.appearancePanel ??= new AppearancePanel(this.doc, preferences);
           group.append(this.appearancePanel.element);
         } else {
-          this.panel ??= new AgentRegistryPanel(this.doc, this.options.agentRegistry);
+          this.panel.activate();
           group.append(this.panel.element);
         }
         content.append(group);
@@ -239,7 +288,12 @@ export class SettingsPage {
         title.textContent = section.label;
         content.prepend(title);
       }
-      this.main.append(content);
+      this.main.insertBefore(content, next);
+    }
+    while (next) {
+      const stale = next;
+      next = next.nextElementSibling;
+      stale.remove();
     }
     if (!matches) {
       const empty = this.doc.createElement("div");
@@ -253,7 +307,7 @@ export class SettingsPage {
         title,
         hint,
         this.button("Clear search", () => {
-          this.search.setText("");
+          this.search.value = "";
           this.render();
           this.search.focus();
         }),
@@ -268,24 +322,17 @@ export class SettingsPage {
   }
 
   private renderNavigation(searching: boolean): void {
-    const scrollTop = this.nav.scrollTop;
-    this.nav.replaceChildren();
-    for (const section of SETTINGS_SECTIONS) {
-      const row = this.doc.createElement("div");
-      row.className = "hilo-settings-nav-row";
-      const label = this.button(
-        section.label,
-        () => this.select(section.id),
-        "hilo-settings-nav-label",
-      );
+    SETTINGS_SECTIONS.forEach((section, index) => {
+      const row = this.nav.children[index];
+      const label = row?.firstElementChild;
+      if (!row || !label) return;
       if (!searching && this.active === section.id) {
-        row.dataset.selected = "true";
+        row.setAttribute("data-selected", "true");
         label.setAttribute("aria-current", "page");
+      } else {
+        row.removeAttribute("data-selected");
+        label.removeAttribute("aria-current");
       }
-      row.append(label);
-      this.nav.append(row);
-    }
-    this.nav.scrollTop = scrollTop;
-    this.updateScrollbars();
+    });
   }
 }

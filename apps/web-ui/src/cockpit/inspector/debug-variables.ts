@@ -1,3 +1,4 @@
+import { textInput } from "../../ui/text-input.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 import type { DebugCommandMessage } from "./debug-panel.js";
 import { field, int, list, text } from "./debug-values.js";
@@ -170,10 +171,7 @@ export class VariableTree {
 
   /** Replaces the value with an input; Enter sets it in the program. */
   private editValue(value: HTMLElement, parent: number, name: string): void {
-    const input = this.doc.createElement("input");
-    input.className = "hilo-debug-inline-input";
-    input.type = "text";
-    input.spellcheck = false;
+    const input = textInput(this.doc, "hilo-debug-inline-input");
     input.value = value.textContent ?? "";
     input.setAttribute("aria-label", `${UI_STRINGS.debugger.setValue}: ${name}`);
     value.hidden = true;

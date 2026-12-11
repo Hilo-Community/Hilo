@@ -91,6 +91,7 @@ struct StaleDocument {
 
 #[derive(Default)]
 struct Inner {
+    accepted_builds: HashMap<PathBuf, judge_orchestrator::policy::SignedEvidence>,
     cycles: HashMap<u32, Cycle>,
     reviews: BTreeMap<String, Review>,
     accepts: HashMap<(String, u32), PendingAccept>,
@@ -276,4 +277,52 @@ pub async fn judge_document_states_command(
         document_states(state, &document_id, session_generation)
     })
     .await
+}
+
+/// Only a fully accepted review signed in this process can authorize publishing.
+pub(crate) fn publish_evidence(
+    state: &DesktopAppState,
+    root: &Path,
+) -> Result<host_core::contracts::Evidence, String> {
+    let signed = state
+        .judge
+        .lock()?
+        .accepted_builds
+        .get(root)
+        .cloned()
+        .ok_or("Accept a green Judge review for this workspace before publishing.")?;
+    let paths: Vec<_> = signed
+        .evidence
+        .artifacts
+        .iter()
+        .filter(|a| a.kind == host_core::TESTED_FILE_ARTIFACT_KIND)
+        .map(|a| a.name.clone())
+        .collect();
+    if paths.is_empty() || !state.judge.authority.verify_evidence(&signed) {
+        return Err("Judge validation is invalid.".into());
+    }
+    let (texts, buffers) = workspace_texts(state, root, &paths)?;
+    if !buffers.is_empty() {
+        return Err("Save your changes before publishing.".into());
+    }
+    for path in paths {
+        let file = root
+            .join(&path)
+            .canonicalize()
+            .map_err(|_| format!("Missing reviewed file: {path}"))?;
+        if !file.starts_with(root) {
+            return Err("Reviewed file outside workspace.".into());
+        }
+        let disk = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+        if texts.get(&path) != Some(&disk)
+            || !signed
+                .evidence
+                .satisfies_validated_green_for_file(&path, &blake3::hash(disk.as_bytes()).to_hex())
+        {
+            return Err(format!(
+                "Validation is stale for {path}. Run the Judge again."
+            ));
+        }
+    }
+    Ok(signed.evidence)
 }

@@ -163,9 +163,11 @@ export class JudgeController {
         this.setBanner(JUDGE_STRINGS.verifying(event.attempt));
         break;
       case "firstVerdict": {
-        const meta = HILO_STATE_META[event.state];
+        const seconds = (event.elapsedMs / 1000).toFixed(1);
         this.setBanner(
-          JUDGE_STRINGS.firstVerdict(meta.labelEn, (event.elapsedMs / 1000).toFixed(1)),
+          event.state === "FailedRed"
+            ? JUDGE_STRINGS.firstVerdict(HILO_STATE_META[event.state].labelEn, seconds)
+            : JUDGE_STRINGS.firstCheckPassed(seconds),
         );
         break;
       }

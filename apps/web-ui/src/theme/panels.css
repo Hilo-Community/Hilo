@@ -140,6 +140,8 @@
     padding: 5px 8px 5px 12px;
     cursor: grab;
     touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
     -webkit-app-region: no-drag;
   }
   /* Dragging a panel by its header: the panel fades, the place it would take is shown. */

@@ -173,6 +173,8 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
           preview: {
             oldText: "old",
             newText: "new",
+            added: 1,
+            removed: 1,
             lines: [
               { kind: "-", text: "old" },
               { kind: "+", text: "new" },

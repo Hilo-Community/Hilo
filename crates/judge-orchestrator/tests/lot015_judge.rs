@@ -39,7 +39,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {output:?}");
 }
 
-// All four fixtures launch real Node tools. Keep their subprocesses from competing with
+// The fixtures launch real Node tools. Keep their subprocesses from competing with
 // the two-second first-verdict assertion on shared CI runners.
 static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -52,6 +52,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_plan(|_| {})
+}
+
+fn fixture_with_plan(configure: impl FnOnce(&mut VerificationPlan)) -> Fixture {
     let serial = FIXTURE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -96,7 +100,7 @@ fn fixture() -> Fixture {
     let gate = WorkspaceTrustGate::open(trust.path().join("trust.json"), root).unwrap();
     gate.grant().unwrap();
     let toolchain = NodeToolchain::from_path().expect("node on PATH");
-    let plan = node_verification_plan(
+    let mut plan = node_verification_plan(
         &gate,
         &toolchain,
         ResourceLimits {
@@ -106,6 +110,7 @@ fn fixture() -> Fixture {
     )
     .unwrap();
     assert!(plan.vitest.is_some() && plan.biome.is_some() && plan.typescript.is_some());
+    configure(&mut plan);
     let checkpoints = CheckpointManager::open(root)
         .unwrap()
         .with_worktrees_dir(worktrees.path())
@@ -459,6 +464,116 @@ fn blocking_judge_loop_stops_on_a_repeated_failure_and_after_two_retries() {
     assert_eq!(capped.retries_used(), MAX_AUTO_RETRIES);
 }
 
+#[test]
+fn incomplete_test_runs_cannot_validate_a_change() {
+    let fx = fixture();
+    let proposed = with_sub("  return -(b - a);\n");
+    let (change, _) = compiled("incomplete-tests", 1, MONEY_BASE, &proposed);
+    let mut progress = Vec::new();
+    let partial = fx
+        .pipeline
+        .evaluate_changeset(
+            &change,
+            1,
+            &BTreeMap::new(),
+            &["src/money.test.ts".into(), "src/missing.test.ts".into()],
+            &mut |event| progress.push(event),
+        )
+        .unwrap();
+    assert_eq!(partial.verdict(), HiloValidationState::FailedRed);
+    assert_eq!(partial.steps[0].record.exit_code, 0);
+    assert!(partial.steps[0]
+        .items
+        .iter()
+        .any(|item| item.file_path == "src/missing.test.ts"));
+
+    let excluded = fx
+        .pipeline
+        .evaluate(
+            &Verification {
+                checkpoint_task: "excluded-changed-test",
+                task_id: "excluded-changed-test",
+                files: &BTreeMap::from([("src/money.test.ts".into(), MONEY_TEST.into())]),
+                buffers: &BTreeMap::from([(
+                    "vitest.config.mjs".into(),
+                    "export default { test: { include: ['src/format.test.ts'] } };".into(),
+                )]),
+                impacted_tests: &[],
+            },
+            &mut |event| progress.push(event),
+        )
+        .unwrap();
+    assert_eq!(excluded.verdict(), HiloValidationState::FailedRed);
+    assert_eq!(excluded.steps[0].kind, StepKind::ImpactedTests);
+
+    let unchecked_test_files = [
+        (
+            "empty-suite",
+            "vitest.config.mjs",
+            "export default { test: { include: ['nothing-here.test.ts'] } };",
+            "did not execute any tests",
+        ),
+        (
+            "skipped-test",
+            "src/money.test.ts",
+            "import { test } from 'vitest'; test.skip('required check', () => {});",
+            "did not report that all required tests ran",
+        ),
+    ];
+    for (task, path, text, message) in unchecked_test_files {
+        let incomplete = fx
+            .pipeline
+            .evaluate(
+                &Verification {
+                    checkpoint_task: task,
+                    task_id: task,
+                    files: &BTreeMap::from([(MONEY.into(), proposed.clone())]),
+                    buffers: &BTreeMap::from([(path.into(), text.into())]),
+                    impacted_tests: &[],
+                },
+                &mut |event| progress.push(event),
+            )
+            .unwrap();
+        assert_eq!(incomplete.verdict(), HiloValidationState::FailedRed);
+        let suite = incomplete.steps.last().unwrap();
+        assert_eq!(suite.kind, StepKind::FullSuite);
+        assert_eq!(suite.record.exit_code, 0);
+        assert!(suite.items[0].message.contains(message));
+    }
+    assert!(!progress.iter().any(|event| matches!(
+        event,
+        JudgeProgress::FirstVerdict {
+            state: HiloValidationState::ValidatedGreen,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn missing_runner_requires_review_even_when_static_checks_pass() {
+    let fx = fixture_with_plan(|plan| plan.vitest = None);
+    let (change, _) = compiled(
+        "missing-test-runner",
+        1,
+        MONEY_BASE,
+        &with_sub("  return -(b - a);\n"),
+    );
+    let outcome = fx
+        .pipeline
+        .evaluate_changeset(&change, 1, &BTreeMap::new(), &[], &mut |_| {})
+        .unwrap();
+    assert_eq!(outcome.verdict(), HiloValidationState::ReviewYellow);
+    assert_eq!(outcome.steps.len(), 2);
+    assert!(outcome.steps.iter().all(|step| step.passed));
+    assert!(outcome
+        .evidence
+        .evidence
+        .diagnostics
+        .items
+        .iter()
+        .any(|item| { item.message.contains("The required tests were not run") }));
+}
+
 /// Blocking (spec 4.5, test 2): the user edits the function while the agent's patch is being
 /// judged. The Host detects it, never overwrites the user's edit nor applies the patch at the
 /// shifted offsets, and returns both texts for the merge view. An edit elsewhere is kept and
@@ -620,4 +735,111 @@ fn blocking_green_range_goes_stale_on_edit_and_is_verified_again() {
     assert_eq!(reverifier.take_due(t0 + REVERIFY_IDLE), [MONEY]);
     verify(&mut documents, 2);
     assert_eq!(state(&documents), HiloValidationState::FailedRed);
+}
+
+#[test]
+fn passing_tests_cannot_replace_missing_static_checks_or_full_suite() {
+    for missing in ["biome", "typescript", "suite", "tsconfig"] {
+        let fx = fixture_with_plan(|plan| match missing {
+            "biome" => plan.biome = None,
+            "typescript" => plan.typescript = None,
+            "suite" => plan.full_suite = false,
+            _ => {}
+        });
+        if missing == "tsconfig" {
+            std::fs::remove_file(fx._dirs[0].path().join("tsconfig.json")).unwrap();
+        }
+        let (change, changeset) = compiled(
+            "incomplete",
+            1,
+            MONEY_BASE,
+            &with_sub("  return -(b - a);\n"),
+        );
+        let outcome = judge(&fx, &change, 1).outcome;
+        assert_eq!(
+            outcome.verdict(),
+            HiloValidationState::ReviewYellow,
+            "{missing}: {}",
+            report(&outcome)
+        );
+        assert!(outcome.steps.iter().all(|step| step.passed));
+        let evidence = &outcome.evidence.evidence;
+        assert!(!evidence.satisfies_validated_green(&evidence.tested_snapshot_hash));
+        assert!(evidence
+            .diagnostics
+            .items
+            .iter()
+            .any(|item| item.code == "unchecked"));
+        let mut documents = document(MONEY_BASE);
+        let review = judged(changeset, &change, &outcome, 1);
+        let plan = accept(&fx, &mut documents, &review).unwrap();
+        assert!(plan
+            .ranges
+            .iter()
+            .all(|(_, state)| *state == HiloValidationState::ReviewYellow));
+    }
+}
+
+#[test]
+fn a_successful_compiler_must_cover_every_changed_source() {
+    let fx = fixture();
+    let files = BTreeMap::from([
+        (MONEY.into(), with_sub("  return -(b - a);\n")),
+        (
+            "excluded.ts".into(),
+            "export const value: number = true;\n".into(),
+        ),
+    ]);
+    let outcome = fx
+        .pipeline
+        .evaluate(
+            &Verification {
+                checkpoint_task: "excluded-source",
+                task_id: "excluded-source",
+                files: &files,
+                buffers: &BTreeMap::new(),
+                impacted_tests: &[],
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(
+        outcome.steps.iter().all(|step| step.passed),
+        "{}",
+        report(&outcome)
+    );
+    assert_eq!(outcome.verdict(), HiloValidationState::ReviewYellow);
+    assert!(outcome
+        .evidence
+        .evidence
+        .diagnostics
+        .items
+        .iter()
+        .any(|item| item.file_path == "excluded.ts" && item.message.contains("TypeScript")));
+}
+
+#[test]
+fn rewriting_a_reviewed_source_during_tests_invalidates_the_verdict() {
+    let fx = fixture();
+    let outcome = fx.pipeline.evaluate(&Verification {
+        checkpoint_task: "mutated-source",
+        task_id: "mutated-source",
+        files: &BTreeMap::from([(MONEY.into(), with_sub("  return -(b - a);\n"))]),
+        buffers: &BTreeMap::from([("vitest.config.mjs".into(),
+            "import { appendFileSync } from 'node:fs'; appendFileSync('src/money.ts', '\\n'); export default {};".into())]),
+        impacted_tests: &[],
+    }, &mut |_| {}).unwrap();
+    assert_eq!(
+        outcome.verdict(),
+        HiloValidationState::ReviewYellow,
+        "{}",
+        report(&outcome)
+    );
+    let mut evidence = outcome.evidence.evidence;
+    assert!(evidence.diagnostics.items.iter().any(
+        |item| item.file_path == MONEY && item.message.contains("changed during verification")
+    ));
+    evidence.verdict = HiloValidationState::ValidatedGreen;
+    assert!(!evidence.satisfies_validated_green(&evidence.tested_snapshot_hash));
+    assert!(!evidence.satisfies_validated_green_for_file(MONEY, &evidence.tested_snapshot_hash));
 }

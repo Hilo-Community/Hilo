@@ -5,6 +5,7 @@ import {
   visibleExplorerNodes,
 } from "../../explorer/explorer-tree.js";
 import type { CockpitFileTreeNode } from "../../stores/index.js";
+import { textInput } from "../../ui/text-input.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 
@@ -85,9 +86,8 @@ export class FileTreePanel {
     this.element.setAttribute("aria-label", options.label ?? UI_STRINGS.files.tree);
 
     if (options.withFilter) {
-      const filterEl = doc.createElement("input");
+      const filterEl = textInput(doc, "hilo-file-tree-filter");
       filterEl.type = "search";
-      filterEl.className = "hilo-file-tree-filter";
       filterEl.placeholder = UI_STRINGS.files.filter;
       filterEl.setAttribute("aria-label", options.filterLabel ?? UI_STRINGS.files.filterLabel);
       filterEl.addEventListener("input", () => {

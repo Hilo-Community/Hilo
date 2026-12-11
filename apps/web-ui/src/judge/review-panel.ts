@@ -1,4 +1,5 @@
 import { HILO_STATE_VISUAL_TOKENS, type HiloStateVisualTokens } from "@hilo/editor-cm6";
+import { baseName } from "../agent/tool-presentation.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { renderReviewDiff } from "./diff-view.js";
 import { JUDGE_STRINGS } from "./strings.js";
@@ -298,11 +299,7 @@ export class JudgeReviewPanel {
     const chevron = this.el("span", "hilo-judge-file-chevron");
     chevron.innerHTML = ICON_CHEVRON;
     const source = this.el("span", "hilo-judge-file-source");
-    toggle.append(
-      chevron,
-      this.el("span", "hilo-judge-file-name", path.slice(path.lastIndexOf("/") + 1)),
-      source,
-    );
+    toggle.append(chevron, this.el("span", "hilo-judge-file-name", baseName(path)), source);
     const stats = this.el("span", "hilo-judge-file-stats");
     const accept = this.button("hilo-judge-file-accept", "", () => {
       void this.acceptSections([section]);

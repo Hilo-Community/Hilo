@@ -1,5 +1,5 @@
 //! Exercise the real desktop HTTP client and Axum routes without external storage.
-//! With DATABASE_URL, also verify tenant sessions and the Postgres deployment ledger.
+//! With --include-ignored and DATABASE_URL, also verify tenant sessions and the Postgres deployment ledger.
 
 mod common;
 
@@ -117,11 +117,9 @@ async fn desktop_client_uploads_bytes_and_rejects_bad_bundles_over_http() {
 }
 
 #[tokio::test]
+#[ignore = "requires PostgreSQL (pnpm test:lot017)"]
 async fn desktop_task_id_is_persisted_under_a_cloud_task_and_can_roll_back() {
-    let Some(database_url) = common::require_database() else {
-        return;
-    };
-    let pool = common::connect(&database_url).await;
+    let pool = common::connect().await;
     let (tenant_id, user_id, token) = common::seed_session(&pool).await;
     let ledger_pool = pool.clone();
     let handle = tokio::runtime::Handle::current();
@@ -158,6 +156,12 @@ async fn desktop_task_id_is_persisted_under_a_cloud_task_and_can_roll_back() {
                 target_digest: first.digest_blake3.clone(),
             })
             .unwrap();
+        let project = client.project().unwrap();
+        assert_eq!(project.tenant, tenant_id.to_string());
+        assert_eq!(project.deployments.len(), 2);
+        assert!(project.deployments[0].active);
+        assert_eq!(project.deployments[0].digest, first.digest_blake3);
+        assert!(!project.deployments[1].active);
         first
     })
     .await

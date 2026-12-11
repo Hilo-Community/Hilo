@@ -4,7 +4,7 @@
 //! 2. A Copy-on-Write task worktree is made from it; the snapshot under test (the compiled
 //!    `ChangeSet` result) is written there, never in the user's workspace.
 //! 3. In the native OS sandbox (`LOT-012`, fail closed, no network): the impacted tests first,
-//!    for the first `🟢/🔴` verdict, then Biome, the TypeScript checker and the whole suite.
+//!    for early feedback, then Biome, the TypeScript checker and the whole suite.
 //! 4. The result is an `Evidence` bound to the exact content hashes tested, signed by the Host.
 //!
 //! The commands are the Host's, from the plan: no model output chooses a program or an
@@ -16,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use context_engine::is_test_file_path;
 use host_core::{
     crashed_report, is_component_file, parse_probe_report, preview_harness, ropey::Rope,
     snapshot_document, Checkpoint, CheckpointError, CheckpointKind, CheckpointManager,
@@ -32,7 +33,8 @@ use thiserror::Error;
 
 use super::compiler::{hash, result_digest, CompiledChangeSet};
 use super::diagnostics::{
-    parse_biome, parse_compiler_output, parse_tsc, parse_vitest, vitest_counts, MAX_ITEMS_PER_RUN,
+    parse_biome, parse_compiler_output, parse_tsc, parse_vitest, require_vitest_coverage,
+    MAX_ITEMS_PER_RUN,
 };
 use super::languages::{
     CheckStrength, LanguageCommand, LanguagePlan, MAX_RUNS_PER_CHECK, NODE_EXTENSIONS,
@@ -55,7 +57,7 @@ pub struct VerificationPlan {
     pub vitest: Option<ToolCommand>,
     /// `biome check` on the changed files.
     pub biome: Option<ToolCommand>,
-    /// The TypeScript checker (`tsc --noEmit`), when the workspace has a `tsconfig.json`.
+    /// The TypeScript compiler probe, when the workspace has a `tsconfig.json`.
     pub typescript: Option<ToolCommand>,
     /// Run the whole test suite after everything else passed.
     pub full_suite: bool,
@@ -106,7 +108,7 @@ pub struct StepReport {
 /// Reported while a verification runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JudgeProgress {
-    /// The first `🟢/🔴` verdict, on the impacted tests (or the first check that ran).
+    /// The first check's provisional result. Only the final evidence can validate the change.
     FirstVerdict {
         state: HiloValidationState,
         elapsed: Duration,
@@ -245,7 +247,12 @@ impl JudgePipeline {
         request: &Verification<'_>,
         on_progress: &mut dyn FnMut(JudgeProgress),
     ) -> Result<JudgeOutcome, JudgeError> {
-        for path in request.files.keys().chain(request.buffers.keys()) {
+        for path in request
+            .files
+            .keys()
+            .chain(request.buffers.keys())
+            .chain(request.impacted_tests)
+        {
             if !is_plain_relative(path) {
                 return Err(JudgeError::InvalidPath(path.clone()));
             }
@@ -344,7 +351,7 @@ impl JudgePipeline {
                 steps.first_verdict = Some(elapsed);
                 on_progress(JudgeProgress::FirstVerdict {
                     state: if report.passed {
-                        HiloValidationState::ValidatedGreen
+                        HiloValidationState::ReviewYellow
                     } else {
                         HiloValidationState::FailedRed
                     },
@@ -354,16 +361,18 @@ impl JudgePipeline {
             steps.reports.push(report);
         };
 
+        // A changed test is required even if the workspace's impact index is still loading.
+        let mut impacted = request.impacted_tests.to_vec();
+        impacted.extend(
+            request
+                .files
+                .keys()
+                .filter(|path| is_test_file_path(path) && !request.impacted_tests.contains(path))
+                .cloned(),
+        );
         if let Some(vitest) = &self.plan.vitest {
-            let tests: Vec<&String> = request
-                .impacted_tests
-                .iter()
-                .filter(|test| is_plain_relative(test))
-                .collect();
-            if !tests.is_empty() {
-                let mut args = vitest_args(vitest);
-                args.extend(tests.iter().map(|test| OsString::from(test.as_str())));
-                let step = context.vitest_step(StepKind::ImpactedTests, vitest, args)?;
+            if !impacted.is_empty() {
+                let step = context.vitest_step(StepKind::ImpactedTests, vitest, &impacted)?;
                 report(&mut steps, step);
             }
         }
@@ -377,28 +386,20 @@ impl JudgePipeline {
                 let mut args = biome.leading_args.clone();
                 args.extend(["check", "--reporter=json", "--colors=off"].map(OsString::from));
                 args.extend(lintable.iter().map(|path| OsString::from(path.as_str())));
-                let step = context.biome_step(biome, args)?;
-                if step.passed {
-                    steps
-                        .covered
-                        .extend(lintable.iter().map(|path| (*path).clone()));
+                let (step, complete) = context.biome_step(biome, args, lintable.len())?;
+                if step.passed && complete {
+                    steps.linted.extend(lintable.into_iter().cloned());
                 }
                 report(&mut steps, step);
             }
         }
         if let Some(typescript) = &self.plan.typescript {
-            if worktree.workspace.join("tsconfig.json").is_file() {
-                let mut args = typescript.leading_args.clone();
-                args.extend(["--noEmit", "-p", ".", "--pretty", "false"].map(OsString::from));
-                let step = context.typescript_step(typescript, args)?;
+            if worktree.workspace.join("tsconfig.json").is_file()
+                && request.files.keys().any(|path| is_node_code(path))
+            {
+                let (step, compiled) = context.typescript_step(typescript)?;
                 if step.passed {
-                    steps.covered.extend(
-                        request
-                            .files
-                            .keys()
-                            .filter(|path| is_typescript(path))
-                            .cloned(),
-                    );
+                    steps.compiled = compiled;
                 }
                 report(&mut steps, step);
             }
@@ -456,28 +457,56 @@ impl JudgePipeline {
                     report(&mut steps, step);
                 }
                 // A UI change nothing could render is never `🟢`.
-                _ => steps.preview_missing = true,
+                _ => steps
+                    .notes
+                    .push(note("The required component preview could not run.".into())),
             }
         }
         if let Some(vitest) = &self.plan.vitest {
             if self.plan.full_suite && steps.reports.iter().all(|step| step.passed) {
-                let step = context.vitest_step(StepKind::FullSuite, vitest, vitest_args(vitest))?;
+                let step = context.vitest_step(StepKind::FullSuite, vitest, &[])?;
                 report(&mut steps, step);
+            }
+        }
+        let tests_required =
+            !impacted.is_empty() || request.files.keys().any(|path| is_node_code(path));
+        if tests_required
+            && !steps
+                .reports
+                .iter()
+                .any(|step| step.kind == StepKind::FullSuite)
+        {
+            steps
+                .notes
+                .push(note("The required tests were not run.".into()));
+        }
+        // The sandbox can write to its worktree. Never sign a green verdict for a
+        // different snapshot if a test or a compiler rewrote a reviewed source.
+        for (path, text) in request.files {
+            if !snapshot_matches(&worktree.workspace, path, text) {
+                let mut item = note("The file changed during verification.".into());
+                item.file_path.clone_from(path);
+                steps.notes.push(item);
             }
         }
         Ok(steps)
     }
 
-    /// One note per changed file of a language Hilo knows that no check type-checked.
+    /// A successful check on one file must never cover a different file or a missing tool.
     fn unchecked_files(&self, request: &Verification<'_>, all: &Steps) -> Vec<DiagnosticEntry> {
         let languages = &self.plan.languages;
         request
             .files
             .keys()
-            .filter(|path| !all.covered.contains(*path))
             .filter_map(|path| {
                 let reason =
-                    if let Some(unchecked) = languages.unchecked.iter().find(|u| u.covers(path)) {
+                    if is_lintable(path) && !all.linted.contains(path) {
+                        "Biome did not confirm checking every changed file.".to_string()
+                    } else if is_node_code(path) && !all.compiled.contains(path) {
+                        "TypeScript did not confirm type checking and compiling this file. Check the compiler, tsconfig.json and project inclusion.".to_string()
+                    } else if all.covered.contains(path) || all.compiled.contains(path) {
+                        return None;
+                    } else if let Some(unchecked) = languages.unchecked.iter().find(|u| u.covers(path)) {
                         unchecked.reason.clone()
                     } else if let Some(command) =
                         languages.commands.iter().find(|c| c.check.covers(path))
@@ -492,11 +521,8 @@ impl JudgePipeline {
                                 command.check.language
                             ),
                         }
-                    } else if is_node_code(path) {
-                        "No TypeScript checker or linter of this workspace checked this file."
-                            .to_string()
                     } else {
-                        return None;
+                        "No check verified this file.".to_string()
                     };
                 let mut item = note(reason);
                 item.file_path.clone_from(path);
@@ -548,10 +574,12 @@ impl JudgePipeline {
                 diagnostics.items.push(item.clone());
             }
         }
-        let verdict = if steps.is_empty() {
+        let verdict = if steps.is_empty() || request.files.is_empty() {
             // Nothing could check it: a human decides.
             HiloValidationState::ReviewYellow
-        } else if steps.iter().all(|step| step.passed)
+        } else if steps
+            .iter()
+            .all(|step| step.passed && step.record.exit_code == 0)
             && diagnostics.vtsls_error_count == 0
             && diagnostics.biome_error_count == 0
         {
@@ -559,8 +587,8 @@ impl JudgePipeline {
         } else {
             HiloValidationState::FailedRed
         };
-        // Code nothing type-checked is never `🟢`, whatever passed on the rest of the change.
-        let verdict = if (all.preview_missing || !unchecked.is_empty())
+        // Missing verification leaves the change for review even if the checks that ran passed.
+        let verdict = if (!unchecked.is_empty() || !all.notes.is_empty())
             && verdict == HiloValidationState::ValidatedGreen
         {
             HiloValidationState::ReviewYellow
@@ -614,8 +642,9 @@ struct Steps {
     first_verdict: Option<Duration>,
     preview_report: Option<PreviewRuntimeReport>,
     preview_snapshot: Option<PreviewSnapshot>,
-    preview_missing: bool,
-    /// Changed files a check that type-checks them passed on.
+    // Separate sets: lint, compilation and other language checks cannot substitute for each other.
+    linted: BTreeSet<String>,
+    compiled: BTreeSet<String>,
     covered: BTreeSet<String>,
     /// Why some files could not be checked, for the evidence.
     notes: Vec<DiagnosticEntry>,
@@ -690,14 +719,26 @@ impl StepContext<'_> {
         &self,
         kind: StepKind,
         tool: &ToolCommand,
-        args: Vec<OsString>,
+        required: &[String],
     ) -> Result<StepReport, JudgeError> {
+        let mut args = vitest_args(tool);
+        args.extend(
+            required
+                .iter()
+                .map(|path| OsString::from(format!("./{path}"))),
+        );
         let (output, mut record) = self.run(tool, args)?;
         record.impacted_tests_only = kind == StepKind::ImpactedTests;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut items = parse_vitest(&stdout, &self.worktree.workspace);
-        let counts = vitest_counts(&stdout);
-        let passed = record.exit_code == 0 && counts.is_some_and(|(_, failed)| failed == 0);
+        if record.exit_code == 0 {
+            if let Err(diagnostic) =
+                require_vitest_coverage(&stdout, &self.worktree.workspace, required)
+            {
+                items.push(diagnostic);
+            }
+        }
+        let passed = record.exit_code == 0 && items.is_empty();
         if !passed && items.is_empty() {
             items.push(tool_failure(DiagnosticSource::TestRunner, &output));
         }
@@ -714,8 +755,10 @@ impl StepContext<'_> {
         &self,
         tool: &ToolCommand,
         args: Vec<OsString>,
-    ) -> Result<StepReport, JudgeError> {
+        expected: usize,
+    ) -> Result<(StepReport, bool), JudgeError> {
         let (output, record) = self.run(tool, args)?;
+        let complete = biome_covered(&output.stdout, expected);
         let mut items = parse_biome(&String::from_utf8_lossy(&output.stdout), &|path| {
             self.text_of(path)
         });
@@ -727,20 +770,23 @@ impl StepContext<'_> {
             items.push(tool_failure(DiagnosticSource::Biome, &output));
         }
         self.clean(&mut items);
-        Ok(StepReport {
-            kind: StepKind::Lint,
-            record,
-            passed,
-            items,
-        })
+        Ok((
+            StepReport {
+                kind: StepKind::Lint,
+                record,
+                passed,
+                items,
+            },
+            complete,
+        ))
     }
 
     fn typescript_step(
         &self,
         tool: &ToolCommand,
-        args: Vec<OsString>,
-    ) -> Result<StepReport, JudgeError> {
-        let (output, record) = self.run(tool, args)?;
+    ) -> Result<(StepReport, BTreeSet<String>), JudgeError> {
+        let (output, record) = self.run(tool, tool.leading_args.clone())?;
+        let compiled = serde_json::from_slice(&output.stdout).unwrap_or_default();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -752,12 +798,15 @@ impl StepContext<'_> {
             items.push(tool_failure(DiagnosticSource::Compiler, &output));
         }
         self.clean(&mut items);
-        Ok(StepReport {
-            kind: StepKind::TypeCheck,
-            record,
-            passed,
-            items,
-        })
+        Ok((
+            StepReport {
+                kind: StepKind::TypeCheck,
+                record,
+                passed,
+                items,
+            },
+            compiled,
+        ))
     }
 
     /// One run of a language check over `run` (all of `files` when it checks the workspace).
@@ -880,7 +929,7 @@ impl StepContext<'_> {
         };
         let (passed, runtime, mut items, snapshot) = match parsed {
             Ok(probe) => (
-                probe.passed(),
+                record.exit_code == 0 && probe.passed(),
                 probe.runtime_report(),
                 probe.diagnostics(),
                 Some(PreviewSnapshot {
@@ -926,6 +975,8 @@ fn vitest_args(tool: &ToolCommand) -> Vec<OsString> {
         [
             "run",
             "--pool=threads",
+            // Bundling a project config writes .vite-temp under read-only node_modules.
+            "--configLoader=runner",
             "--reporter=json",
             "--passWithNoTests",
         ]
@@ -971,6 +1022,19 @@ pub(crate) fn is_plain_relative(path: &str) -> bool {
             .all(|component| matches!(component, Component::Normal(_)))
 }
 
+fn snapshot_matches(workspace: &Path, path: &str, text: &str) -> bool {
+    let Ok(root) = workspace.canonicalize() else {
+        return false;
+    };
+    let file = root.join(path);
+    // A check may have replaced a source with a link, a device or a very large file.
+    file.canonicalize().is_ok_and(|resolved| resolved == file)
+        && file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == text.len() as u64)
+        && std::fs::read(file).is_ok_and(|bytes| bytes == text.as_bytes())
+}
+
 fn is_lintable(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [
@@ -980,11 +1044,16 @@ fn is_lintable(path: &str) -> bool {
     .any(|extension| lower.ends_with(extension))
 }
 
-fn is_typescript(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [".ts", ".tsx", ".mts", ".cts"]
-        .iter()
-        .any(|extension| lower.ends_with(extension))
+fn biome_covered(stdout: &[u8], expected: usize) -> bool {
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(stdout) else {
+        return false;
+    };
+    let summary = &report["summary"];
+    report["command"] == "check"
+        && report["diagnostics"].is_array()
+        && summary["errors"] == 0
+        && summary["skipped"] == 0
+        && summary["unchanged"].as_u64() == Some(expected as u64)
 }
 
 fn is_node_code(path: &str) -> bool {
@@ -1037,4 +1106,18 @@ fn failure_signature(steps: &[StepReport]) -> Option<String> {
             .to_hex()
             .to_string(),
     )
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::biome_covered;
+
+    #[test]
+    fn biome_requires_an_explicit_complete_report() {
+        let report = br#"{"command":"check","diagnostics":[],"summary":{"errors":0,"skipped":0,"unchanged":1}}"#;
+        assert!(biome_covered(report, 1));
+        assert!(!biome_covered(report, 2));
+        assert!(!biome_covered(b"", 1));
+        assert!(!biome_covered(br#"{"command":"check","diagnostics":[],"summary":{"errors":0,"skipped":1,"unchanged":1}}"#, 1));
+    }
 }

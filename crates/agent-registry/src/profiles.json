@@ -425,7 +425,7 @@
         "google": {
           "COPILOT_OFFLINE": "true",
           "COPILOT_PROVIDER_TYPE": "google",
-          "COPILOT_MODEL": "gemini-2.5-flash",
+          "COPILOT_MODEL": "gemini-3.8-flash",
           "COPILOT_PROVIDER_VISION": "true"
         }
       },

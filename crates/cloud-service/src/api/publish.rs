@@ -60,3 +60,35 @@ async fn run(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
+
+pub async fn deployments(
+    State(state): State<AppState>,
+    tenant: AuthenticatedTenant,
+) -> Result<Json<host_core::publish::CloudProject>, StatusCode> {
+    use host_core::publish::{CloudProject, Deployment};
+    if state.publish_tenant_id != Some(tenant.tenant_id) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let rows: Vec<(String, bool, i64)> = sqlx::query_as(
+        "SELECT digest_blake3, status = 'active' AS active,
+                (extract(epoch from created_at) * 1000)::bigint
+         FROM publish_deployments WHERE tenant_id = $1
+         ORDER BY active DESC, created_at DESC LIMIT 50",
+    )
+    .bind(tenant.tenant_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(CloudProject {
+        project: state.pages_project,
+        tenant: tenant.tenant_id.to_string(),
+        deployments: rows
+            .into_iter()
+            .map(|(digest, active, created_ms)| Deployment {
+                digest,
+                active,
+                created_ms,
+            })
+            .collect(),
+    }))
+}

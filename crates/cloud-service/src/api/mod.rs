@@ -15,6 +15,7 @@ use crate::state::AppState;
 /// issuer) by seeding a session row straight into Postgres instead.
 pub fn protected_router(state: AppState) -> Router {
     Router::new()
+        .route("/v1/deployments", get(publish::deployments))
         .route("/v1/tasks", post(tasks::create_task))
         .route(
             "/v1/tasks/{task_id}/events",

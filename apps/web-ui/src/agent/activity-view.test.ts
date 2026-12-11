@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { activityEntries, workDuration } from "./activity-view.js";
+import { activityEntries, workDuration, workSummary } from "./activity-view.js";
+import { fileChanges } from "./changes-view.js";
 import { ConversationView } from "./conversation-view.js";
 import { type AgentState, AgentStore, type ToolCard } from "./store.js";
-import { ToolCardView, toolLabel } from "./tool-card-view.js";
+import { ToolCardView } from "./tool-card-view.js";
+import { toolPresentation } from "./tool-presentation.js";
 
 const tool = (id: string, kind: string, status: ToolCard["status"] = "done"): ToolCard => ({
   id,
@@ -37,6 +39,33 @@ function setup(tools: ToolCard[], extra: Partial<AgentState> = {}) {
 }
 
 describe("work groups", () => {
+  it("shows a location-only edit echo once, using the adjacent Host proposal", () => {
+    const path = "src/05.cpp";
+    const echo = { ...tool("agent-edit", "edit"), locations: [{ path, line: 1 }] };
+    const proposal = {
+      ...tool("mcp-1", "edit"),
+      edit: { id: "mcp-1", path, baseContentHash: "base", oldText: "old", newText: "new" },
+    };
+    const other = { ...echo, id: "other", locations: [{ path: "src/06.cpp", line: 1 }] };
+    const calls = [echo, proposal, other];
+    const byId = new Map(calls.map((entry) => [entry.id, entry]));
+    expect(activityEntries(timeline(calls), byId, "none").map(({ id }) => id)).toEqual([
+      proposal.id,
+      other.id,
+    ]);
+    const [group] = activityEntries(timeline(calls), byId, "all");
+    expect(group?.type === "work" ? group.tools.map(({ id }) => id) : []).toEqual([
+      proposal.id,
+      other.id,
+    ]);
+    const separateTurns = [
+      { type: "tool" as const, id: echo.id },
+      { type: "message" as const, id: "user" },
+      { type: "tool" as const, id: proposal.id },
+    ];
+    expect(activityEntries(separateTurns, byId, "none")).toEqual(separateTurns);
+  });
+
   const header = (root: HTMLElement) =>
     root.querySelector(".hilo-agent-work > button") as HTMLButtonElement;
 
@@ -75,17 +104,36 @@ describe("work groups", () => {
     expect(activityEntries(timeline([edit]), new Map([[edit.id, edit]]))[0]?.type).toBe("tool");
   });
 
-  it("shows review cards without the internal edit proposal attempts", () => {
+  it("shows one Host result per proposal, with the reason for rejected attempts", () => {
     const failed = { ...tool("exec-1", "execute", "failed"), title: "mcp.hilo.propose_edit" };
-    const relayed = tool("mcp-1", "propose_edit");
+    const relayed = {
+      ...tool("mcp-1", "propose_edit", "failed"),
+      reason: "The supplied old_text does not match the project snapshot.",
+      locations: [{ path: "02.2.cpp", line: 1 }],
+    };
     const edit = {
       ...tool("edit", "edit"),
       edit: { id: "edit", path: "a", baseContentHash: "h", oldText: "a", newText: "b" },
     };
-    const shell = tool("shell", "execute", "failed");
-    const all = [failed, relayed, edit, shell];
-    const entries = activityEntries(timeline(all), new Map(all.map((entry) => [entry.id, entry])));
-    expect(entries.map((entry) => entry.id)).toEqual(["edit", "shell"]);
+    const echo = {
+      ...tool("acp-1", "edit"),
+      title: "hilo-propose_edit",
+      locations: relayed.locations,
+    };
+    const all = [failed, relayed, echo, edit];
+    const entries = activityEntries(
+      timeline(all),
+      new Map(all.map((entry) => [entry.id, entry])),
+      "none",
+    );
+    expect(entries.map((entry) => entry.id)).toEqual(["mcp-1", "edit"]);
+    expect(workSummary([relayed, edit])).toBe("Proposed 1 edit, proposal failed");
+    expect(fileChanges(all).map(({ path }) => path)).toEqual(["a"]);
+    expect(toolPresentation(edit).verb).toBe("Proposed edit");
+    const failedCard = new ToolCardView(document).update(relayed, actions.openLocation);
+    expect(failedCard.textContent).toContain("Proposal failed");
+    expect(failedCard.textContent).toContain("02.2.cpp");
+    expect(failedCard.textContent).toContain(relayed.reason);
   });
 
   it("hides the MCP relay's echo of a call the agent shows itself, unless it was refused", () => {
@@ -312,7 +360,10 @@ describe("ACP thinking tools", () => {
       output: "<script>Review the proposal</script>",
     };
     const element = view.update(thinking, vi.fn());
-    expect(toolLabel(thinking)).toEqual({ verb: "Thinking…", target: "Guardian Review" });
+    expect(toolPresentation(thinking)).toMatchObject({
+      verb: "Thinking…",
+      target: "Guardian Review",
+    });
     expect(element.classList.contains("hilo-agent-activity")).toBe(true);
     expect(element.textContent).not.toContain("Calling");
     expect(element.querySelector("script")).toBeNull();

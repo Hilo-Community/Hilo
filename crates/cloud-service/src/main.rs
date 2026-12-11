@@ -57,8 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
 
     let artifacts: Arc<dyn ArtifactStore> = artifacts;
-    let app_state = AppState::new(pool.clone(), artifacts, pages, ledger_factory)
+    let mut app_state = AppState::new(pool.clone(), artifacts, pages, ledger_factory)
         .with_publish_tenant(config.publish_tenant_id);
+    app_state.pages_project = Some(config.cloudflare_pages_project.clone());
 
     let oidc = OidcClient::discover(
         &config.oidc_issuer_url,

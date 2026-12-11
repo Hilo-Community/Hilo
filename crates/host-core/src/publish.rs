@@ -259,7 +259,40 @@ pub struct PublishClient {
     bearer_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Deployment {
+    pub digest: String,
+    pub active: bool,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudProject {
+    pub project: Option<String>,
+    pub tenant: String,
+    pub deployments: Vec<Deployment>,
+}
+
 impl PublishClient {
+    pub fn project(&self) -> Result<CloudProject, PublishError> {
+        let url = format!("{}/v1/deployments", self.base_url.trim_end_matches('/'));
+        let response = self
+            .request(self.http.get(url))
+            .timeout(std::time::Duration::from_secs(12))
+            .send()
+            .map_err(|_| PublishError::Remote("Could not reach the cloud server.".into()))?;
+        if !response.status().is_success() {
+            return Err(PublishError::Remote(match response.status().as_u16() {
+                401 => "Session expired or invalid. Sign in again.".into(),
+                403 => "This account cannot publish to this project.".into(),
+                status => format!("Cloud request failed (HTTP {status})."),
+            }));
+        }
+        response
+            .json()
+            .map_err(|_| PublishError::Remote("Invalid cloud project response.".into()))
+    }
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, PublishError> {
         let url = reqwest::Url::parse(&base_url.into())
             .map_err(|error| PublishError::Remote(error.to_string()))?;

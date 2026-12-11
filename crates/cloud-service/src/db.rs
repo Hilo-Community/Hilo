@@ -1,9 +1,8 @@
 //! Postgres access. Every query takes `tenant_id` explicitly — there is no ambient "current
 //! tenant" to forget to set (`tenant_mw.rs` extracts it once per request and every handler
 //! threads it through by hand). Runtime-checked queries (`sqlx::query`/`query_as`), not the
-//! `query!` macro: this crate must compile without a live database (CI, and this sandbox, have
-//! none), so query shape is verified by the tests in `tests/`, run against a real Postgres the
-//! operator provides locally (`DATABASE_URL`), not at compile time.
+//! `query!` macro: compilation needs no database. Run `pnpm test:lot017` to check queries
+//! and migrations against an isolated PostgreSQL instance.
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};

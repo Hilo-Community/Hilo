@@ -1,7 +1,7 @@
 interface TabAction {
   readonly label: string;
   readonly icon: string;
-  readonly run: () => void;
+  readonly run: (() => void) | undefined;
 }
 
 /** The quick actions shown when a new inspector tab is selected. */
@@ -21,13 +21,16 @@ export class NewInspectorTab {
       button.type = "button";
       button.innerHTML = icon;
       button.append(label);
-      const shortcut = String(index + 1);
-      const key = doc.createElement("kbd");
-      key.textContent = shortcut;
-      key.setAttribute("aria-hidden", "true");
-      button.setAttribute("aria-keyshortcuts", shortcut);
-      button.append(key);
-      button.addEventListener("click", run);
+      button.disabled = !run;
+      if (run) {
+        const shortcut = String(index + 1);
+        const key = doc.createElement("kbd");
+        key.textContent = shortcut;
+        key.setAttribute("aria-hidden", "true");
+        button.setAttribute("aria-keyshortcuts", shortcut);
+        button.append(key);
+        button.addEventListener("click", run);
+      }
       list.append(button);
       return button;
     });
@@ -44,15 +47,16 @@ export class NewInspectorTab {
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const index = this.buttons.findIndex((button) => button === doc.activeElement);
+      const available = this.buttons.filter((button) => !button.disabled);
+      const index = available.findIndex((button) => button === doc.activeElement);
       if (index < 0) return;
       event.preventDefault();
       const direction = event.key === "ArrowDown" ? 1 : -1;
-      this.buttons[(index + direction + this.buttons.length) % this.buttons.length]?.focus();
+      available[(index + direction + available.length) % available.length]?.focus();
     });
   }
 
   focus(): void {
-    this.buttons[0]?.focus();
+    this.buttons.find((button) => !button.disabled)?.focus();
   }
 }

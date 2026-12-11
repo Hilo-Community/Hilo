@@ -1,3 +1,4 @@
+import { isAcpContextTitle } from "../agent/session-title.js";
 import {
   type AreaSize,
   DEFAULT_LAYOUT_ASPECT,
@@ -317,7 +318,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
       // One line, of a length a header can hold; anything else from the agent is not a title.
       const named = title.replace(/\s+/g, " ").trim().slice(0, 120);
       const chat = zone3.getState().chats.find((item) => item.chatId === id);
-      if (!named || chat?.kind !== "agent") return;
+      if (!named || isAcpContextTitle(named) || chat?.kind !== "agent") return;
       const untouched =
         chat.title === chat.agentTitle ||
         chat.title === chat.agentName ||

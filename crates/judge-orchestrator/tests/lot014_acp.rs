@@ -1160,11 +1160,11 @@ fn the_mcp_relay_is_offered_only_to_agents_that_speak_http_mcp_and_goes_through_
         "Include `new_text` as a string."
     );
 
-    let propose = |id, path: &str, old: &str| {
+    let propose = |id, path: &str, old: &str, new: &str| {
         let request = serde_json::json!({
             "jsonrpc":"2.0","id":id,"method":"tools/call",
             "params":{"name":"propose_edit","arguments":{
-                "path":path,"old_text":old,"new_text":"replacement"
+                "path":path,"old_text":old,"new_text":new
             }}
         });
         let reply: serde_json::Value =
@@ -1172,20 +1172,51 @@ fn the_mcp_relay_is_offered_only_to_agents_that_speak_http_mcp_and_goes_through_
         reply["result"].clone()
     };
     let live = "unsaved 🦀\r\n";
-    assert_eq!(propose(9, "src/secrets/key", live)["isError"], true);
-    assert_eq!(propose(10, "src/missing.rs", live)["isError"], true);
-    let stale = propose(11, "src/file.rs", "disk text");
+    assert_eq!(
+        propose(9, "src/secrets/key", live, "replacement")["isError"],
+        true
+    );
+    assert_eq!(
+        propose(10, "src/missing.rs", live, "replacement")["isError"],
+        true
+    );
+    let stale = propose(11, "src/file.rs", "disk text", "replacement");
     assert_eq!(stale["isError"], true);
     assert!(stale["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("file changed"));
+        .contains("does not match the project snapshot"));
+    loop {
+        if let AcpEvent::Tool {
+            id,
+            status,
+            locations,
+            reason,
+            ..
+        } = next(&rx)
+        {
+            if id == "mcp-5" && status == "failed" {
+                assert_eq!(locations[0]["path"], "src/file.rs");
+                assert_eq!(reason.as_deref(), stale["content"][0]["text"].as_str());
+                break;
+            }
+        }
+    }
+    let without_eof = live.strip_suffix("\r\n").unwrap();
+    assert_eq!(
+        propose(12, "src/file.rs", without_eof, live)["isError"],
+        true
+    );
     assert!(session.proposed_edits().is_empty());
 
-    assert_eq!(propose(12, "src/file.rs", live)["isError"], false);
+    assert_eq!(
+        propose(13, "src/file.rs", without_eof, "replacement")["isError"],
+        false
+    );
     let edits = session.proposed_edits();
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].path, "src/file.rs");
+    assert_eq!(edits[0].old_text, live);
     assert_eq!(
         edits[0].base_content_hash,
         blake3::hash(live.as_bytes()).to_hex().to_string()

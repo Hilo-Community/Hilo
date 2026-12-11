@@ -25,10 +25,16 @@ export function isWorktreePath(path: string): boolean {
   );
 }
 
+/** Compatibility for agents that describe file discovery with a read kind. */
+export function fileDiscoveryPattern(title: string): string | undefined {
+  return /^(?:finding|found|find) files matching\s+(\S.*)$/i.exec(title.trim())?.[1];
+}
+
 export interface ToolDetails {
   command?: string;
-  /** What the agent says the call is for ("Read the session module"): the card's title. */
+  /** The agent's description of the call. */
   description?: string;
+  discoveryPattern?: string;
   /** The command was moved to the background: it keeps running after the call returned. */
   background?: boolean;
   output?: string;
@@ -64,6 +70,10 @@ export function record(value: unknown): Record<string, unknown> {
 /** ACP tool content is a replacement snapshot; omitted fields keep the previous preview. */
 export function toolDetails(update: Record<string, unknown>): ToolUpdate {
   const details: ToolUpdate = {};
+  if (typeof update.title === "string") {
+    const pattern = fileDiscoveryPattern(update.title);
+    if (pattern) details.discoveryPattern = pattern.slice(0, TOOL_INPUT_LIMIT);
+  }
   const input = record(update.rawInput);
   const output = record(update.rawOutput);
   const command = input.command ?? input.cmd ?? update.command;
@@ -79,6 +89,7 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     for (const key of Object.keys(input).slice(0, 24)) {
       const value = input[key];
       if (typeof value === "object" && value !== null) continue;
+      if (["path", "filePath", "file_path"].includes(key) && typeof value !== "string") continue;
       const name = key.slice(0, Math.min(128, remaining));
       remaining -= name.length;
       const text = String(value).slice(0, remaining);
@@ -165,6 +176,7 @@ export function detailsSize(details: ToolDetails): number {
   return (
     (details.command?.length ?? 0) +
     (details.description?.length ?? 0) +
+    (details.discoveryPattern?.length ?? 0) +
     (details.output?.length ?? 0) +
     (details.arguments?.reduce((sum, [key, value]) => sum + key.length + value.length, 0) ?? 0) +
     (details.diffs?.reduce(
@@ -197,6 +209,14 @@ export function fitDetails<T extends ToolDetails>(details: T, available: number)
     const text = value.slice(0, remaining - key.length);
     next.arguments.push([key, text]);
     remaining -= key.length + text.length;
+  }
+  if (details.discoveryPattern !== undefined) {
+    next.discoveryPattern = details.discoveryPattern.slice(0, remaining);
+    remaining -= next.discoveryPattern.length;
+  }
+  if (details.description !== undefined) {
+    next.description = details.description.slice(0, remaining);
+    remaining -= next.description.length;
   }
   next.output = (details.output ?? "").slice(0, remaining);
   return next;

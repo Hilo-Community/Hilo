@@ -473,3 +473,25 @@ fn a_user_edit_of_the_target_turns_the_accept_into_a_conflict() {
     reject(&setup.state, "review-1").unwrap();
     assert!(review(&setup.state, "review-1").is_err());
 }
+
+#[test]
+fn publishing_requires_accepted_saved_and_unchanged_judge_content() {
+    let setup = setup();
+    let state = &setup.state;
+    let root = state.workspace_root().unwrap();
+    assert!(publish_evidence(state, &root).is_err());
+    let AcceptResponse::Apply {
+        changes,
+        base_revision,
+        ..
+    } = plan_accept_into(state, "review-1", "src/a.ts", "src/a.ts", 1).unwrap()
+    else {
+        panic!()
+    };
+    apply_transaction(state, &payload(base_revision, &changes, agent())).unwrap();
+    assert!(publish_evidence(state, &root).is_err());
+    crate::commands::documents::save_document(state, "src/a.ts", 1).unwrap();
+    assert_eq!(publish_evidence(state, &root).unwrap().task_id, "task-1");
+    std::fs::write(root.join("src/a.ts"), BASE).unwrap();
+    assert!(publish_evidence(state, &root).is_err());
+}

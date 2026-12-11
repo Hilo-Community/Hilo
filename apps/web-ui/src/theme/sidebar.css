@@ -46,47 +46,6 @@
     align-items: center;
     gap: 2px;
   }
-  /* A small CodeMirror field (editor-cm6 createPromptInput), styled like the agent composer
-     (theme/agent.css .hilo-agent-composer): a bordered pill with the field itself transparent. */
-  .sidebar-search {
-    display: flex;
-    align-items: center;
-    height: var(--sidebar-row-height);
-    margin: 0 var(--sidebar-edge) 2px;
-    padding: 0 12px;
-    border: 1px solid var(--color-input-border);
-    border-radius: 999px;
-    background: var(--color-composer);
-    /* The CodeMirror field inherits these (its own theme sets `inherit`). */
-    color: var(--color-text-primary);
-    font-size: 13px;
-    line-height: 1.5;
-  }
-  .sidebar-search:focus-within {
-    border-color: color-mix(in srgb, var(--color-text-primary) 22%, transparent);
-  }
-  /* editor.css gives every .cm-editor the code editor's look (`!bg-main font-mono text-[13px]
-     w-full h-full`) in this same layer, so these need the two-class selector to win. */
-  :is(.sidebar-search, .hilo-search-dialog-header) .cm-editor {
-    flex: 1;
-    min-width: 0;
-    width: auto;
-    height: auto;
-    background: transparent !important;
-    font-family: inherit;
-    font-size: inherit;
-  }
-  :is(.sidebar-search, .hilo-search-dialog-header) .cm-scroller,
-  :is(.sidebar-search, .hilo-search-dialog-header) .cm-content {
-    font-family: inherit;
-  }
-  /* A code editor's scroller top-aligns its line; centred, it reads as a plain text field. */
-  :is(.sidebar-search, .hilo-search-dialog-header) .cm-scroller {
-    align-items: center;
-  }
-  :is(.sidebar-search, .hilo-search-dialog-header) .cm-content {
-    padding: 0;
-  }
   .sidebar-row {
     display: flex;
     align-items: center;
@@ -386,18 +345,14 @@
     color: #fca5a5;
     padding: 0 8px;
   }
-  /* Renaming happens in place: the field looks like the label it replaces (no border, background
-     or focus ring); the selected text and the caret show that it is being edited. */
   .sidebar-rename-input {
     flex: 1;
     min-width: 0;
     height: var(--sidebar-icon-size);
-    padding: 0;
+    padding: 0 6px;
     border: 0;
-    border-radius: 0;
     outline: none;
     box-shadow: none;
-    background: transparent;
     color: var(--color-text-primary);
     font: inherit;
     font-size: 14px;
@@ -494,19 +449,9 @@
   .sidebar-menu--searchable {
     width: 208px;
   }
-  .sidebar-menu-search {
-    height: 30px;
-    min-width: 0;
+  .sidebar-menu-search.hilo-field {
     margin: 0 0 6px;
-    padding: 0 8px 4px;
-    gap: 8px;
-    border: 0;
-    border-bottom: 1px solid var(--color-sidebar-divider);
-    border-radius: 0;
-    background: transparent;
-  }
-  .sidebar-menu-search:focus-within {
-    border-color: var(--color-sidebar-divider);
+    padding: 0 8px;
   }
   .sidebar-menu-search .sidebar-menu-icon {
     align-items: center;
@@ -712,10 +657,17 @@
     flex: none;
     align-items: center;
     min-height: 40px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--color-divider);
-    font-size: 24px;
-    line-height: 32px;
+    padding: 6px 12px;
+    font-size: 13px;
+    line-height: 22px;
+  }
+
+  .hilo-search-dialog-header input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    padding: 0 6px;
+    font: inherit;
   }
 
   .hilo-search-filters {

@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { promptInputOf } from "@hilo/editor-cm6";
 import { afterEach, describe, expect, it } from "vitest";
 import { readTerminalPreferences } from "../state/terminal-preferences.js";
 import { ShortcutsPanel } from "./shortcuts-panel.js";
@@ -28,13 +27,16 @@ describe("Terminal and Keyboard Shortcuts settings", () => {
     const panel = new ShortcutsPanel(document);
     const rows = () => panel.element.querySelectorAll(".hilo-general-row").length;
     const all = rows();
-    const search = promptInputOf(
-      panel.element.querySelector('[aria-label="Search shortcuts"]')?.closest(".cm-editor") ?? null,
+    const input = panel.element.querySelector<HTMLInputElement>(
+      'input[aria-label="Search shortcuts"]',
     );
-    search?.setText("breakpoint");
+    if (!input) throw new Error("Missing Search shortcuts field");
+    input.value = "breakpoint";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     expect(rows()).toBe(1);
     expect(all).toBeGreaterThan(10);
-    search?.setText("zzzz");
+    input.value = "zzzz";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     expect(panel.element.textContent).toContain("No shortcuts match.");
     panel.destroy();
   });

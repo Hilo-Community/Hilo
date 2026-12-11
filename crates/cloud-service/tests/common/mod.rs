@@ -1,9 +1,5 @@
-//! Shared test setup for the LOT-017 integration tests. These need a real Postgres
-//! (`DATABASE_URL`) — this sandbox has no Docker daemon reachable, so they could not be run here;
-//! every test calls `require_database` first and skips itself (prints why, returns early) when
-//! the variable is unset, so `cargo test -p cloud-service` still passes without one. Run them for
-//! real with e.g. `docker run -e POSTGRES_PASSWORD=hilo -p 5432:5432 postgres:16` and
-//! `DATABASE_URL=postgres://postgres:hilo@localhost:5432/postgres`.
+//! Run `pnpm test:lot017` for a disposable Postgres instance. With an existing test
+//! database, set DATABASE_URL and pass --include-ignored to the LOT-017 test binaries.
 
 use std::sync::Arc;
 
@@ -15,23 +11,12 @@ use cloud_service::state::{AppState, LedgerFactory};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// `Some(DATABASE_URL)` if set and non-empty; printing a skip notice and returning `None`
-/// otherwise, so a caller can `let Some(url) = common::require_database() else { return };`.
-pub fn require_database() -> Option<String> {
-    match std::env::var("DATABASE_URL") {
-        Ok(url) if !url.is_empty() => Some(url),
-        _ => {
-            eprintln!(
-                "skipping: DATABASE_URL is not set (see crates/cloud-service/.env.example) — \
-                 this test needs a real Postgres, not exercised in this environment"
-            );
-            None
-        }
-    }
-}
-
-pub async fn connect(database_url: &str) -> PgPool {
-    cloud_service::db::connect(database_url)
+pub async fn connect() -> PgPool {
+    let url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .expect("LOT-017 requires DATABASE_URL pointing to a test database. Run pnpm test:lot017 to start one.");
+    cloud_service::db::connect(&url)
         .await
         .expect("connect + migrate")
 }

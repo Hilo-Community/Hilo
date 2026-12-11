@@ -30,53 +30,101 @@ pub fn confirm_exit_command(app: AppHandle, state: State<'_, DesktopAppState>) {
     app.exit(0);
 }
 
-/// Allowed Settings section IDs accepted when focusing a specific section.
-fn sanitize_settings_section(section: Option<&str>) -> Option<&'static str> {
-    match section {
-        Some("general") => Some("general"),
-        Some("appearance") => Some("appearance"),
-        Some("agents") => Some("agents"),
-        Some("code") => Some("code"),
-        Some("terminal") => Some("terminal"),
-        Some("shortcuts") => Some("shortcuts"),
-        Some("source-control") => Some("source-control"),
-        Some("external-agents") => Some("external-agents"),
-        _ => None,
-    }
+/// Serialize background creation and clicks without blocking the native event loop.
+#[derive(Default)]
+pub(crate) struct SettingsWindow(tokio::sync::Mutex<SettingsLoad>);
+
+#[derive(Default)]
+struct SettingsLoad {
+    ready: bool,
+    requested: Option<&'static str>,
 }
 
-/// One independent Settings window. Reopening focuses the existing window.
 #[tauri::command]
 pub async fn open_settings_window_command(
     app: AppHandle,
     section: Option<String>,
 ) -> Result<(), String> {
-    let safe_section = sanitize_settings_section(section.as_deref());
-    if let Some(window) = app.get_webview_window("settings") {
-        app.emit_to("settings", "settings-reopened", safe_section)
-            .map_err(|error| error.to_string())?;
-        window.show().map_err(|error| error.to_string())?;
-        window.unminimize().map_err(|error| error.to_string())?;
-        return window.set_focus().map_err(|error| error.to_string());
-    }
-    let url = match safe_section {
-        Some(sec) => format!("index.html?view=settings&section={sec}"),
-        None => "index.html?view=settings".into(),
+    let section = match section.as_deref() {
+        Some("appearance") => "appearance",
+        Some("agents") => "agents",
+        Some("code") => "code",
+        Some("terminal") => "terminal",
+        Some("shortcuts") => "shortcuts",
+        Some("source-control") => "source-control",
+        Some("cloud") => "cloud",
+        Some("external-agents") => "external-agents",
+        _ => "general",
     };
-    let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url.into()))
-        .title("Settings — Hilo")
-        .inner_size(1060.0, 760.0)
-        .min_inner_size(640.0, 480.0)
-        .resizable(true)
-        // Shown once the page has loaded (lib.rs `on_page_load`), never as a blank white frame.
-        .visible(false)
-        .center();
+    prepare_settings(&app, Some(section)).await
+}
+
+#[tauri::command]
+pub async fn settings_ready_command(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<SettingsWindow>();
+    let mut load = state.0.lock().await;
+    load.ready = true;
+    if let Some(section) = load.requested.take() {
+        if let Some(window) = app.get_webview_window("settings") {
+            show_settings(&window, section)?;
+        }
+    }
+    Ok(())
+}
+
+fn show_settings(window: &tauri::WebviewWindow, section: &str) -> Result<(), String> {
+    window
+        .emit_to("settings", "settings-reopened", section)
+        .map_err(|error| error.to_string())?;
+    window.show().map_err(|error| error.to_string())?;
+    window.unminimize().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+pub(crate) async fn prepare_settings(
+    app: &AppHandle,
+    open: Option<&'static str>,
+) -> Result<(), String> {
+    let state = app.state::<SettingsWindow>();
+    let mut load = state.0.lock().await;
+    if app.get_webview_window("main").is_none() {
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window("settings") {
+        if let Some(section) = open {
+            if load.ready {
+                return show_settings(&window, section);
+            }
+            load.requested = Some(section);
+        }
+        return Ok(());
+    }
+    *load = SettingsLoad {
+        ready: false,
+        requested: open,
+    };
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "settings",
+        WebviewUrl::App("index.html?view=settings".into()),
+    )
+    .title("Settings — Hilo")
+    .inner_size(1060.0, 760.0)
+    .min_inner_size(640.0, 480.0)
+    .resizable(true)
+    // Stay hidden until the page has mounted and an open was requested.
+    .focused(false)
+    .visible(false)
+    .center();
     // macOS: no header band; the traffic lights float over the page (see settings-window.ts).
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
-    builder.build().map_err(|error| error.to_string())?;
+    let window = builder.build().map_err(|error| error.to_string())?;
+    if app.get_webview_window("main").is_none() {
+        let _ = window.destroy();
+    }
     Ok(())
 }
 

@@ -74,7 +74,7 @@ describe("where a turn's time goes", () => {
     expect(tools.find((t) => t.id === "slow")?.durationMs).toBe(2500);
     expect(tools.find((t) => t.id === "quick")?.durationMs).toBe(1200);
     const shown = new ConversationView().elements(document, store.getState(), button, actions);
-    expect(shown[0]?.querySelector(".hilo-agent-card-time")?.textContent).toBe("2.5s");
+    expect(shown[0]?.querySelector(".hilo-agent-card-time")?.textContent).toBe("3s");
     // 2.2 - 1.0 = 1.2s here, so craft a really quick one:
     const quick = clocked();
     quick.at(0);

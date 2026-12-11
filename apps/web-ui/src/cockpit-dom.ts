@@ -21,7 +21,13 @@ import { createXtermView } from "./cockpit/terminal/xterm-view.js";
 import { JudgeController } from "./judge/controller.js";
 import type { JudgeHost } from "./judge/types.js";
 import { OnboardingModalController, createInitialOnboardingState } from "./onboarding/index.js";
-import { type AgentRegistryHost, SettingsPage, type SettingsSectionId } from "./settings/index.js";
+import {
+  type AgentRegistryHost,
+  type CloudHost,
+  SettingsPage,
+  type SettingsSectionId,
+  installPublish,
+} from "./settings/index.js";
 import { UiPreferences, browserStorage, watchTheme } from "./state/ui-preferences.js";
 import { readWorkMode, saveWorkMode, watchWorkMode } from "./state/work-mode.js";
 import type {
@@ -96,6 +102,7 @@ export interface CockpitDomControllerOptions {
   readonly agentHost?: AgentHost;
   readonly nativeChat?: NativeChatHost;
   /** The Judge (`LOT-015`): reviews of agent changes. Without it agent changes are never applied. */
+  readonly cloudHost?: CloudHost;
   readonly judgeHost?: JudgeHost;
   /** The ACP agent registry of the Settings screen. Without it there is no Settings button. */
   readonly agentRegistryHost?: AgentRegistryHost;
@@ -196,7 +203,11 @@ export class CockpitDomController {
     rootContainer.replaceChildren();
     this.titleBar = new TitleBar(doc, rootContainer, stores, () => this.inspector.openNewTab(true));
     this.settings = options.agentRegistryHost
-      ? new SettingsPage(doc, { agentRegistry: options.agentRegistryHost, preferences })
+      ? new SettingsPage(doc, {
+          agentRegistry: options.agentRegistryHost,
+          preferences,
+          ...(options.cloudHost ? { cloudHost: options.cloudHost } : {}),
+        })
       : null;
     this.activityBar = new ActivityBar(
       doc,
@@ -204,6 +215,8 @@ export class CockpitDomController {
       this.settings ? () => this.openSettings() : undefined,
       () => this.searchDialog.open(),
     );
+    if (options.cloudHost)
+      this.unsubscribers.push(installPublish(doc, this.activityBar.element, options.cloudHost));
     this.inspector = new Inspector(doc, {
       stores,
       editorView,

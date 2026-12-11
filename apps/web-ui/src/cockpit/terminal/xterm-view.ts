@@ -5,7 +5,6 @@ import type { TerminalView } from "./terminal-pane.js";
 
 /** xterm.js behind a terminal panel's `TerminalView`; same background as the other panels. */
 export function createXtermView(): TerminalView {
-  // xterm paints its own canvas and needs resolved CSS colors.
   const document = globalThis.document;
   const palette = document?.defaultView?.getComputedStyle(document.documentElement);
   // The Terminal page of Settings; each new terminal reads it.
@@ -18,21 +17,11 @@ export function createXtermView(): TerminalView {
       'Menlo, "SF Mono", Consolas, "Liberation Mono", monospace',
     fontSize: preferences.fontSizePx,
     scrollback: preferences.scrollback,
-    theme: {
-      background: palette?.getPropertyValue("--color-main").trim() || "#141414",
-      foreground: palette?.getPropertyValue("--color-content-text").trim() || "#f5f5f5",
-      cursor: palette?.getPropertyValue("--color-text-primary").trim() || "#f5f5f5",
-      cursorAccent: palette?.getPropertyValue("--color-main").trim() || "#141414",
-      selectionBackground: palette?.getPropertyValue("--color-selected").trim() || "#323231",
-      // The same thumb as the app's thin scrollbars (header tabs, file tree, chat).
-      scrollbarSliderBackground: "rgba(255, 255, 255, 0.32)",
-      scrollbarSliderHoverBackground: "rgba(255, 255, 255, 0.45)",
-      scrollbarSliderActiveBackground: "rgba(255, 255, 255, 0.55)",
-    },
   });
   const fit = new FitAddon();
   terminal.loadAddon(fit);
   let container: HTMLElement | null = null;
+  let themeObserver: MutationObserver | undefined;
 
   /**
    * Columns and rows that fill the container. The fit addon always keeps 14px free for a
@@ -72,7 +61,38 @@ export function createXtermView(): TerminalView {
     },
     open: (element) => {
       container = element;
+      const { documentElement: root, defaultView: win } = element.ownerDocument;
+      let appliedLight: boolean | undefined;
+      const updateTheme = () => {
+        const light = root.dataset.theme === "light";
+        if (light === appliedLight) return;
+        appliedLight = light;
+
+        // xterm needs resolved colors and repaints existing output when its theme changes.
+        const style = win?.getComputedStyle(root);
+        const color = (name: string, fallback: string) =>
+          style?.getPropertyValue(name).trim() || fallback;
+        const background = color("--color-main", light ? "#ffffff" : "#141414");
+        const cursor = color("--color-text-primary", light ? "#242422" : "#f5f5f5");
+        const thumb = light ? "0, 0, 0" : "255, 255, 255";
+        terminal.options.minimumContrastRatio = light ? 4.5 : 1;
+        terminal.options.theme = {
+          background,
+          foreground: color("--color-content-text", cursor),
+          cursor,
+          cursorAccent: background,
+          selectionBackground: color("--color-selected", light ? "#e8e8e5" : "#323231"),
+          scrollbarSliderBackground: `rgba(${thumb}, 0.32)`,
+          scrollbarSliderHoverBackground: `rgba(${thumb}, 0.45)`,
+          scrollbarSliderActiveBackground: `rgba(${thumb}, 0.55)`,
+        };
+      };
+      updateTheme();
       terminal.open(element);
+      if (win?.MutationObserver) {
+        themeObserver = new win.MutationObserver(updateTheme);
+        themeObserver.observe(root, { attributeFilter: ["data-theme"] });
+      }
     },
     write: (data) => terminal.write(data),
     onData: (listener) => {
@@ -89,6 +109,9 @@ export function createXtermView(): TerminalView {
       return `${terminal.cols}x${terminal.rows}` !== before;
     },
     focus: () => terminal.focus(),
-    dispose: () => terminal.dispose(),
+    dispose: () => {
+      themeObserver?.disconnect();
+      terminal.dispose();
+    },
   };
 }

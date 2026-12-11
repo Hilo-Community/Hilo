@@ -272,6 +272,7 @@ export const UI_STRINGS = {
     prompt: "Agent prompt",
     ask: "Ask the agent…",
     followUp: "Send follow-up",
+    jumpToBottom: "Jump to bottom",
     sandbox: "Read-only sandbox",
     sandboxHint: "Network and credentials are off; file writes become proposals for review.",
     pendingPrompt: "Reconnecting to the agent…",
@@ -282,6 +283,7 @@ export const UI_STRINGS = {
     reviewChanges: "Review",
     toolCall: "Tool call",
     proposedEdit: "Proposed edit",
+    proposalFailed: "Proposal failed",
     waitingPermission: "Waiting for permission",
     thinking: "Thinking…",
     thought: "Thought",
@@ -392,22 +394,17 @@ export const UI_STRINGS = {
     registryTitle: "ACP Registry",
     search: "Search agents",
     searchPlaceholder: "Search agents…",
-    filters: "Filter agents",
-    filterAll: "All",
-    filterInstalled: "Installed",
-    filterAvailable: "Not installed",
     loading: "Loading agents…",
     install: "Install",
     update: "Update",
     remove: "Remove",
     account: "Account",
-    unlink: "Unlink",
+    unlink: "Disconnect",
     installing: "Installing…",
     removing: "Removing…",
     retry: "Retry",
     savedCatalog: "The registry could not be reached; showing the catalog saved earlier.",
     emptySearch: "No agents match your search.",
-    emptyInstalled: "No agents installed yet. Choose All to install your first agent.",
     emptyAll: "No agents available. Retry to load the catalog.",
     notInstallable: "Cannot be installed here",
   },
@@ -426,7 +423,7 @@ export const uiText = {
   removeAgent: (name: string) => `Remove ${name}`,
   authenticateTo: (name: string) => `Authenticate to ${name}`,
   accountAgent: (name: string) => `Account ${name}`,
-  unlinkAgent: (name: string) => `Unlink ${name}`,
+  unlinkAgent: (name: string) => `Disconnect ${name}`,
   openAgent: (name: string) => `Open ${name}`,
   proposedDiff: (path: string) => `Read-only proposed diff for ${path}`,
   exitCode: (code: number) => `Exit code ${code}`,
@@ -442,7 +439,10 @@ export const uiText = {
   completedSteps: (count: number) => `Completed ${count} ${count === 1 ? "step" : "steps"}`,
   /** "Read 3 files, searched 2 times, ran 1 command". */
   workSummary: (
-    parts: readonly (readonly ["read" | "search" | "edit" | "fetch" | "run" | "other", number])[],
+    parts: readonly (readonly [
+      "read" | "search" | "edit" | "propose" | "proposalFailed" | "fetch" | "run" | "other",
+      number,
+    ])[],
   ) => {
     const plural = (count: number, one: string, many: string) =>
       `${count} ${count === 1 ? one : many}`;
@@ -454,6 +454,10 @@ export const uiText = {
           return `searched ${plural(count, "time", "times")}`;
         case "edit":
           return `edited ${plural(count, "file", "files")}`;
+        case "propose":
+          return `proposed ${plural(count, "edit", "edits")}`;
+        case "proposalFailed":
+          return count === 1 ? "proposal failed" : `${count} proposals failed`;
         case "fetch":
           return `fetched ${plural(count, "page", "pages")}`;
         case "run":

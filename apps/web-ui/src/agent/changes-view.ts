@@ -3,9 +3,16 @@ import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
 import { type DiffLine, diffLines } from "./diff.js";
 import type { ToolCard } from "./store.js";
 import { diffView } from "./tool-card-view.js";
+import { displayToolKind, isProposalEcho, toolDiffs } from "./tool-presentation.js";
 
-type DiffPreview = { lines: DiffLine[]; oldText: string; newText: string };
-const previews = new WeakMap<NonNullable<ToolCard["edit"]>, DiffPreview>();
+type DiffPreview = {
+  lines: DiffLine[];
+  oldText: string;
+  newText: string;
+  added: number;
+  removed: number;
+};
+const previews = new WeakMap<object, DiffPreview>();
 
 export interface FileChange {
   path: string;
@@ -18,24 +25,38 @@ export interface FileChange {
 export function fileChanges(tools: readonly ToolCard[]): FileChange[] {
   const files = new Map<string, FileChange>();
   for (const tool of tools) {
-    if (tool.kind !== "edit" && tool.kind !== "delete") continue;
+    if (isProposalEcho(tool)) continue;
+    const kind = displayToolKind(tool);
+    if (kind !== "edit" && kind !== "delete") continue;
     if (tool.status === "failed" || tool.status === "denied") continue;
-    const path = tool.edit?.path ?? tool.locations[0]?.path;
-    if (!path) continue;
-    const change = files.get(path) ?? { path, added: 0, removed: 0 };
-    if (tool.edit) {
-      let preview = previews.get(tool.edit);
-      if (!preview) {
-        const { oldText, newText } = tool.edit;
-        preview = { lines: diffLines(oldText, newText), oldText, newText };
-        previews.set(tool.edit, preview);
-      }
-      const { lines } = preview;
-      change.added = lines.filter((line) => line.kind === "+").length;
-      change.removed = lines.filter((line) => line.kind === "-").length;
-      change.preview = preview;
+    if (tool.status !== "done" && !tool.edit) continue;
+    const diffs = toolDiffs(tool);
+    const path = tool.locations[0]?.path;
+    if (!diffs.length && path && !files.has(path)) {
+      files.set(path, { path, added: 0, removed: 0 });
     }
-    files.set(path, change);
+    for (const file of diffs) {
+      const key = tool.diffs?.length ? file : (tool.edit ?? file);
+      let preview = previews.get(key);
+      if (!preview) {
+        const { oldText, newText } = file;
+        const lines = diffLines(oldText, newText);
+        preview = {
+          lines,
+          oldText,
+          newText,
+          added: lines.filter((line) => line.kind === "+").length,
+          removed: lines.filter((line) => line.kind === "-").length,
+        };
+        previews.set(key, preview);
+      }
+      files.set(file.path, {
+        path: file.path,
+        added: preview.added,
+        removed: preview.removed,
+        preview,
+      });
+    }
   }
   return [...files.values()];
 }

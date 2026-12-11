@@ -1,7 +1,6 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
 import { readAgentPreferences } from "../state/agent-preferences.js";
 import { ChatComposer } from "../ui/chat-composer.js";
-import type { FileChange } from "./changes-view.js";
 
 /** A note attached to the next message from outside the chat (a line of a reviewed change). */
 export interface ChatNote {
@@ -19,9 +18,9 @@ export interface ChatNote {
   readonly onOpen?: () => void;
 }
 import { ChatScroll } from "../ui/chat-scroll.js";
-import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import { authChoiceCard, authenticationCards } from "./auth-panel.js";
+import type { FileChange } from "./changes-view.js";
 import { ConversationView } from "./conversation-view.js";
 import { formatDuration } from "./duration.js";
 import { OptionBar } from "./option-bar.js";
@@ -65,15 +64,9 @@ export class AgentPanel {
   /** Notes that go out with the next message, in the order they were added. */
   private readonly notes = new Map<string, ChatNote>();
   private readonly start: HTMLButtonElement;
-  private readonly output: HTMLElement;
   private readonly recoveryView: RecoveryView;
-  /** The thin overlay scrollbar of the conversation, on the panel's right edge. */
-  private readonly scrollbar: ThinScrollbar;
-  /** Follows the answer as it is written, and brings a sent message to the top. */
   private readonly scroll: ChatScroll;
-  private readonly conversation = new ConversationView(undefined, undefined, () => {
-    this.scroll.setStreaming(this.store.getState().busy);
-  });
+  private readonly conversation = new ConversationView();
   private readonly error: HTMLElement;
   private readonly status: HTMLElement;
   private readonly busyMark: HTMLElement;
@@ -109,8 +102,8 @@ export class AgentPanel {
     this.element.setAttribute("aria-label", identity.name);
     this.start = this.button(UI_STRINGS.agent.retry, () => void this.begin());
     this.start.className = "hilo-agent-connect";
-    this.output = doc.createElement("div");
-    this.output.className = "hilo-agent-output";
+    this.scroll = new ChatScroll(doc);
+    const output = this.scroll.viewport;
     this.recoveryView = new RecoveryView(doc);
     // A file the agent mentions (`[App.jsx](<src/App.jsx:6>)`) opens in the editor at that line.
     const openReference = (event: Event) => {
@@ -131,9 +124,9 @@ export class AgentPanel {
         this.run(() => this.openLocation(path, line));
       }
     };
-    this.output.addEventListener("click", openReference);
+    output.addEventListener("click", openReference);
     // Text that acts as a link opens with Enter, as a link does.
-    this.output.addEventListener("keydown", (event) => {
+    output.addEventListener("keydown", (event) => {
       if (event.key === "Enter") openReference(event);
     });
     this.error = doc.createElement("p");
@@ -180,17 +173,12 @@ export class AgentPanel {
     this.signInBar.hidden = true;
     this.element.append(
       this.recoveryView.element,
-      this.output,
+      this.scroll.element,
       this.signInBar,
       this.status,
       this.composer.element,
       meta,
     );
-    this.scrollbar = attachThinScrollbar(this.element, this.output, "y", {
-      alignToScroller: true,
-      followContent: true,
-    });
-    this.scroll = new ChatScroll(this.output, { userMessages: 'article[data-role="user"]' });
     // Getting ready to type is the user's signal: connect in the background meanwhile, so a
     // restored chat answers its first message as fast as a live one.
     this.composer.element.addEventListener("focusin", () => this.activate());
@@ -264,6 +252,7 @@ export class AgentPanel {
   }
 
   private queueMessage(text: string): void {
+    this.scroll.goToEnd();
     this.queued = this.queued === null ? text : `${this.queued}\n\n${text}`;
     this.composer.clearText();
     const interrupt = () => this.run(() => this.handle?.cancel());
@@ -313,9 +302,8 @@ export class AgentPanel {
   /** Sends `text` as the next prompt, connecting (or reconnecting) first when needed. */
   private submit(text: string): void {
     if (this.pendingPrompt || this.store.getState().busy) return;
+    this.scroll.startTurn();
     this.pendingPrompt = text;
-    // Once the message is on screen it goes to the top, with room under it for the answer.
-    this.scroll.sending();
     if (this.store.getState().error || this.lost) void this.begin();
     else this.activate();
     this.sendPending();
@@ -447,7 +435,6 @@ export class AgentPanel {
   }
   private render(): void {
     const s = this.store.getState();
-    if (s.busy) this.scroll.setStreaming(true);
     this.renderControls(s);
     this.recoveryView.render(
       s.restoredProposals,
@@ -483,17 +470,23 @@ export class AgentPanel {
           }),
       },
     );
-    this.conversation.render(this.output, s, (label, click) => this.button(label, click), {
-      openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
-      ...(this.openReview ? { openReview: this.openReview } : {}),
-      answer: (id, allow) =>
-        this.run(async () => {
-          await this.handle?.answer(id, allow);
-          this.store.answered(id);
-        }),
-      retry: () => this.retry(),
-    });
-    this.scroll.setStreaming(s.busy || this.conversation.hasPendingReveal);
+    const prompt = this.conversation.render(
+      this.scroll.content,
+      s,
+      (label, click) => this.button(label, click),
+      {
+        openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
+        answer: (id, allow) =>
+          this.run(async () => {
+            await this.handle?.answer(id, allow);
+            this.store.answered(id);
+          }),
+        retry: () => this.retry(),
+        ...(this.openReview ? { openReview: this.openReview } : {}),
+      },
+    );
+    // History can be restored while a prompt is still waiting for the agent to connect.
+    this.scroll.rendered(prompt, this.pendingPrompt === null);
     this.renderSignIn(s);
     this.login.fit();
     this.openSignInPages();
@@ -596,6 +589,9 @@ export class AgentPanel {
   discard(): void {
     this.keeper?.discard();
   }
+  restoreScroll(): void {
+    this.scroll.restore();
+  }
   flushTranscript(): Promise<void> | undefined {
     if (!this.keeper) return;
     this.store.flush();
@@ -606,7 +602,6 @@ export class AgentPanel {
     void this.flushTranscript();
     clearInterval(this.tick);
     this.conversation.dispose();
-    this.scrollbar.destroy();
     this.scroll.destroy();
     this.options.close();
     this.login.dispose();

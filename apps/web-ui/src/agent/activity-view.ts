@@ -1,12 +1,22 @@
 import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
-import { formatDuration } from "./duration.js";
+import { wholeDuration } from "./duration.js";
+import { reconcileElements } from "./reconcile-elements.js";
 import type { TimelineRef, ToolCard } from "./store.js";
 import { CardView } from "./tool-card-view.js";
+import { displayToolKind, isProposalEcho } from "./tool-presentation.js";
 
 const CHANGE_KINDS = new Set(["edit", "delete", "move"]);
 
 /** What a step of work did, for the summary of its group ("Read 3 files, ran 1 command"). */
-export type WorkAction = "read" | "search" | "edit" | "fetch" | "run" | "other";
+export type WorkAction =
+  | "read"
+  | "search"
+  | "edit"
+  | "propose"
+  | "proposalFailed"
+  | "fetch"
+  | "run"
+  | "other";
 
 /** Shell commands that only show a file's content. */
 const READ_COMMANDS = new Set([
@@ -71,11 +81,12 @@ export function commandAction(command: string): "read" | "search" | "run" {
 }
 
 export function workAction(tool: ToolCard): WorkAction {
-  if (tool.kind === "read") return "read";
-  if (tool.kind === "search") return "search";
-  if (tool.kind === "fetch") return "fetch";
-  if (CHANGE_KINDS.has(tool.kind)) return "edit";
-  if (tool.kind === "execute") return tool.command ? commandAction(tool.command) : "run";
+  if (tool.edit) return "propose";
+  if (tool.kind === "propose_edit") return "proposalFailed";
+  const kind = displayToolKind(tool);
+  if (kind === "search" || kind === "read" || kind === "fetch") return kind;
+  if (CHANGE_KINDS.has(kind)) return "edit";
+  if (kind === "execute") return tool.command ? commandAction(tool.command) : "run";
   return "other";
 }
 
@@ -87,7 +98,9 @@ export function workSummary(tools: readonly ToolCard[]): string {
     counts.set(action, (counts.get(action) ?? 0) + 1);
   }
   return uiText.workSummary(
-    (["read", "search", "edit", "fetch", "run", "other"] as const).flatMap((action) => {
+    (
+      ["read", "search", "edit", "propose", "proposalFailed", "fetch", "run", "other"] as const
+    ).flatMap((action) => {
       const count = counts.get(action);
       return count ? [[action, count] as const] : [];
     }),
@@ -129,24 +142,52 @@ export function activityEntries(
         tools: item.type === "tool" ? [item.tool] : [],
       });
   };
-  for (const ref of timeline) {
+  const isLocationOnlyEcho = (tool: ToolCard, neighbor: TimelineRef | undefined): boolean => {
+    if (
+      tool.kind !== "edit" ||
+      tool.status !== "done" ||
+      tool.edit ||
+      tool.diffs?.length ||
+      tool.reason ||
+      tool.locations.length !== 1 ||
+      neighbor?.type !== "tool"
+    )
+      return false;
+    const proposal = tools.get(neighbor.id);
+    return proposal?.status === "done" && proposal.edit?.path === tool.locations[0]?.path;
+  };
+  const seenTools = new Set<string>();
+  for (const [index, ref] of timeline.entries()) {
     if (ref.type === "thought")
       if (grouping === "none") entries.push(ref);
       else add({ type: "thought", id: ref.id }, ref.id);
     else if (ref.type === "tool") {
       const tool = tools.get(ref.id);
-      if (!tool) continue;
+      if (!tool || seenTools.has(ref.id)) continue;
+      seenTools.add(ref.id);
+      // ACP can also report the MCP proposal as a separate, location-only edit.
+      if (
+        isLocationOnlyEcho(tool, timeline[index - 1]) ||
+        isLocationOnlyEcho(tool, timeline[index + 1])
+      )
+        continue;
       // Keep the internal review in session state, outside the visible conversation.
       if (tool.title.trim().toLowerCase() === "guardian review") continue;
-      // Edit proposals have their own review cards. The MCP attempts are internal.
-      if (!tool.edit && (tool.kind === "propose_edit" || tool.title === "mcp.hilo.propose_edit"))
+      // The relay supplies the proposal or its error, so the ACP echo adds no information.
+      if (isProposalEcho(tool)) continue;
+      if (
+        !tool.edit &&
+        tool.kind === "propose_edit" &&
+        tool.status !== "failed" &&
+        tool.status !== "denied"
+      )
         continue;
       // Hilo's MCP relay echoes each call the agent already reports under its own name
       // ("mcp.hilo.search_codebase"): only a refused one adds something, the reason.
       if (tool.kind === "query_local_mcp" && tool.status !== "denied" && tool.status !== "failed")
         continue;
       // Changes to files stay in view, as their own cards: they are what the user reviews.
-      const change = tool.edit || CHANGE_KINDS.has(tool.kind);
+      const change = tool.edit || CHANGE_KINDS.has(displayToolKind(tool));
       if (grouping === "none" || (change && grouping !== "all")) entries.push(ref);
       else add({ type: "tool", tool }, ref.id);
     } else entries.push(ref);
@@ -178,29 +219,6 @@ export function workDuration(
   }
   if (!known) return undefined;
   return (Number.isFinite(start) ? end - start : 0) + untimed;
-}
-
-/** "1s", "10s", "1m 05s": whole seconds, as a header reads. */
-function wholeDuration(ms: number): string {
-  return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : formatDuration(ms);
-}
-
-/** Reuse existing nodes so streaming does not reset disclosure focus or scroll. */
-export function reconcileElements(root: HTMLElement, children: HTMLElement[]): void {
-  const wanted = new Set(children);
-  for (const child of Array.from(root.children)) {
-    if (!wanted.has(child as HTMLElement)) child.remove();
-  }
-  let next = root.firstChild;
-  for (const child of children) {
-    if (child === next) next = next.nextSibling;
-    else root.insertBefore(child, next);
-  }
-  while (next) {
-    const following = next.nextSibling;
-    root.removeChild(next);
-    next = following;
-  }
 }
 
 /**

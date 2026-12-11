@@ -39,21 +39,19 @@ describe("the title an agent gives its session", () => {
 describe("a label longer than its room", () => {
   it("fades its cut edge, and stops fading once it fits", () => {
     const label = document.createElement("span");
+    const viewport = document.createElement("span");
     let width = 300;
     Object.defineProperty(label, "scrollWidth", { get: () => width });
-    Object.defineProperty(label, "clientWidth", { get: () => 120 });
-    const marquee = attachMarquee(label);
-    expect(label.classList.contains("hilo-marquee")).toBe(true);
-    expect(label.dataset.overflow).toBe("end");
-    // Scrolled to its end: the fade moves to the start.
-    Object.defineProperty(label, "scrollLeft", { value: 180, writable: true });
-    marquee.update();
-    label.scrollLeft = 180;
-    label.dispatchEvent(new Event("pointerleave"));
+    Object.defineProperty(viewport, "clientWidth", { get: () => 120 });
+    const marquee = attachMarquee(viewport, label);
+    expect(viewport.classList.contains("hilo-marquee")).toBe(true);
+    expect(viewport.dataset.overflow).toBe("end");
+    expect(viewport.style.getPropertyValue("--marquee-offset")).toBe("-180px");
     width = 100;
     marquee.update();
-    expect(label.dataset.overflow).toBeUndefined();
+    expect(viewport.dataset.overflow).toBeUndefined();
+    expect(viewport.style.getPropertyValue("--marquee-offset")).toBe("");
     marquee.destroy();
-    expect(label.classList.contains("hilo-marquee")).toBe(false);
+    expect(viewport.classList.contains("hilo-marquee")).toBe(false);
   });
 });

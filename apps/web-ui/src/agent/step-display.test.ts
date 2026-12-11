@@ -2,8 +2,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationView } from "./conversation-view.js";
 import { type AcpEvent, AgentStore } from "./store.js";
-import { toolLabel } from "./tool-card-view.js";
 import { toolDetails } from "./tool-details.js";
+import { toolPresentation } from "./tool-presentation.js";
 
 const button = (label: string) => {
   const b = document.createElement("button");
@@ -26,7 +26,7 @@ const text = (value: string) =>
 afterEach(() => vi.useRealTimers());
 
 describe("what each step of a turn shows", () => {
-  it("titles a command with what the agent says it is for, and keeps the command", () => {
+  it("labels a command with its structured input and retains the description", () => {
     const details = toolDetails({
       rawInput: { command: "A=src; sed -n 1,80p $A/a.ts", description: "  Read the\nstore  " },
     });
@@ -39,10 +39,11 @@ describe("what each step of a turn shows", () => {
       locations: [],
       ...details,
     };
-    expect(toolLabel(card)).toEqual({ verb: "", target: "Read the store" });
-    // Without a description, the command is still the title.
-    const { description: _, ...bare } = card;
-    expect(toolLabel(bare).target).toBe(card.command);
+    expect(toolPresentation(card)).toMatchObject({
+      verb: "Ran",
+      target: card.command,
+      detail: ["Read the store"],
+    });
   });
 
   it("says a command is being prepared until its input arrives", () => {
@@ -53,8 +54,8 @@ describe("what each step of a turn shows", () => {
       status: "pending" as const,
       locations: [],
     };
-    expect(toolLabel(card)).toEqual({ verb: "", target: "Preparing command…" });
-    expect(toolLabel({ ...card, command: "ls" }).target).toBe("ls");
+    expect(toolPresentation(card)).toMatchObject({ verb: "Preparing command…", target: "" });
+    expect(toolPresentation({ ...card, command: "ls" }).target).toBe("ls");
   });
 
   it("does not call a command done when it was moved to the background", () => {
@@ -68,7 +69,7 @@ describe("what each step of a turn shows", () => {
       ],
     });
     expect(details.background).toBe(true);
-    const label = toolLabel({
+    const label = toolPresentation({
       id: "t",
       kind: "execute",
       title: "cargo test",
@@ -77,7 +78,11 @@ describe("what each step of a turn shows", () => {
       description: "Run the tests",
       ...details,
     });
-    expect(label).toEqual({ verb: "In background", target: "Run the tests" });
+    expect(label).toMatchObject({
+      verb: "In background",
+      target: "cargo test",
+      detail: ["Run the tests"],
+    });
     expect(
       toolDetails({ content: [{ type: "content", content: { type: "text", text: "ok" } }] }),
     ).not.toHaveProperty("background");

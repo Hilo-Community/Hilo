@@ -425,8 +425,10 @@ describe("JudgeController (LOT-015)", () => {
     emit({ type: "verifying", agentId: 1, attempt: 1 });
     expect(banner.hidden).toBe(false);
     expect(banner.textContent).toContain("verifying attempt 1");
+    emit({ type: "firstVerdict", agentId: 1, attempt: 1, state: "ReviewYellow", elapsedMs: 342 });
+    expect(banner.textContent).toContain("first check passed (0.3 s). Verification continues");
     emit({ type: "firstVerdict", agentId: 1, attempt: 1, state: "FailedRed", elapsedMs: 412 });
-    expect(banner.textContent).toContain("✕ Failed on impacted tests (0.4 s)");
+    expect(banner.textContent).toContain("✕ Failed on the first check (0.4 s)");
     emit({
       type: "reviewReady",
       review: review({ reviewId: "foreign", workspaceRoot: "/other-workspace" }),
