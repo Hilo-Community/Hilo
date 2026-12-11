@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::connect(&config.database_url).await?;
 
     let aws_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .region(aws_config::Region::new(config.aws_region.clone()))
+        .region(aws_config::Region::new("auto"))
         .credentials_provider(aws_sdk_s3::config::Credentials::new(
             &config.r2_access_key_id,
             &config.r2_secret_access_key,
@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s3_client = aws_sdk_s3::Client::new(&aws_config);
 
     let handle = tokio::runtime::Handle::current();
-    let artifacts: Arc<dyn ArtifactStore> = Arc::new(R2ArtifactStore::new(
+    let artifacts = Arc::new(R2ArtifactStore::new(
         s3_client,
         config.r2_bucket.clone(),
         handle.clone(),
@@ -40,21 +40,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.cloudflare_api_token.clone(),
         config.r2_account_id.clone(),
         config.cloudflare_pages_project.clone(),
+        Arc::clone(&artifacts),
         handle.clone(),
     )?);
 
     // `publish_deployments` ledger, scoped per tenant at call time by `AppState::new`'s factory.
     let ledger_pool = pool.clone();
-    let ledger_factory: Arc<dyn Fn(String) -> Box<dyn DeploymentLedger> + Send + Sync> =
-        Arc::new(move |tenant_id: String| {
+    let ledger_factory: Arc<cloud_service::state::LedgerFactory> =
+        Arc::new(move |tenant_id, user_id| {
             Box::new(cloud_service::db::PostgresDeploymentLedger::new(
                 ledger_pool.clone(),
                 handle.clone(),
                 tenant_id,
+                user_id,
             )) as Box<dyn DeploymentLedger>
         });
 
-    let app_state = AppState::new(pool.clone(), artifacts, pages, ledger_factory);
+    let artifacts: Arc<dyn ArtifactStore> = artifacts;
+    let app_state = AppState::new(pool.clone(), artifacts, pages, ledger_factory)
+        .with_publish_tenant(config.publish_tenant_id);
 
     let oidc = OidcClient::discover(
         &config.oidc_issuer_url,
