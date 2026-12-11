@@ -550,6 +550,10 @@
     margin: 0;
     color: var(--color-text-muted);
   }
+  .hilo-inline-completion > div:empty,
+  .hilo-inline-completion > p:empty {
+    display: none;
+  }
   .hilo-inline-completion code {
     display: block;
     width: fit-content;
