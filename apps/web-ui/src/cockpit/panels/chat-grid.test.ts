@@ -44,6 +44,53 @@ async function addSessionFromMenu(root: HTMLElement): Promise<void> {
 }
 
 describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
+  it("shows a terminal agent's title and icon across the cockpit", () => {
+    const rootContainer = document.createElement("div");
+    document.body.appendChild(rootContainer);
+    const stores = createCockpitStoreBundle();
+    stores.setProjectPath("/projects/Hilo");
+    const chatId = stores.createChat({ kind: "terminal", title: "Terminal 2" });
+    if (!chatId) throw new Error("Could not create the terminal");
+    const editorView = new HiloEditorView({
+      initialDocumentId: "main.ts",
+      initialContent: "",
+      ipcChannel: new InMemoryBinaryHostBridge(),
+    });
+    const controller = new CockpitDomController({ rootContainer, stores, editorView });
+    try {
+      const panelTitle = rootContainer.querySelector(
+        `[data-chat-id="${chatId}"] .hilo-chat-cell-title`,
+      );
+      expect(panelTitle?.querySelector(".hilo-chat-cell-title-icon")?.hasAttribute("hidden")).toBe(
+        true,
+      );
+      stores.setTerminalAgentStatus(chatId, "codex", true);
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Codex");
+      stores.setTerminalAgentStatus(chatId, "codex", true, "Revisar el editor");
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Revisar el editor");
+      expect(panelTitle?.querySelector(".hilo-chat-cell-title-icon svg")).not.toBeNull();
+      expect(
+        rootContainer.querySelector(".hilo-header-tab[aria-selected='true']")?.textContent,
+      ).toContain("Revisar el editor");
+      expect(rootContainer.querySelector(".sidebar-sessions")?.textContent).toContain(
+        "Revisar el editor",
+      );
+      stores.setTerminalAgentStatus(chatId, "claude", false, "Ajustar el panel");
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Ajustar el panel");
+      stores.renameChat(chatId, "Mi terminal");
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Mi terminal");
+      stores.setTerminalAgentStatus(chatId, null, false);
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Mi terminal");
+      expect(panelTitle?.querySelector(".hilo-chat-cell-title-icon")?.hasAttribute("hidden")).toBe(
+        true,
+      );
+    } finally {
+      controller.destroy();
+      editorView.destroy();
+      rootContainer.remove();
+    }
+  });
+
   it("keeps work groups separate when changing project folders", () => {
     const stores = createCockpitStoreBundle();
     stores.setProjectPath("/projects/one");

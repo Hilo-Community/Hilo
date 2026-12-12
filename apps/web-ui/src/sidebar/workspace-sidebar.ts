@@ -1,5 +1,9 @@
 import { NewPanelMenu } from "../cockpit/panels/new-panel-menu.js";
-import { sessionIcon, sessionStatusDot } from "../cockpit/panels/session-presentation.js";
+import {
+  sessionIcon,
+  sessionStatusDot,
+  sessionTitle,
+} from "../cockpit/panels/session-presentation.js";
 import type { AgentRegistryHost } from "../settings/agent-registry.js";
 import { type WorkGroup, listProjects } from "../state/workspace-navigation.js";
 import type {
@@ -768,7 +772,7 @@ export class WorkspaceSidebar {
           }
           row.setIcon(sessionIcon(chat));
           row.setStatusDot(sessionStatusDot(chat));
-          row.update(chat.title, groupActive && chatState.activeChatId === id);
+          row.update(sessionTitle(chat), groupActive && chatState.activeChatId === id);
           row.setSubtitle(
             chat.lastActiveAt === undefined ? null : relativeTime(chat.lastActiveAt, now),
           );

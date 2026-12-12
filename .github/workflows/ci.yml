@@ -155,7 +155,11 @@ jobs:
       - name: Run Cargo workspace tests
         id: workspace-tests
         if: runner.os != 'Windows'
-        run: cargo test --workspace --no-fail-fast -- --skip blocking_judge_loop_reports_red_then_green_within_the_retry_cap
+        run: >-
+          cargo test --workspace --no-fail-fast --
+          --skip blocking_judge_loop_reports_red_then_green_within_the_retry_cap
+          --skip blocking_mcp_200_calls_p95_under_20ms
+          --skip blocking_a_component_that_crashes_or_logs_an_error_on_mount_is_rejected
 
       # The Judge's two-second budget measures real processes. Run it after the rest of
       # the suite so other Cargo test executables cannot compete for the runner.
@@ -164,6 +168,20 @@ jobs:
         run: >-
           cargo test --package judge-orchestrator --test lot015_judge
           blocking_judge_loop_reports_red_then_green_within_the_retry_cap -- --exact
+
+      # These also measure real subprocesses. Parallel cases in their test binaries can
+      # contend for CPU on hosted runners, including during Node's preview startup.
+      - name: Check the MCP round-trip budget in isolation
+        if: ${{ !cancelled() && (steps.workspace-tests.outcome == 'success' || steps.workspace-tests.outcome == 'failure') }}
+        run: >-
+          cargo test --package context-engine --test lot009_mcp
+          blocking_mcp_200_calls_p95_under_20ms -- --exact --nocapture
+
+      - name: Check clean rendering and preview failures in isolation
+        if: ${{ !cancelled() && (steps.workspace-tests.outcome == 'success' || steps.workspace-tests.outcome == 'failure') }}
+        run: >-
+          cargo test --package judge-orchestrator --test lot016_preview
+          blocking_a_component_that_crashes_or_logs_an_error_on_mount_is_rejected -- --exact
 
       # Build using the runner's credentials so Cargo can write to its cache. Only the test
       # executables need a standard-user token for AppContainer's temporary directory ownership.

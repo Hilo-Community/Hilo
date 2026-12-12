@@ -99,11 +99,17 @@ export function createSessionStatusActions(ctx: StoreContext): SessionStatusActi
       });
     },
 
-    setTerminalAgentStatus(chatId: string, agentId: string | null, busy: boolean): void {
+    setTerminalAgentStatus(
+      chatId: string,
+      agentId: string | null,
+      busy: boolean,
+      title?: string | null,
+    ): void {
       zone3.setState((prev) => {
         const target = prev.chats.find((c) => c.chatId === chatId);
         if (!target || target.kind !== "terminal") return prev;
         const sameAgent = (target.detectedAgentId ?? null) === agentId;
+        const agentTitle = agentId ? title?.replace(/\s+/g, " ").trim() || undefined : undefined;
         // Set by a busy → idle turn end; kept while the same agent stays idle and unseen;
         // dropped as soon as it works again, exits, or another agent takes the terminal.
         const finished =
@@ -113,6 +119,7 @@ export function createSessionStatusActions(ctx: StoreContext): SessionStatusActi
           (target.detectedAgentBusy === true || target.detectedAgentFinished === true);
         const unchanged =
           sameAgent &&
+          target.detectedAgentTitle === agentTitle &&
           (target.detectedAgentBusy ?? false) === busy &&
           (target.detectedAgentFinished ?? false) === finished;
         if (unchanged) return prev;
@@ -123,6 +130,7 @@ export function createSessionStatusActions(ctx: StoreContext): SessionStatusActi
               ? {
                   ...c,
                   detectedAgentId: agentId ?? undefined,
+                  detectedAgentTitle: agentTitle,
                   detectedAgentBusy: busy,
                   detectedAgentFinished: finished,
                 }
