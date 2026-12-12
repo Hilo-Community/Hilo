@@ -1,3 +1,4 @@
+import type { TerminalAgentStatus } from "@hilo/web-ui";
 import { describe, expect, it } from "vitest";
 import {
   type AgentStatusChannel,
@@ -26,7 +27,7 @@ describe("terminal over a Tauri channel", () => {
     );
     const output: string[] = [];
     let exits = 0;
-    const agentStatuses: Array<{ agentId: string | null; busy: boolean }> = [];
+    const agentStatuses: TerminalAgentStatus[] = [];
     const handle = await host.open(
       { cols: 90, rows: 20 },
       (bytes) => output.push(new TextDecoder().decode(bytes)),
@@ -40,11 +41,13 @@ describe("terminal over a Tauri channel", () => {
       { cols: 90, rows: 20, output: channel, agentStatus: agentStatusChannel },
     ]);
 
-    (agentStatusChannel as unknown as AgentStatusChannel).onmessage({
+    const status = {
       agentId: "codex",
       busy: true,
-    });
-    expect(agentStatuses).toEqual([{ agentId: "codex", busy: true }]);
+      title: "Revisar el editor",
+    };
+    (agentStatusChannel as unknown as AgentStatusChannel).onmessage(status);
+    expect(agentStatuses).toEqual([status]);
 
     const send = (text: string) =>
       (channel as unknown as RawChannel).onmessage(
@@ -54,8 +57,10 @@ describe("terminal over a Tauri channel", () => {
     send("world");
     send("");
     send("");
+    (agentStatusChannel as unknown as AgentStatusChannel).onmessage(status);
     expect(output).toEqual(["hello ", "world"]);
     expect(exits).toBe(1);
+    expect(agentStatuses).toEqual([status]);
 
     handle.write("ls\r");
     handle.resize(100, 40);

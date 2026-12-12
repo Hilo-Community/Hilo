@@ -102,6 +102,7 @@ pub async fn terminal_open_command(
             let payload = serde_json::json!({
                 "agentId": status.agent_id,
                 "busy": status.busy,
+                "title": status.title,
             })
             .to_string();
             let _ = agent_status.send(InvokeResponseBody::Json(payload));

@@ -18,6 +18,7 @@ export interface TerminalHandle {
 export interface TerminalAgentStatus {
   readonly agentId: string | null;
   readonly busy: boolean;
+  readonly title?: string | null;
 }
 
 /**
@@ -124,6 +125,7 @@ export class TerminalPane {
           if (this.view !== view) return;
           this.handle = null;
           this.status.textContent = UI_STRINGS.terminal.exited;
+          this.onAgentStatus?.({ agentId: null, busy: false });
           this.onRunningChange?.(false);
         },
         (status) => {

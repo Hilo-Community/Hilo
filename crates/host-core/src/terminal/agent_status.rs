@@ -334,6 +334,11 @@ fn spawn_agent_status_poller(
 ) {
     std::thread::spawn(move || {
         let mut last = TerminalAgentStatus::default();
+        let project = claude_hooks
+            .workspace_root
+            .file_name()
+            .and_then(|name| name.to_str());
+        let mut last_foreground = None;
         // Checked on Claude Code's first sighting, at most once per session.
         let mut claude_hooks_checked = false;
         loop {
@@ -342,12 +347,15 @@ fn spawn_agent_status_poller(
             }
             let detected = foreground_pgid_of(&master)
                 .filter(|pgid| *pgid as u32 != shell_pid)
-                .and_then(process_name)
-                .and_then(|name| known_agent_binary(&name));
-            if detected != last.agent_id.as_deref() {
+                .and_then(|pid| Some((pid, known_agent_binary(&process_name(pid)?)?)));
+            if detected.is_none() || (last_foreground.is_some() && detected != last_foreground) {
+                // Discard shell titles and titles from the previous agent, keeping the startup
+                // title that a newly detected agent may have sent between polls.
+                lock(&observed.title).reset();
+            }
+            if detected != last_foreground {
                 // Another agent process (or none): what the previous one reported is stale, and
                 // the Enter that launched it was typed to the shell, not to the agent.
-                lock(&observed.title).reset();
                 observed.submitted.clear();
                 if let Some(registration) = &claude_hooks.registration {
                     registration.forget();
@@ -355,7 +363,7 @@ fn spawn_agent_status_poller(
             }
             let current = match detected {
                 None => TerminalAgentStatus::default(),
-                Some(agent) => {
+                Some((_, agent)) => {
                     if agent == "claude"
                         && !claude_hooks_checked
                         && claude_hooks.registration.is_some()
@@ -366,8 +374,16 @@ fn spawn_agent_status_poller(
                         claude_hooks_checked = true;
                         install_claude_hooks(&claude_hooks.workspace_root);
                     }
-                    let previously_busy = last.agent_id.as_deref() == Some(agent) && last.busy;
-                    let title_busy = busy_from_title(&lock(&observed.title));
+                    let same_process = detected == last_foreground;
+                    let previously_busy = same_process && last.busy;
+                    let (title_busy, title) = {
+                        let tracker = lock(&observed.title);
+                        let title = tracker
+                            .latest()
+                            .and_then(|title| osc_title::conversation_title(agent, title, project))
+                            .map(str::to_owned);
+                        (busy_from_title(&tracker), title)
+                    };
                     let busy = match title_busy {
                         Some(busy) => busy && observed.submitted.at_idle_title(),
                         None if agent == "claude" => {
@@ -386,9 +402,11 @@ fn spawn_agent_status_poller(
                     TerminalAgentStatus {
                         agent_id: Some(agent.to_string()),
                         busy,
+                        title,
                     }
                 }
             };
+            last_foreground = detected;
             if current != last {
                 status_sink(current.clone());
                 last = current;
