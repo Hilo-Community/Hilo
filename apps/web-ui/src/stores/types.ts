@@ -132,6 +132,8 @@ export interface CockpitTerminalSession extends SessionBase {
   readonly running?: boolean;
   /** A recognized agent CLI (e.g. "codex") typed by hand into this shell, or `undefined`. */
   readonly detectedAgentId?: string | undefined;
+  /** The conversation title reported by the running CLI. */
+  readonly detectedAgentTitle?: string | undefined;
   /** Whether `detectedAgentId` looks busy right now. Meaningless while `detectedAgentId` is unset. */
   readonly detectedAgentBusy?: boolean;
   /**
@@ -267,7 +269,12 @@ export interface CockpitStoreBundle extends WorkspaceNavigationActions {
   /** Mirrors `TerminalPane.isRunning()` onto the shared session so chrome can show it. */
   setTerminalRunning(chatId: string, running: boolean): void;
   /** Mirrors a terminal's `TerminalAgentStatus` (a recognized agent CLI typed into its shell). */
-  setTerminalAgentStatus(chatId: string, agentId: string | null, busy: boolean): void;
+  setTerminalAgentStatus(
+    chatId: string,
+    agentId: string | null,
+    busy: boolean,
+    title?: string | null,
+  ): void;
 }
 
 export interface CockpitStoreOptions {

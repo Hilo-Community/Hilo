@@ -9,7 +9,7 @@ export interface RawChannel {
 
 /** A Tauri `Channel` carrying parsed JSON agent-status messages. */
 export interface AgentStatusChannel {
-  onmessage: (message: { agentId: string | null; busy: boolean }) => void;
+  onmessage: (message: TerminalAgentStatus) => void;
 }
 
 /**
@@ -37,10 +37,7 @@ export function createTauriTerminalHost(
       };
       const agentStatus = createAgentStatusChannel();
       agentStatus.onmessage = (message) => {
-        onAgentStatus?.({
-          agentId: message.agentId,
-          busy: message.busy,
-        } satisfies TerminalAgentStatus);
+        if (!exited) onAgentStatus?.(message);
       };
       const id = await invoke<number>("terminal_open_command", {
         cols: size.cols,

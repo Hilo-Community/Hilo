@@ -78,6 +78,7 @@ pub type TerminalSink = Arc<dyn Fn(TerminalEvent) + Send + Sync>;
 pub struct TerminalAgentStatus {
     pub agent_id: Option<String>,
     pub busy: bool,
+    pub title: Option<String>,
 }
 
 pub type TerminalStatusSink = Arc<dyn Fn(TerminalAgentStatus) + Send + Sync>;

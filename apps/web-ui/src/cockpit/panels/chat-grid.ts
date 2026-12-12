@@ -45,7 +45,7 @@ import {
   settingsShortcutLabel,
   shortcutLabel,
 } from "./panel-shortcuts.js";
-import { sessionIcon, sessionStatusDot } from "./session-presentation.js";
+import { sessionIcon, sessionStatusDot, sessionTitle } from "./session-presentation.js";
 
 /** The part of an agent panel's state its sidebar/tab badge follows. */
 function badgeInputs(state: AgentState): AgentBadgeInputs {
@@ -465,10 +465,11 @@ export class ChatGrid {
       .filter((chat) => chat.kind === "terminal" || !chat.panelHidden);
     const specs = chats.map((chat): HeaderTabSpec => {
       const token = HILO_DESIGN_TOKENS[chat.validationState];
+      const title = sessionTitle(chat);
       return {
         key: chat.chatId,
-        label: sessionDisplayTitle(chat.title),
-        title: chat.kind === "terminal" ? chat.title : `${chat.title} · ${chat.modelName}`,
+        label: sessionDisplayTitle(title),
+        title: chat.kind === "terminal" ? title : `${title} · ${chat.modelName}`,
         icon: tabIcon(chat, token.icon),
         statusDot: sessionStatusDot(chat),
         selected: !this.settingsActive && chat.chatId === z3.activeChatId,
@@ -658,6 +659,19 @@ export class ChatGrid {
       cell = this.createCell(chat.chatId, chat.kind === "terminal" ? "terminal" : "agent");
       this.cells.set(chat.chatId, cell);
     }
+    const title = sessionTitle(chat);
+    const mark = chat.kind === "terminal" && !chat.detectedAgentId ? "" : (sessionIcon(chat) ?? "");
+    if (cell.titleIcon.innerHTML !== mark) cell.titleIcon.innerHTML = mark;
+    cell.titleIcon.hidden = mark === "";
+    const statusDot = mark || chat.kind === "agent" ? sessionStatusDot(chat) : null;
+    cell.titleStatusDot.hidden = !statusDot;
+    if (statusDot) {
+      cell.titleStatusDot.dataset.status = statusDot;
+      cell.titleStatusDot.innerHTML = statusDot === "running" ? SPINNER_ICON : "";
+    } else {
+      delete cell.titleStatusDot.dataset.status;
+      cell.titleStatusDot.innerHTML = "";
+    }
     if (chat.kind === "terminal") {
       let pane = this.panes.get(chat.chatId);
       if (!pane && this.terminals) {
@@ -666,15 +680,22 @@ export class ChatGrid {
           this.terminals.host,
           this.terminals.createView,
           (running) => this.stores.setTerminalRunning(chat.chatId, running),
-          (status) => this.stores.setTerminalAgentStatus(chat.chatId, status.agentId, status.busy),
+          (status) =>
+            this.stores.setTerminalAgentStatus(
+              chat.chatId,
+              status.agentId,
+              status.busy,
+              status.title,
+            ),
         );
         this.panes.set(chat.chatId, pane);
       }
       if (pane && pane.element.parentElement !== cell.el) cell.el.append(pane.element);
       cell.el.dataset.kind = "terminal";
       cell.el.dataset.active = String(active);
-      cell.el.setAttribute("aria-label", chat.title);
-      if (cell.titleText.textContent !== chat.title) cell.titleText.textContent = chat.title;
+      cell.el.setAttribute("aria-label", title);
+      if (cell.titleText.textContent !== title) cell.titleText.textContent = title;
+      cell.titleText.title = title;
       return cell.el;
     }
     const token = HILO_DESIGN_TOKENS[chat.validationState];
@@ -725,18 +746,6 @@ export class ChatGrid {
     const plainTitle = sessionDisplayTitle(chat.title);
     if (cell.titleText.textContent !== plainTitle) cell.titleText.textContent = plainTitle;
     cell.titleText.title = headerText;
-    const mark = sessionIcon(chat) ?? "";
-    if (cell.titleIcon.innerHTML !== mark) cell.titleIcon.innerHTML = mark;
-    cell.titleIcon.hidden = mark === "";
-    const statusDot = sessionStatusDot(chat);
-    cell.titleStatusDot.hidden = !statusDot;
-    if (statusDot) {
-      cell.titleStatusDot.dataset.status = statusDot;
-      cell.titleStatusDot.innerHTML = statusDot === "running" ? SPINNER_ICON : "";
-    } else {
-      delete cell.titleStatusDot.dataset.status;
-      cell.titleStatusDot.innerHTML = "";
-    }
     if (!chat.agentId || !this.agents) {
       const transcript = this.transcript(chat.chatId);
       const thread = transcript.scroll.element;
