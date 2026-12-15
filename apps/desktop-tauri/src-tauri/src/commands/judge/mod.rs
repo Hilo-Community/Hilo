@@ -183,6 +183,10 @@ impl JudgeState {
         }
     }
 
+    pub(crate) fn authority(&self) -> Arc<HostAuthority> {
+        Arc::clone(&self.authority)
+    }
+
     pub(crate) fn set_sink(&self, sink: JudgeSink) {
         if let Ok(mut slot) = self.sink.lock() {
             *slot = Some(sink);

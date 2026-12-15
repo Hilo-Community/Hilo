@@ -30,6 +30,8 @@ coverage/
 
 # Local documentation and design notes stay private.
 /docs/
+.claude/
+/package/
 
 # Downloaded developer tools (scripts/fetch-js-debug.mjs), verified by pinned SHA-256
 /tools/
