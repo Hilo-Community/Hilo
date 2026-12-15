@@ -126,10 +126,11 @@ impl TerminalAutoJudge {
             crate::commands::agent::session_start_now(),
             self.turn_seq
         );
-        if let Ok(cp) =
-            self.checkpoints
-                .create_checkpoint(&task_id, host_core::CheckpointKind::BeforeAgent, &[])
-        {
+        if let Ok(cp) = self.checkpoints.create_checkpoint(
+            &task_id,
+            host_core::CheckpointKind::BeforeAgent,
+            &[],
+        ) {
             self.baseline_task = Some((task_id, cp.seq));
         }
     }
@@ -147,12 +148,7 @@ impl TerminalAutoJudge {
         };
         let diffs = self
             .checkpoints
-            .diff_workspace_since(
-                &task_id,
-                seq,
-                &[],
-                judge_orchestrator::acp::MAX_FILE_BYTES,
-            )
+            .diff_workspace_since(&task_id, seq, &[], judge_orchestrator::acp::MAX_FILE_BYTES)
             .unwrap_or_default();
         let _ = self.checkpoints.discard_task(&task_id);
         // Advance the baseline immediately so the next turn starts from a settled pre-turn state.
@@ -247,7 +243,9 @@ pub async fn terminal_open_command(
                 .lock()
                 .map(|guard| {
                     let (is_busy, has_agent, tracker) = &*guard;
-                    !*is_busy && *has_agent && tracker.as_ref().is_some_and(|t| t.baseline_task.is_none())
+                    !*is_busy
+                        && *has_agent
+                        && tracker.as_ref().is_some_and(|t| t.baseline_task.is_none())
                 })
                 .unwrap_or(false);
             if should_snapshot {

@@ -289,9 +289,10 @@ fn evaluate_and_register_terminal_proposals(
     }
 
     let agent_id = 0;
-    state
-        .judge
-        .emit(JudgeEvent::Verifying { agent_id, attempt: 1 });
+    state.judge.emit(JudgeEvent::Verifying {
+        agent_id,
+        attempt: 1,
+    });
     let outcome = match pipeline(state, gate).and_then(|judge_pipeline| {
         judge_pipeline
             .evaluate_changeset(

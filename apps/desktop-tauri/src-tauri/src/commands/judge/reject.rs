@@ -3,10 +3,7 @@
 
 use super::*;
 
-fn restore_disk_file(
-    gate: &WorkspaceTrustGate,
-    file: &ReviewFile,
-) -> Result<bool, String> {
+fn restore_disk_file(gate: &WorkspaceTrustGate, file: &ReviewFile) -> Result<bool, String> {
     gate.authorize(host_core::GatedCapability::WorkspaceLocalBinary)
         .map_err(|error| error.to_string())?;
     let root = gate.workspace_root();
@@ -21,8 +18,8 @@ fn restore_disk_file(
     // Only revert when the disk still holds the agent's exact `proposed_text`, so a later user
     // edit on disk is never overwritten silently.
     if file.base_text.is_empty() && !file.proposed_text.is_empty() {
-        let resolved =
-            sandbox_runner::PathGuard::verify_within_worktree(root, &candidate).map_err(|e| e.to_string())?;
+        let resolved = sandbox_runner::PathGuard::verify_within_worktree(root, &candidate)
+            .map_err(|e| e.to_string())?;
         if resolved == candidate
             && std::fs::read_to_string(&candidate).is_ok_and(|now| now == file.proposed_text)
         {
@@ -35,8 +32,8 @@ fn restore_disk_file(
         return Ok(false);
     };
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let resolved_parent =
-        sandbox_runner::PathGuard::verify_within_worktree(root, parent).map_err(|e| e.to_string())?;
+    let resolved_parent = sandbox_runner::PathGuard::verify_within_worktree(root, parent)
+        .map_err(|e| e.to_string())?;
     if resolved_parent != parent {
         return Ok(false);
     }
