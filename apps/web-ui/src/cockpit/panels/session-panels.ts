@@ -22,6 +22,7 @@ export interface AgentPanelServices {
   readonly host: AgentHost;
   openLocation(path: string, line: number): Promise<void>;
   openReview?(chatId: string, changes: readonly FileChange[]): boolean;
+  hasPendingReview?(chatId: string, changes: readonly FileChange[]): boolean;
 }
 
 /** The part of an agent panel's state its sidebar/tab badge follows. */
@@ -144,6 +145,8 @@ export class SessionPanels {
         },
         mentionPaths: (query) => this.mentionPaths(cwd, query),
         openReview: (changes) => this.agents?.openReview?.(chat.chatId, changes) ?? false,
+        hasPendingReview: (changes) =>
+          this.agents?.hasPendingReview?.(chat.chatId, changes) ?? false,
       });
       this.agentsById.set(chat.chatId, pane);
       this.subscriptions.set(

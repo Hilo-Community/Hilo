@@ -21,6 +21,7 @@ export interface AgentAccountStatus {
   knownProfile: boolean;
   runtimeNotes?: string[];
   netguardCanStart?: boolean;
+  codexAccountAvailable?: boolean;
 }
 export interface AgentAccountHost {
   status(agentId: string): Promise<AgentAccountStatus>;
@@ -303,8 +304,9 @@ export class AgentAccountPanel {
         modeSummary.textContent = `Selected mode: Host-mediated API key${providerSuffix}.`;
         break;
       case "account":
-        modeSummary.textContent =
-          "Selected mode: Provider account — forward HTTP CONNECT proxy is disabled; save an API key or switch to Offline mode.";
+        modeSummary.textContent = status.codexAccountAvailable
+          ? "Selected mode: ChatGPT account. Open Codex to sign in with a device code."
+          : "Selected mode: Provider account is unavailable for this agent. Select API key or Offline.";
         break;
       case "auto":
         modeSummary.textContent = `Selected mode: Automatic${providerSuffix}.`;
@@ -365,18 +367,23 @@ export class AgentAccountPanel {
       auto: "Automatic",
       offline: "Offline",
       apiKey: "API key",
-      account: "Provider account",
+      account: status.codexAccountAvailable ? "ChatGPT account" : "Provider account",
     }[status.preferences.mode];
     const picker = new Picker<string>(doc, {
       label: "Network mode",
       labelId: modeSummary.id,
       current,
-      values: ["Automatic", "Offline"],
+      values: status.codexAccountAvailable
+        ? ["Automatic", "ChatGPT account", "Offline"]
+        : ["Automatic", "Offline"],
       onChoose: (value) => {
         this.run(async () => {
+          let mode: AccountPreferences["mode"] = "auto";
+          if (value === "Offline") mode = "offline";
+          if (value === "ChatGPT account") mode = "account";
           try {
             await savePreferences({
-              mode: value === "Offline" ? "offline" : "auto",
+              mode,
               methodId: null,
             });
           } catch (error) {

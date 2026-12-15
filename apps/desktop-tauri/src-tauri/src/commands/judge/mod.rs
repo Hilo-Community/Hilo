@@ -29,6 +29,7 @@ use crate::state::DesktopAppState;
 mod accept;
 mod agent_view;
 mod evaluate;
+mod patch;
 mod reject;
 mod review;
 mod states;
@@ -38,6 +39,7 @@ mod tests;
 pub(crate) use accept::*;
 pub(crate) use agent_view::*;
 pub(crate) use evaluate::*;
+pub(crate) use patch::{review_terminal_disk_diffs, review_terminal_patch};
 pub(crate) use reject::*;
 pub(crate) use review::*;
 pub(crate) use states::*;
@@ -62,6 +64,7 @@ pub(crate) struct ProposalCycleMeta {
 /// Proposals of an agent since its last verification, and its correction loop.
 #[derive(Default)]
 struct Cycle {
+    workspace_root: Option<PathBuf>,
     /// The chat the agent runs in (its pending changes are that chat's).
     chat: Option<String>,
     /// The agent's copy of the project. It reads files there, so the Host writes the chat's
@@ -153,6 +156,8 @@ impl JudgeState {
             review_id: summary.review_id,
             workspace_root: summary.workspace_root,
             chat: summary.chat_id,
+            terminal_patch: summary.terminal_patch,
+            applied_on_disk: review.applied_on_disk,
             files: summary.files,
             attempts: summary.attempts,
         };

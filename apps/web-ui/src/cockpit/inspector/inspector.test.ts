@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { HiloEditorView, InMemoryBinaryHostBridge } from "@hilo/editor-cm6";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChangesView } from "../../agent/changes-view.js";
 import { CockpitDomController, createCockpitStoreBundle } from "../../index.js";
+import type { JudgeController } from "../../judge/controller.js";
+import type { JudgeEvent, JudgeReview } from "../../judge/types.js";
 import type { Inspector } from "./inspector.js";
 
 describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
@@ -163,38 +166,90 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     expect(rootContainer.querySelector(".hilo-zone-4-changes-empty")?.hasAttribute("hidden")).toBe(
       true,
     );
-    const inspector = (controller as unknown as { inspector: Inspector }).inspector;
-    inspector.showTurnReview(
-      [
-        {
-          path: "src/other.ts",
-          added: 1,
-          removed: 1,
-          preview: {
-            oldText: "old",
-            newText: "new",
-            added: 1,
-            removed: 1,
-            lines: [
-              { kind: "-", text: "old" },
-              { kind: "+", text: "new" },
-            ],
-          },
-        },
-      ],
-      "GitHub Copilot",
-    );
-    const turnReview = rootContainer.querySelector(".hilo-zone-4-turn-review");
-    expect(turnReview?.querySelector("h3")?.textContent).toBe("other.ts · GitHub Copilot");
-    expect(turnReview?.querySelector("h3")?.title).toBe("src/other.ts");
-    expect(turnReview?.querySelector('[data-kind="+"]')?.textContent).toContain("new");
-    expect(turnReview?.closest(".hilo-zone-4-review-host")?.hasAttribute("hidden")).toBe(false);
-    editorTab?.click();
-    expect(turnReview?.isConnected).toBe(false);
     expect(editorView.getStoreSnapshot().mountCount).toBe(1);
     controller.destroy();
     editorView.destroy();
     rootContainer.remove();
+  });
+
+  it("keeps historical diffs in the chat without replacing pending Judge changes", async () => {
+    const rootContainer = document.createElement("div");
+    document.body.append(rootContainer);
+    const editorView = new HiloEditorView({
+      initialDocumentId: "src/main.ts",
+      initialContent: "",
+      ipcChannel: new InMemoryBinaryHostBridge(),
+    });
+    let emit: ((event: JudgeEvent) => void) | undefined;
+    const controller = new CockpitDomController({
+      rootContainer,
+      stores: createCockpitStoreBundle(),
+      editorView,
+      judgeHost: {
+        listen: async (listener) => {
+          emit = listener;
+          return () => {};
+        },
+        reviews: async () => [],
+        accept: vi.fn(),
+        reject: vi.fn(),
+        rejectFile: vi.fn(),
+        adjust: vi.fn(),
+        documentStates: async () => [],
+      },
+    });
+    try {
+      const { judge } = controller as unknown as { judge: JudgeController };
+      const file = { path: "src/main.ts", base_text: "old", proposed_text: "new" };
+      const changes = [
+        {
+          path: file.path,
+          added: 1,
+          removed: 1,
+          preview: { oldText: "old", newText: "new", added: 1, removed: 1, lines: [] },
+        },
+      ];
+      const review: JudgeReview = {
+        reviewId: "review-1",
+        chatId: "chat-1",
+        agentId: 1,
+        verdict: "ReviewYellow",
+        attempts: 1,
+        status: "Pending",
+        stopped: null,
+        files: [file],
+        steps: [],
+        diagnostics: [],
+        preview: null,
+      };
+      if (!emit) throw new Error("Missing Judge listener");
+      emit({ type: "reviewReady", review });
+      expect(judge.openChatReview("chat-1", changes)).toBe(true);
+      const tab = rootContainer.querySelector('[data-review-tab="true"]');
+      expect(tab?.textContent).toBe("Changes 1");
+      const accept = rootContainer.querySelector(".hilo-judge-file-accept");
+      expect(accept).not.toBeNull();
+
+      const turn = new ChangesView(document);
+      const historical = turn.update(
+        changes,
+        vi.fn(),
+        (files) => judge.openChatReview("other-chat", files),
+        (files) => judge.hasChatReview("other-chat", files),
+      );
+      rootContainer.append(historical);
+      const viewDiff = historical.querySelector<HTMLButtonElement>(".hilo-agent-review");
+      expect(viewDiff?.textContent).toBe("View diff");
+      viewDiff?.click();
+      expect(historical.querySelector(".hilo-agent-diff")).not.toBeNull();
+      expect(tab?.textContent).toBe("Changes 1");
+      expect(tab?.getAttribute("aria-selected")).toBe("true");
+      expect(accept?.closest(".hilo-zone-4-review-host")?.hasAttribute("hidden")).toBe(false);
+    } finally {
+      controller.destroy();
+      editorView.destroy();
+      rootContainer.remove();
+    }
   });
 
   it("keeps opened files as header tabs and closes them with the x", () => {

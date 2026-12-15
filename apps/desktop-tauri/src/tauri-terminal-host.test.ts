@@ -64,10 +64,12 @@ describe("terminal over a Tauri channel", () => {
 
     handle.write("ls\r");
     handle.resize(100, 40);
+    await handle.reviewPatch?.("git patch");
     handle.close();
     expect(calls.slice(1)).toEqual([
       ["terminal_write_command", { id: 7, data: "ls\r" }],
       ["terminal_resize_command", { id: 7, cols: 100, rows: 40 }],
+      ["terminal_review_patch_command", { id: 7, patch: "git patch" }],
       ["terminal_close_command", { id: 7 }],
     ]);
   });

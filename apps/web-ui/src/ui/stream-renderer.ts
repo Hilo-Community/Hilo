@@ -1,4 +1,4 @@
-import type { CockpitChatMessage, Zone3MultiChatState } from "../stores/index.js";
+import type { CockpitChatMessage, SessionsState } from "../stores/index.js";
 import type { AtomicStore } from "../stores/index.js";
 import { enhanceCodeBlocks } from "./code-blocks.js";
 import { renderMarkdownBlock } from "./markdown.js";
@@ -231,7 +231,7 @@ interface PendingChatStreamBuffer {
  * and guaranteeing `0` re-renders on `Zone2` (file tree) and `Zone4` (CodeMirror 6 inspector).
  */
 export class FrameBatchedStreamRenderer {
-  private readonly zone3Store: AtomicStore<Zone3MultiChatState>;
+  private readonly sessionsStore: AtomicStore<SessionsState>;
   private readonly scheduleFrame: FrameScheduler;
   private readonly pendingTokenBuffers = new Map<string, PendingChatStreamBuffer>();
   private readonly pendingTerminalLogs = new Map<string, string[]>();
@@ -242,10 +242,10 @@ export class FrameBatchedStreamRenderer {
   private totalIngestedLogLines = 0;
 
   constructor(
-    zone3Store: AtomicStore<Zone3MultiChatState>,
+    sessionsStore: AtomicStore<SessionsState>,
     scheduleFrame: FrameScheduler = defaultFrameScheduler,
   ) {
-    this.zone3Store = zone3Store;
+    this.sessionsStore = sessionsStore;
     this.scheduleFrame = scheduleFrame;
   }
 
@@ -299,7 +299,7 @@ export class FrameBatchedStreamRenderer {
     this.pendingTerminalLogs.clear();
     this.flushCount += 1;
 
-    this.zone3Store.setState((prev) => {
+    this.sessionsStore.setState((prev) => {
       const nextMessagesByChat: Record<string, readonly CockpitChatMessage[]> = {
         ...prev.messagesByChatId,
       };

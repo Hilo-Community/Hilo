@@ -211,6 +211,19 @@ impl Session {
             .filter(|url| url.len() <= 8192)
             .ok_or_else(|| bad("invalid elicitation URL"))?
             .to_owned();
+        let issuer = self
+            .base_spec
+            .env
+            .get(std::ffi::OsStr::new("CODEX_APP_SERVER_LOGIN_ISSUER"))
+            .and_then(|value| value.to_str());
+        // Codex constructs the browser verification page from the local issuer.
+        // Show only the canonical HTTPS page, never the loopback session token.
+        let local_verification = issuer.map(|issuer| format!("{issuer}/codex/device"));
+        let url = if local_verification.as_deref() == Some(url.as_str()) {
+            "https://auth.openai.com/codex/device".to_owned()
+        } else {
+            url
+        };
         auth::browser_url(&self.credentials, &url)?;
         let elicitation_id = params["elicitationId"]
             .as_str()
@@ -229,6 +242,12 @@ impl Session {
             .filter(|text| text.len() <= MAX_TEXT_BYTES)
             .ok_or_else(|| bad("invalid elicitation message"))?
             .to_owned();
+        let text = if let (Some(local), Some(issuer)) = (local_verification, issuer) {
+            text.replace(&local, "https://auth.openai.com/codex/device")
+                .replace(issuer, "https://auth.openai.com")
+        } else {
+            text
+        };
         self.connection.bind_elicitation(&elicitation_id)?;
         self.elicitation_urls
             .lock()

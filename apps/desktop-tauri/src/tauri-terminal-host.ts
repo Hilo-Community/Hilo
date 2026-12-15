@@ -46,6 +46,7 @@ export function createTauriTerminalHost(
         agentStatus,
       });
       return {
+        reviewPatch: (patch) => invoke<void>("terminal_review_patch_command", { id, patch }),
         write: (data) => void invoke("terminal_write_command", { id, data }).catch(() => undefined),
         resize: (cols, rows) =>
           void invoke("terminal_resize_command", { id, cols, rows }).catch(() => undefined),

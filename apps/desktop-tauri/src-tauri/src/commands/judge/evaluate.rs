@@ -71,6 +71,7 @@ pub(super) fn supersede(
     let mut closed = Vec::new();
     for (id, review) in inner.reviews.iter_mut() {
         if review.status != ReviewStatus::Pending
+            || review.gate.workspace_root() != new_review.gate.workspace_root()
             || !owned_by(review, new_review.agent_id, new_review.chat.as_deref())
         {
             continue;
@@ -259,12 +260,15 @@ pub(super) fn evaluate(
     let review = Review {
         agent_id,
         chat,
+        terminal_patch: false,
+        applied_on_disk: false,
         gate: gate.clone(),
         change,
         steps: outcome.steps,
         status: ReviewStatus::Pending,
         stopped,
         preview: outcome.preview,
+        invalidated: false,
         accepted: BTreeSet::new(),
     };
     let summary = review.summary();
@@ -311,12 +315,15 @@ pub(crate) fn register_restored_review(
     let review = Review {
         agent_id: 0,
         chat: None,
+        terminal_patch: false,
+        applied_on_disk: false,
         gate,
         change,
         steps,
         status: ReviewStatus::Pending,
         stopped: None,
         preview,
+        invalidated: false,
         accepted: BTreeSet::new(),
     };
     let summary = review.summary();

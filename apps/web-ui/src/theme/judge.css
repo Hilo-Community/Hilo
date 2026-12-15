@@ -169,6 +169,9 @@
   padding: 4px;
   color: var(--color-text-secondary);
 }
+.hilo-judge-review .hilo-judge-file-header button[hidden] {
+  display: none;
+}
 .hilo-judge-review .hilo-judge-file-header .hilo-judge-file-toggle {
   flex: 1;
   min-width: 0;
@@ -405,13 +408,11 @@
   width: 14px;
   height: 14px;
   margin-top: 2px;
-  border-radius: 999px;
-  color: #422006;
-  background: #eab308;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 14px;
-  text-align: center;
+  color: #eab308;
+  font-size: 14px;
+}
+.hilo-judge-file-note-icon svg {
+  display: block;
 }
 .hilo-judge-file-note-text {
   min-width: 0;

@@ -2,6 +2,7 @@ import type { JudgeStepKind } from "./types.js";
 
 export const JUDGE_STRINGS = {
   panel: "Change review",
+  terminalPatch: "Terminal agent",
   verifying: (attempt: number) => `Judge: verifying attempt ${attempt}…`,
   firstVerdict: (label: string, seconds: string) =>
     `Judge: ${label} on the first check (${seconds} s)`,
@@ -47,6 +48,7 @@ export const JUDGE_STRINGS = {
   previewFrame: "Rendered preview (static snapshot, no script)",
   a11yTree: "Accessibility tree",
   acceptFile: (path: string) => `Accept ${path}`,
+  acceptBatch: (count: number) => `Accept ${count} files`,
   rejectFile: (path: string) => `Reject ${path}`,
   commentOnLine: (line: number) => `Ask the agent to change line ${line}`,
   lineLabel: (line: number) => `Line ${line}`,

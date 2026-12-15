@@ -52,6 +52,8 @@ const ICON_SEND =
   '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 12.5v-9M4 7.5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_OPEN =
   '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 12.5l9-9M5.5 3.5h7v7" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_ALERT =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" aria-hidden="true"><path d="M0 0h24v24H0z" fill="none"/><path fill="currentColor" fill-rule="evenodd" d="M12 1C5.925 1 1 5.925 1 12s4.925 11 11 11s11-4.925 11-11S18.075 1 12 1m1 6a1 1 0 1 0-2 0v6a1 1 0 1 0 2 0zm0 9.5a1 1 0 1 0-2 0v.5a1 1 0 1 0 2 0z" clip-rule="evenodd"/></svg>';
 
 type Conflict = Extract<AcceptResponse, { type: "conflict" }>;
 
@@ -64,6 +66,7 @@ interface FileSection {
   readonly source: HTMLElement;
   readonly stats: HTMLElement;
   readonly accept: HTMLButtonElement;
+  readonly acceptBatch: HTMLButtonElement;
   readonly reject: HTMLButtonElement;
   readonly open: HTMLButtonElement;
   readonly viewport: HTMLElement;
@@ -169,7 +172,6 @@ export class JudgeReviewPanel {
       this.sections.set(section.key, section);
       group.insertBefore(section.element, next);
     }
-    this.refreshGroups();
     this.refreshChanges();
     if (!this.selected || !this.fileChanges.has(this.selected)) {
       this.markSelected(this.firstPending()?.path ?? "");
@@ -181,7 +183,6 @@ export class JudgeReviewPanel {
   removeReview(reviewId: string): void {
     if (!this.reviewsById.delete(reviewId)) return;
     this.removeSections(reviewId);
-    this.refreshGroups();
     this.refreshChanges();
     if (!this.fileChanges.has(this.selected)) this.markSelected(this.firstPending()?.path ?? "");
     this.render();
@@ -190,6 +191,11 @@ export class JudgeReviewPanel {
   /** The section of a file, as shown (for the tree and the tests). */
   fileElement(path: string): HTMLElement | null {
     return this.firstPending(path)?.element ?? this.find(path)?.element ?? null;
+  }
+
+  hasPendingFile(path: string, reviewId: string): boolean {
+    const section = this.sections.get(sectionKey(reviewId, path));
+    return section !== undefined && section.state !== "accepted";
   }
 
   /** Brings a file of the review into view. False when the file has nothing left to review. */
@@ -231,6 +237,35 @@ export class JudgeReviewPanel {
     return element;
   }
 
+  private overlapWarnings(section: FileSection, review: JudgeReview): string[] {
+    const own = review.symbolAnchors?.[section.path];
+    if (!Array.isArray(own) || section.state !== "pending") return [];
+    const names = new Set(own);
+    const warnings: string[] = [];
+    for (const other of this.reviewsById.values()) {
+      if (
+        other.workspaceRoot !== review.workspaceRoot ||
+        other.reviewId === review.reviewId ||
+        (review.chatId && review.chatId === other.chatId)
+      )
+        continue;
+      const anchors = other.symbolAnchors?.[section.path];
+      if (
+        !Array.isArray(anchors) ||
+        this.sections.get(sectionKey(other.reviewId, section.path))?.state !== "pending"
+      )
+        continue;
+      const peer =
+        (other.chatId && (this.actions.chatTitle?.(other.chatId) || other.chatId)) ||
+        other.reviewId;
+      const shared = anchors.filter((name) => name && names.has(name));
+      if (shared.length) warnings.push(`⚠ AST conflict with ${peer} (${shared.join(", ")})`);
+      else if (names.has("") || anchors.includes(""))
+        warnings.push(`⚠ Possible file overlap with ${peer}`);
+    }
+    return warnings;
+  }
+
   /** Drops empty groups and updates the chat name shown alongside each file. */
   private refreshGroups(): void {
     for (const [chatId, group] of this.groups) {
@@ -239,11 +274,15 @@ export class JudgeReviewPanel {
       this.groups.delete(chatId);
     }
     for (const section of this.sections.values()) {
-      const chatId = this.reviewsById.get(section.reviewId)?.chatId;
-      const title = chatId ? this.actions.chatTitle?.(chatId) : undefined;
-      const suffix = title ? ` · ${title}` : "";
+      const review = this.reviewsById.get(section.reviewId);
+      const chatTitle = review?.chatId ? this.actions.chatTitle?.(review.chatId) : undefined;
+      const title = review?.terminalPatch ? JUDGE_STRINGS.terminalPatch : chatTitle;
+      const labels = title ? [title] : [];
+      if (review?.verdict === "StaleOrange") labels.push("⟳ Needs revalidation");
+      if (review) labels.push(...this.overlapWarnings(section, review));
+      const suffix = labels.length ? ` · ${labels.join(" · ")}` : "";
       section.source.textContent = suffix;
-      section.source.hidden = !title;
+      section.source.hidden = !suffix;
       section.toggle.title = section.path + suffix;
       section.toggle.setAttribute("aria-label", JUDGE_STRINGS.toggleFile(section.path) + suffix);
     }
@@ -307,6 +346,10 @@ export class JudgeReviewPanel {
     accept.innerHTML = ICON_ACCEPT;
     accept.setAttribute("aria-label", JUDGE_STRINGS.acceptFile(path));
     accept.title = JUDGE_STRINGS.acceptFile(path);
+    const acceptBatch = this.button("hilo-judge-file-batch", "", () => {
+      void this.acceptSections(this.pendingSections(review.reviewId));
+    });
+    acceptBatch.hidden = true;
     const reject = this.button("hilo-judge-file-reject", "", () => {
       void this.rejectSection(section);
     });
@@ -318,7 +361,7 @@ export class JudgeReviewPanel {
     open.setAttribute("aria-label", JUDGE_STRINGS.openFile(path));
     open.title = JUDGE_STRINGS.openFile(path);
     open.hidden = !this.actions.openFile;
-    header.append(toggle, stats, reject, accept, open);
+    header.append(toggle, stats, acceptBatch, reject, accept, open);
     const section: FileSection = {
       key: sectionKey(review.reviewId, path),
       reviewId: review.reviewId,
@@ -328,6 +371,7 @@ export class JudgeReviewPanel {
       source,
       stats,
       accept,
+      acceptBatch,
       reject,
       open,
       viewport: this.el("div", "hilo-judge-diff-viewport"),
@@ -342,10 +386,9 @@ export class JudgeReviewPanel {
       list.setAttribute("aria-label", JUDGE_STRINGS.uncheckedNotes);
       for (const message of notes) {
         const note = this.el("p", "hilo-judge-file-note");
-        note.append(
-          this.el("span", "hilo-judge-file-note-icon", "!"),
-          this.el("span", "hilo-judge-file-note-text", message),
-        );
+        const icon = this.el("span", "hilo-judge-file-note-icon");
+        icon.innerHTML = ICON_ALERT;
+        note.append(icon, this.el("span", "hilo-judge-file-note-text", message));
         list.append(note);
       }
       element.append(list);
@@ -360,7 +403,7 @@ export class JudgeReviewPanel {
   /** (Re)draws the diff of a file: the proposal, or what the user has now in a conflict. */
   private drawDiff(section: FileSection, review = this.reviewsById.get(section.reviewId)): void {
     const file = review?.files.find((entry) => entry.path === section.path);
-    const commentable = review !== undefined;
+    const commentable = review !== undefined && !review.terminalPatch;
     const { element, stats } = renderReviewDiff(
       this.doc,
       {
@@ -405,7 +448,6 @@ export class JudgeReviewPanel {
       section.scrollbar?.destroy();
       section.element.remove();
       this.sections.delete(section.key);
-      this.refreshGroups();
       this.refreshChanges();
       if (!this.fileChanges.has(this.selected)) this.markSelected(this.firstPending()?.path ?? "");
       this.actions.fileChanged?.();
@@ -533,35 +575,45 @@ export class JudgeReviewPanel {
     return card;
   }
 
+  private pendingSections(reviewId: string): FileSection[] {
+    return [...this.sections.values()].filter(
+      (section) => section.reviewId === reviewId && section.state === "pending",
+    );
+  }
+
   private async acceptSections(sections: readonly FileSection[]): Promise<void> {
     if (sections.length === 0) return;
     await this.run(async () => {
-      for (const section of sections) {
-        const review = this.reviewsById.get(section.reviewId);
-        if (!review || this.sections.get(section.key) !== section) continue;
-        this.status.textContent = JUDGE_STRINGS.accepting;
-        const outcome = await this.actions.accept(section.path, review);
-        this.status.textContent = "";
-        if (outcome.type === "conflict") {
-          section.state = "conflict";
-          section.conflict = outcome;
-          section.element.dataset.state = "conflict";
-          this.drawDiff(section);
-          break;
+      try {
+        for (const section of sections) {
+          const review = this.reviewsById.get(section.reviewId);
+          if (!review || this.sections.get(section.key) !== section) break;
+          this.status.textContent = JUDGE_STRINGS.accepting;
+          const outcome = await this.actions.accept(section.path, review);
+          this.status.textContent = "";
+          if (outcome.type === "conflict") {
+            section.state = "conflict";
+            section.conflict = outcome;
+            section.element.dataset.state = "conflict";
+            this.drawDiff(section);
+            break;
+          }
+          if (outcome.type === "moved") {
+            this.status.textContent = JUDGE_STRINGS.moved;
+            break;
+          }
+          section.state = "accepted";
+          section.element.dataset.state = "accepted";
+          section.accept.setAttribute("aria-label", JUDGE_STRINGS.acceptedFile(section.path));
+          section.accept.title = JUDGE_STRINGS.acceptedFile(section.path);
+          this.setExpanded(section, false);
         }
-        if (outcome.type === "moved") {
-          this.status.textContent = JUDGE_STRINGS.moved;
-          break;
-        }
-        section.state = "accepted";
-        section.element.dataset.state = "accepted";
-        section.accept.setAttribute("aria-label", JUDGE_STRINGS.acceptedFile(section.path));
-        section.accept.title = JUDGE_STRINGS.acceptedFile(section.path);
-        this.setExpanded(section, false);
+      } finally {
+        this.refreshChanges();
+        if (!this.fileChanges.has(this.selected))
+          this.markSelected(this.firstPending()?.path ?? "");
+        this.actions.fileChanged?.();
       }
-      this.refreshChanges();
-      if (!this.fileChanges.has(this.selected)) this.markSelected(this.firstPending()?.path ?? "");
-      this.actions.fileChanged?.();
     });
   }
 
@@ -580,11 +632,24 @@ export class JudgeReviewPanel {
   }
 
   private render(): void {
+    this.refreshGroups();
+    const pendingByReview = new Map<string, { first: FileSection; count: number }>();
+    for (const section of this.sections.values()) {
+      if (section.state !== "pending") continue;
+      const batch = pendingByReview.get(section.reviewId);
+      if (batch) batch.count += 1;
+      else pendingByReview.set(section.reviewId, { first: section, count: 1 });
+    }
     const conflicts = [...this.sections.values()].some((s) => s.state === "conflict");
     this.conflictNotice.hidden = !conflicts;
     this.element.dataset.conflict = String(conflicts);
     for (const section of this.sections.values()) {
       section.accept.disabled = this.busy || section.state !== "pending";
+      const batch = pendingByReview.get(section.reviewId);
+      const showBatch = batch !== undefined && batch.count > 1 && batch.first === section;
+      section.acceptBatch.hidden = !showBatch;
+      section.acceptBatch.disabled = this.busy;
+      if (showBatch) section.acceptBatch.textContent = JUDGE_STRINGS.acceptBatch(batch.count);
       section.reject.disabled = this.busy || section.state === "accepted";
     }
   }

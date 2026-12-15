@@ -355,3 +355,19 @@ describe("LOT-014 — local AI completion settings", () => {
     panel.destroy();
   });
 });
+
+it("keeps llama-server independent from Ollama install and removal", async () => {
+  const id = "llama.cpp/server";
+  const { panel } = mount(
+    status({
+      settings: { enabled: true, modelId: id },
+      activeModel: id,
+      ollamaRunning: false,
+      models: [{ id, name: "llama.cpp", installed: false, fitsInMemory: true }],
+    }),
+  );
+  await settle();
+  expect(panel.element.textContent).toContain("Start llama-server");
+  expect(panel.element.querySelector('[data-action="install-model"]')).toBeNull();
+  panel.destroy();
+});

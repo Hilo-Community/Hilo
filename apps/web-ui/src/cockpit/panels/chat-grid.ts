@@ -370,6 +370,10 @@ export class ChatGrid {
     );
   }
 
+  refreshReviewActions(): void {
+    for (const pane of this.sessionPanels.agentsById.values()) pane.refreshReviewActions();
+  }
+
   /** Attaches a note to the next message of the specified chat, or the active chat if omitted. */
   attachToAgent(
     note: ChatNote,

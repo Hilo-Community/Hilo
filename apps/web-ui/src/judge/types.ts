@@ -42,7 +42,10 @@ export interface JudgeReview {
   readonly workspaceRoot?: string;
   /** The chat whose agent proposed the change (one pending change per file and chat). */
   readonly chatId?: string | null;
+  readonly terminalPatch?: boolean;
   readonly agentId: number;
+  /** Empty symbol names denote file-wide edits without a narrower AST anchor. */
+  readonly symbolAnchors?: Readonly<Record<string, readonly string[]>>;
   readonly verdict: HiloValidationState;
   readonly attempts: number;
   readonly status: ReviewStatus;
@@ -81,6 +84,7 @@ export type JudgeEvent =
   | { readonly type: "retrying"; readonly agentId: number; readonly attempt: number }
   | { readonly type: "reviewReady"; readonly review: JudgeReview }
   | { readonly type: "reviewClosed"; readonly reviewId: string; readonly status: ReviewStatus }
+  | { readonly type: "diskFilesChanged"; readonly paths: readonly string[] }
   | { readonly type: "error"; readonly agentId: number; readonly reason: string }
   | {
       readonly type: "states";

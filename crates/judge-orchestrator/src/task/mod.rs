@@ -9,8 +9,10 @@
 //!
 //! An external action is recorded as an *intent* before it starts and resolved after it ends.
 //! A worker that takes over a task with an unresolved intent cannot tell whether the action
-//! happened, so the task moves to `NeedsReconciliation` and nothing retries it: a human settles
-//! each such intent first ([`TaskStateRepository::reconcile`]).
+//! happened. On restart, the repository closes interrupted ACP provider transfers on known routes
+//! as failed with an unknown upstream outcome. Other unresolved actions still move the task to
+//! `NeedsReconciliation` for a human to settle ([`TaskStateRepository::reconcile`]).
+//! Recovery never retries an action.
 
 mod budget;
 mod error;

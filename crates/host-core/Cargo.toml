@@ -26,6 +26,7 @@ portable-pty = "=0.9.0"
 
 # Git checkpoints (LOT-011). No network features; libgit2 built from source. See DEPENDENCIES.md.
 git2 = { version = "=0.21.0", default-features = false, features = ["vendored-libgit2"] }
+tempfile.workspace = true
 # Copy-on-Write task worktrees (LOT-011). See DEPENDENCIES.md.
 reflink-copy = { version = "=0.1.30", default-features = false }
 # Agent hook listener session tokens. Same pinned version already reviewed for agent-gateway and
@@ -51,4 +52,3 @@ sandbox-windows.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-tempfile.workspace = true

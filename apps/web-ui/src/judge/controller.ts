@@ -29,6 +29,8 @@ export interface JudgeControllerOptions {
   readonly revealFile?: (path: string) => void;
   /** Shows a project file in the editor. */
   readonly openFile: (path: string) => Promise<void>;
+  /** Reloads files from disk when a terminal agent edit was rolled back or updated externally. */
+  readonly reloadDiskFiles?: (paths: readonly string[]) => Promise<void>;
   readonly activeFile?: () => string;
   readonly workspaceRoot?: () => string;
 }
@@ -99,7 +101,22 @@ export class JudgeController {
   /** Opens the pending proposal represented by a chat's turn summary. */
   openChatReview(chatId: string, changes: readonly FileChange[]): boolean {
     const panel = this.panel;
-    if (!panel) return false;
+    const match = this.findChatReview(chatId, changes);
+    if (!panel || !match) return false;
+    this.options.showReview(panel.element, panel, true);
+    return panel.selectFile(match.path, match.reviewId);
+  }
+
+  hasChatReview(chatId: string, changes: readonly FileChange[]): boolean {
+    return this.findChatReview(chatId, changes) !== undefined;
+  }
+
+  private findChatReview(
+    chatId: string,
+    changes: readonly FileChange[],
+  ): { path: string; reviewId: string } | undefined {
+    const panel = this.panel;
+    if (!panel) return;
     for (const change of changes) {
       const preview = change.preview;
       if (!preview) continue;
@@ -108,12 +125,11 @@ export class JudgeController {
         const matchingFile = review.files.some(
           (file) => file.path === change.path && file.proposed_text === preview.newText,
         );
-        if (!matchingFile) continue;
-        this.options.showReview(panel.element, panel, true);
-        if (panel.selectFile(change.path, review.reviewId)) return true;
+        if (matchingFile && panel.hasPendingFile(change.path, review.reviewId)) {
+          return { path: change.path, reviewId: review.reviewId };
+        }
       }
     }
-    return false;
   }
 
   workspaceChanged(): void {
@@ -177,16 +193,22 @@ export class JudgeController {
       case "error":
         this.setBanner(event.reason);
         break;
-      case "reviewReady":
+      case "reviewReady": {
+        const openPatch =
+          event.review.terminalPatch === true && !this.reviews.has(event.review.reviewId);
         this.reviews.set(event.review.reviewId, event.review);
         if (!this.inWorkspace(event.review)) break;
-        this.openReview(event.review.reviewId, false);
+        this.openReview(event.review.reviewId, openPatch);
         break;
+      }
       case "reviewClosed":
         this.reviews.delete(event.reviewId);
         this.panel?.removeReview(event.reviewId);
         if (this.panel?.isEmpty) this.closePanel();
         else this.options.refreshReviewMarks?.();
+        break;
+      case "diskFilesChanged":
+        void this.options.reloadDiskFiles?.(event.paths);
         break;
       case "states": {
         const snapshot = this.options.editorView.getStoreSnapshot();
@@ -242,6 +264,7 @@ export class JudgeController {
     await this.options.openFile(path);
     // The Host plans on its revision; an edit still on its way to it means planning again.
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      await this.options.editorView.waitForDocumentSync();
       const snapshot = this.options.editorView.getStoreSnapshot();
       if (snapshot.documentId !== path || !this.inWorkspace(review)) return { type: "moved" };
       const response = await this.options.host.accept(
@@ -261,6 +284,7 @@ export class JudgeController {
           response.taskId,
         )
       ) {
+        await this.options.editorView.waitForDocumentSync();
         return response;
       }
       await new Promise((resolve) => setTimeout(resolve, 20));

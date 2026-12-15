@@ -1,3 +1,4 @@
+import { snippet as insertSnippet } from "@codemirror/autocomplete";
 import { history } from "@codemirror/commands";
 
 import {
@@ -42,7 +43,7 @@ import {
   diagnosticsFromBatch,
   setSourceDiagnosticsEffect,
 } from "./diagnostics.js";
-import { createEditorState } from "./editor-state.js";
+import { createEditorState, documentExtensions, largeFileMode } from "./editor-state.js";
 import {
   DEFAULT_HILO_CM6_THEME,
   type DeclarativeVsixTheme,
@@ -58,7 +59,7 @@ import {
   type LanguageFeatureProvider,
   type NavigateToLocation,
 } from "./language-features.js";
-import { createLezerHighlightingExtensions, detectLanguageFromPath } from "./languages.js";
+import { detectLanguageFromPath } from "./languages.js";
 import {
   type Cm6TranslatedKeybinding,
   type DeclarativeVsixBundle,
@@ -66,7 +67,6 @@ import {
   KEYMAP_PRESET_BINDINGS,
   type KeymapPresetId,
   createKeymapExtension,
-  renderSnippetTemplate,
 } from "./onboarding-vsix.js";
 
 const documentSwitchAnnotation = Annotation.define<boolean>();
@@ -122,6 +122,7 @@ export class HiloEditorView {
   private pendingSaveWaiters: Array<() => void> = [];
   private lastAckSnapshot: EditorSnapshot | null = null;
   private lastIpcError: string | null = null;
+  private latestIpcOperation: Promise<void> | void = undefined;
   private droppedStaleIpcPackets = 0;
   private discardedStaleDiagnostics = 0;
   private readonly revisionHistory = new RevisionHistory();
@@ -157,12 +158,14 @@ export class HiloEditorView {
   private readonly themeCompartment = new Compartment();
   private readonly historyCompartment = new Compartment();
   /** Grammar + highlighting of the file shown; swapped in place when another file is opened. */
+  private large = false;
   private readonly languageCompartment = new Compartment();
   private unsubscribeIpc: (() => void) | null = null;
   private readonly storeListeners = new Set<() => void>();
   private readonly ipcChannel: BinaryIpcChannel;
 
   constructor(options: HiloEditorOptions) {
+    this.large = largeFileMode(options.initialContent);
     this.documentId = options.initialDocumentId;
     this.ipcChannel = options.ipcChannel;
     this.activeKeymapPreset = options.initialKeymapPreset ?? "VsCode";
@@ -177,6 +180,7 @@ export class HiloEditorView {
 
     const state = createEditorState(
       {
+        large: this.large,
         historyCompartment: this.historyCompartment,
         languageCompartment: this.languageCompartment,
         keymapCompartment: this.keymapCompartment,
@@ -187,9 +191,7 @@ export class HiloEditorView {
         languageFeatures: this.languageFeatures,
         inlineCompletion: this.inlineCompletion.extension(),
         hostDeltaSync: this.createHostDeltaSyncExtension(),
-        onKeyCommand: (command) => {
-          this.lastTriggeredKeyCommand = command;
-        },
+        onKeyCommand: this.onKeyCommand,
       },
       options.initialDocumentId,
       options.initialContent,
@@ -352,9 +354,12 @@ export class HiloEditorView {
     decorations: readonly EditorRangeDecoration[] = [],
   ): void {
     const view = this.getEditorView();
+    const large = largeFileMode(nextContent);
     const languageChanged =
+      large !== this.large ||
       detectLanguageFromPath(nextDocumentId) !== detectLanguageFromPath(this.documentId);
     this.sessionGeneration += 1;
+    this.large = large;
     this.documentId = nextDocumentId;
     this.localRevision = 0;
     this.revisionHistory.clear();
@@ -377,7 +382,12 @@ export class HiloEditorView {
         ...(languageChanged
           ? [
               this.languageCompartment.reconfigure(
-                createLezerHighlightingExtensions(nextDocumentId),
+                documentExtensions(
+                  nextDocumentId,
+                  large,
+                  this.languageFeatures,
+                  this.inlineCompletion.extension(),
+                ),
               ),
             ]
           : []),
@@ -443,6 +453,11 @@ export class HiloEditorView {
       annotations: transactionOriginAnnotation.of({ Agent: { task_id: taskId } }),
     });
     return true;
+  }
+
+  /** Waits for the last document open or edit to reach the authoritative Host. */
+  async waitForDocumentSync(): Promise<void> {
+    await this.latestIpcOperation;
   }
 
   /**
@@ -562,13 +577,19 @@ export class HiloEditorView {
     }
     view.dispatch({
       effects: this.keymapCompartment.reconfigure(
-        createKeymapExtension(this.activeKeymapPreset, this.customKeybindings, (cmd) => {
-          this.lastTriggeredKeyCommand = cmd;
-        }),
+        createKeymapExtension(this.activeKeymapPreset, this.customKeybindings, this.onKeyCommand),
       ),
     });
     this.notifyStoreListeners();
   }
+
+  private readonly onKeyCommand = (command: string): boolean => {
+    this.lastTriggeredKeyCommand = command;
+    if (command === "jetbrains.reformatCode" || command === "editor.action.formatDocument") {
+      return !this.large && this.languageFeatures.runFormat();
+    }
+    return false;
+  };
 
   getKeymapPreset(): KeymapPresetId {
     return this.activeKeymapPreset;
@@ -632,13 +653,9 @@ export class HiloEditorView {
       return false;
     }
     const view = this.getEditorView();
-    const head = view.state.selection.main.head;
-    const expanded = renderSnippetTemplate(snippet.body);
-    view.dispatch({
-      changes: { from: head, to: head, insert: expanded.text },
-      selection: CmSelection.cursor(head + expanded.cursorRelativeOffset),
-      annotations: transactionOriginAnnotation.of("User"),
-    });
+    const { from, to } = view.state.selection.main;
+    const template = snippet.body.join("\n").replace(/(?<!\\)\$(\d+)/g, "$${$1}");
+    insertSnippet(template)(view, { label: snippet.name }, from, to);
     return true;
   }
 
@@ -781,6 +798,7 @@ export class HiloEditorView {
   }
 
   private trackIpcOperation(operation: void | Promise<void>): void {
+    this.latestIpcOperation = operation;
     if (!operation) return;
     void operation.catch((error: unknown) => {
       this.lastIpcError = error instanceof Error ? error.message : "Editor IPC operation failed";

@@ -36,6 +36,7 @@ pub struct AgentAccountStatus {
     known_profile: bool,
     runtime_notes: Vec<String>,
     netguard_can_start: bool,
+    codex_account_available: bool,
 }
 
 #[tauri::command]
@@ -98,6 +99,7 @@ pub async fn agent_account_status_command(
             known_profile: !profile.providers.is_empty(),
             runtime_notes,
             netguard_can_start,
+            codex_account_available: cfg!(target_os = "macos") && agent_id == "codex-acp",
         })
     })
     .await
@@ -562,6 +564,24 @@ pub(super) fn runtime_with_key_reader(
         }
         AccountMode::ApiKey => {
             return Err("Save a provider API key in Settings before starting this agent".into())
+        }
+        AccountMode::Auto | AccountMode::Account
+            if cfg!(target_os = "macos")
+                && agent_id == "codex-acp"
+                && provider.is_some_and(|provider| provider.id == "openai") =>
+        {
+            (
+                AgentCredentials::Account {
+                    // The adapter checks whether a valid login already exists before
+                    // requesting a new device code.
+                    use_stored_credentials: false,
+                    method_id: Some("chat-gpt-device-code".into()),
+                    preferred_methods: vec!["chat-gpt-device-code".into()],
+                    browser_hosts: vec!["auth.openai.com".into()],
+                },
+                AgentNetwork::CodexAccount,
+                None,
+            )
         }
         AccountMode::Auto | AccountMode::Account => {
             let mut hosts = provider

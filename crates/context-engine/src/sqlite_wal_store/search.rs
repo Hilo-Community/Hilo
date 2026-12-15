@@ -61,26 +61,11 @@ impl SqliteWalContextEngine {
             }
         }
 
-        // Collect candidate persisted chunk IDs via inverted postings (excluding shadowed `unsaved_paths`)
-        let mut candidate_chunk_ids = BTreeSet::new();
-        for term in &query_terms {
-            if let Some(postings) = self.inverted_postings.get(term) {
-                for chunk_id in postings {
-                    candidate_chunk_ids.insert(chunk_id.clone());
-                }
-            }
-            // Prefix match support for FTS5 queries
-            if term.len() >= 3 {
-                for (indexed_term, postings) in self.inverted_postings.range(term.clone()..) {
-                    if !indexed_term.starts_with(term) {
-                        break;
-                    }
-                    for chunk_id in postings {
-                        candidate_chunk_ids.insert(chunk_id.clone());
-                    }
-                }
-            }
-        }
+        // Rank persisted and unsaved candidates together with the same BM25 statistics.
+        let candidate_chunk_ids = self.candidates(&query_terms).unwrap_or_else(|error| {
+            tracing::warn!(%error, "FTS query failed, scanning sanitized chunks");
+            self.fts_chunks.keys().cloned().collect()
+        });
 
         let total_docs = (self
             .fts_chunks

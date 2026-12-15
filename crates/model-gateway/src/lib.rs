@@ -2,6 +2,8 @@
 //! silent fallback, a token budget reserved before every call, cancellation, and the local
 //! Ollama runtime. Keys for BYOK providers stay in the OS keyring (`agent-gateway`).
 mod gateway;
+pub mod llama_cpp;
+mod local_http;
 pub mod memory;
 pub mod ollama;
 pub mod registry;

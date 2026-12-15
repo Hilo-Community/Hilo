@@ -171,6 +171,12 @@ export class LanguageFeatureClient {
     };
   };
 
+  runFormat(): boolean {
+    if (!this.provider) return false;
+    void this.formatDocument().catch(() => undefined);
+    return true;
+  }
+
   /** F12: go to definition. Shift+Alt+F: format document. */
   keyBindings(): KeyBinding[] {
     const run = (action: () => Promise<unknown>) => () => {
@@ -180,7 +186,7 @@ export class LanguageFeatureClient {
     };
     return [
       { key: "F12", run: run(() => this.goToDefinition()) },
-      { key: "Shift-Alt-f", run: run(() => this.formatDocument()) },
+      { key: "Shift-Alt-f", run: () => this.runFormat() },
     ];
   }
 }

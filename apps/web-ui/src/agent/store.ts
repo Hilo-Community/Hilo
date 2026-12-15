@@ -46,6 +46,7 @@ export interface ReconcilableIntent {
   taskId: string;
   idempotencyKey: string;
   toolName: string;
+  request?: string;
   state: "inFlight" | "requiresReconciliation";
   reservedTokens: number;
   reservedCostUsdMicros: number;

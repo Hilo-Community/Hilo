@@ -287,6 +287,32 @@ impl DocumentService {
         Ok(snapshots)
     }
 
+    /// Refresh `last_known_disk_hash` (and mark clean when the Rope already equals disk) after an
+    /// authorized Host operation synchronized the disk file (such as accepting or rolling back a
+    /// terminal agent's direct disk edit).
+    pub fn refresh_known_disk_hash(
+        &mut self,
+        document_id: &str,
+        session_generation: u32,
+    ) -> Result<(), DocumentError> {
+        let session = self.session(document_id, session_generation)?;
+        let Some(disk_path) = session.disk_path.clone() else {
+            return Ok(());
+        };
+        let disk_hash = if disk_path.exists() {
+            Some(compute_file_blake3_hex(&disk_path)?)
+        } else {
+            None
+        };
+        let session = self.session_mut(document_id, session_generation)?;
+        let matches_rope = disk_hash.as_deref() == Some(session.content_blake3_hash.as_str());
+        session.last_known_disk_hash = disk_hash;
+        if matches_rope {
+            session.disk_saved_revision = session.interactive_revision;
+        }
+        Ok(())
+    }
+
     /// Check whether the file on disk has been modified externally since the document was opened or last saved.
     pub fn detect_external_disk_conflict(
         &self,

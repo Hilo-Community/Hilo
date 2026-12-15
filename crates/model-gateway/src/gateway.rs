@@ -48,8 +48,7 @@ pub struct CompletionRequest {
 }
 
 impl CompletionRequest {
-    /// Upper bound of the tokens the call can use, reserved before it starts. Roughly one
-    /// token per 3 bytes of code is generous for the Qwen tokenizer.
+    /// Estimate reserved before the call. The provider reports actual usage on success.
     pub fn token_estimate(&self) -> u64 {
         self.input_estimate() + u64::from(self.max_output_tokens)
     }
@@ -162,7 +161,7 @@ impl TokenBudget {
     }
     fn reserve(&self, estimate: u64) -> Result<u64, GatewayError> {
         let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        if used.saturating_add(estimate) > self.limit {
+        if *used > self.limit || estimate > self.limit - *used {
             return Err(GatewayError::BudgetExhausted {
                 used: *used,
                 limit: self.limit,
@@ -171,10 +170,10 @@ impl TokenBudget {
         *used += estimate;
         Ok(estimate)
     }
-    /// Replaces a reservation by what the call really used (never more than reserved).
+    /// Count the full reported usage even when tokenization exceeded the estimate.
     fn settle(&self, reserved: u64, actual: u64) {
         let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        *used = used.saturating_sub(reserved) + actual.min(reserved);
+        *used = used.saturating_sub(reserved).saturating_add(actual);
     }
 }
 
@@ -299,5 +298,24 @@ impl ModelGateway {
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actual_usage_above_estimate_blocks_further_calls() {
+        let budget = TokenBudget::new(100);
+        let first = budget.reserve(40).unwrap();
+        let other = budget.reserve(20).unwrap();
+        budget.settle(first, 95);
+        budget.settle(other, 10);
+        assert_eq!(budget.used(), 105);
+        assert!(matches!(
+            budget.reserve(1),
+            Err(GatewayError::BudgetExhausted { .. })
+        ));
     }
 }

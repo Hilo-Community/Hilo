@@ -27,6 +27,7 @@ export interface AgentPanelOptions {
   history?: { chatId: string; restore: boolean; cwd?: string };
   mentionPaths?: (query: string) => readonly string[];
   openReview?: (changes: readonly FileChange[]) => boolean;
+  hasPendingReview?: (changes: readonly FileChange[]) => boolean;
 }
 
 type LegacyPanelArguments = [
@@ -37,6 +38,7 @@ type LegacyPanelArguments = [
   history?: AgentPanelOptions["history"],
   mentionPaths?: AgentPanelOptions["mentionPaths"],
   openReview?: AgentPanelOptions["openReview"],
+  hasPendingReview?: AgentPanelOptions["hasPendingReview"],
 ];
 
 // Keep the exported positional API working for existing package consumers.
@@ -45,7 +47,16 @@ function panelOptions(
   legacy: LegacyPanelArguments,
 ): AgentPanelOptions {
   if ("host" in options) return options;
-  const [openLocation, identity, autoStart, store, history, mentionPaths, openReview] = legacy;
+  const [
+    openLocation,
+    identity,
+    autoStart,
+    store,
+    history,
+    mentionPaths,
+    openReview,
+    hasPendingReview,
+  ] = legacy;
   if (!openLocation || !identity)
     throw new TypeError("AgentPanel requires openLocation and identity");
   return {
@@ -57,6 +68,7 @@ function panelOptions(
     ...(history ? { history } : {}),
     ...(mentionPaths ? { mentionPaths } : {}),
     ...(openReview ? { openReview } : {}),
+    ...(hasPendingReview ? { hasPendingReview } : {}),
   };
 }
 
@@ -96,6 +108,7 @@ export class AgentPanel {
   private readonly identity: AgentPanelOptions["identity"];
   private readonly history: AgentPanelOptions["history"];
   private readonly openReview: AgentPanelOptions["openReview"];
+  private readonly hasPendingReview: AgentPanelOptions["hasPendingReview"];
   constructor(doc: Document, options: AgentPanelOptions);
   /** @deprecated Pass named AgentPanelOptions instead. */
   constructor(
@@ -108,6 +121,7 @@ export class AgentPanel {
     history?: AgentPanelOptions["history"],
     mentionPaths?: AgentPanelOptions["mentionPaths"],
     openReview?: AgentPanelOptions["openReview"],
+    hasPendingReview?: AgentPanelOptions["hasPendingReview"],
   );
   constructor(
     doc: Document,
@@ -123,12 +137,14 @@ export class AgentPanel {
       history,
       mentionPaths,
       openReview,
+      hasPendingReview,
     } = panelOptions(options, legacy);
     this.host = host;
     this.openLocation = openLocation;
     this.identity = identity;
     this.history = history;
     this.openReview = openReview;
+    this.hasPendingReview = hasPendingReview;
     this.store = store;
     this.keeper =
       history && host.transcripts
@@ -367,6 +383,9 @@ export class AgentPanel {
           this.store.setState((s) => ({ ...s, busy: false, error: String(error) }));
       });
   }
+  refreshReviewActions(): void {
+    if (this.hasPendingReview) this.conversation.refreshReviewActions(this.hasPendingReview);
+  }
 
   private render(): void {
     const s = this.store.getState();
@@ -418,6 +437,7 @@ export class AgentPanel {
           ),
         retry: () => this.retry(),
         ...(this.openReview ? { openReview: this.openReview } : {}),
+        ...(this.hasPendingReview ? { hasPendingReview: this.hasPendingReview } : {}),
       },
     );
     // History can be restored while a prompt is still waiting for the agent to connect.

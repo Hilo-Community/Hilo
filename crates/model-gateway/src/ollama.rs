@@ -16,7 +16,7 @@ use thiserror::Error;
 
 /// Keep the model loaded between keystrokes: reloading it costs seconds.
 const KEEP_ALIVE: &str = "30m";
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+use crate::local_http::{client, read_bounded_bytes, MAX_RESPONSE_BYTES};
 /// Upper bound on a single NDJSON progress line from `/api/pull`.
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 const PULL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -62,16 +62,6 @@ pub enum OllamaError {
 
 pub struct OllamaBackend {
     client: reqwest::Client,
-}
-
-fn client(timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_millis(500))
-        .timeout(timeout)
-        .build()
-        .expect("HTTP client without TLS always builds")
 }
 
 fn streaming_client() -> reqwest::Client {
@@ -173,24 +163,6 @@ impl Default for OllamaBackend {
     fn default() -> Self {
         Self::new(Duration::from_secs(20))
     }
-}
-
-async fn read_bounded_bytes(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "Ollama closed the connection".to_string())?
-    {
-        if bytes.len().saturating_add(chunk.len()) > limit {
-            return Err("Ollama answer is too large".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
 
 async fn read_json(response: reqwest::Response) -> Result<Value, String> {

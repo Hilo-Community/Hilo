@@ -19,6 +19,7 @@ pub(crate) fn register_agent_cycle(
 pub(crate) fn register_agent_chat(
     state: &DesktopAppState,
     agent_id: u32,
+    root: &Path,
     chat: Option<String>,
     worktree: Option<PathBuf>,
 ) {
@@ -27,11 +28,13 @@ pub(crate) fn register_agent_chat(
             return;
         };
         let cycle = inner.cycles.entry(agent_id).or_default();
+        cycle.workspace_root = Some(root.to_path_buf());
         cycle.chat = chat.clone();
         cycle.worktree = worktree.clone();
         let mut views = BTreeMap::new();
         for review in inner.reviews.values() {
             if review.status != ReviewStatus::Pending
+                || review.gate.workspace_root() != root
                 || !owned_by(review, agent_id, chat.as_deref())
             {
                 continue;
@@ -71,13 +74,16 @@ pub(super) fn write_view(worktree: &Path, path: &str, text: &str) {
 
 /// After `real` files changed state (accepted, rejected, rebased): each agent session's copy
 /// shows its chat's pending version of them, else the workspace text in `real`.
-pub(super) fn refresh_views(state: &DesktopAppState, real: &BTreeMap<String, String>) {
+pub(super) fn refresh_views(state: &DesktopAppState, root: &Path, real: &BTreeMap<String, String>) {
     let writes: Vec<(PathBuf, String, String)> = {
         let Ok(inner) = state.judge.lock() else {
             return;
         };
         let mut writes = Vec::new();
         for (agent_id, cycle) in &inner.cycles {
+            if cycle.workspace_root.as_deref() != Some(root) {
+                continue;
+            }
             let Some(worktree) = &cycle.worktree else {
                 continue;
             };
@@ -112,7 +118,7 @@ pub(super) fn refresh_views_from_workspace(
         return;
     }
     match workspace_texts(state, root, &paths) {
-        Ok((texts, _)) => refresh_views(state, &texts),
+        Ok((texts, _)) => refresh_views(state, root, &texts),
         Err(error) => tracing::warn!(%error, "could not refresh the agents' view of a file"),
     }
 }
@@ -133,10 +139,12 @@ pub(super) fn pending_file<'a>(
     chat: Option<&str>,
     path: &str,
 ) -> Option<&'a ReviewFile> {
+    let root = inner.cycles.get(&agent_id)?.workspace_root.as_deref()?;
     inner
         .reviews
         .values()
         .rev()
+        .filter(|review| review.gate.workspace_root() == root)
         .filter(|review| review.status == ReviewStatus::Pending && owned_by(review, agent_id, chat))
         .filter(|review| !review.accepted.contains(path))
         .find_map(|review| review.change.files.iter().find(|file| file.path == path))

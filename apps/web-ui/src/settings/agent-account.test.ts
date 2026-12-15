@@ -118,7 +118,7 @@ describe("configuring an agent account and Host-mediated keys", () => {
     distribution: "npm",
   };
 
-  function statefulHost() {
+  function statefulHost(codexAccountAvailable = false) {
     let preferences: AccountPreferences = {
       mode: "auto",
       provider: null,
@@ -137,6 +137,7 @@ describe("configuring an agent account and Host-mediated keys", () => {
         ],
         authMethods: [],
         knownProfile: true,
+        codexAccountAvailable,
       })),
       setKey: vi.fn(async (provider: string, key: string | null) => {
         if (key === null) savedKeys.delete(provider);
@@ -150,6 +151,19 @@ describe("configuring an agent account and Host-mediated keys", () => {
     };
     return { host, openLink, getPreferences: () => preferences, savedKeys };
   }
+
+  it("selects ChatGPT account mode without changing a saved OpenAI key", async () => {
+    const { host, getPreferences, savedKeys } = statefulHost(true);
+    savedKeys.add("openai");
+    const panel = new AgentAccountPanel(document, host, installed);
+    await settle();
+    button(panel.element, "ChatGPT account").click();
+    await settle();
+    expect(getPreferences().mode).toBe("account");
+    expect(host.setKey).not.toHaveBeenCalled();
+    expect(panel.element.textContent).toContain("Open Codex to sign in with a device code.");
+    panel.dispose();
+  });
 
   it("saves a provider API key, wipes the password input immediately, and enables Host-mediated mode", async () => {
     const { host, getPreferences } = statefulHost();

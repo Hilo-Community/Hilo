@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use host_core::{
     ropey::Rope, CheckpointManager, GatedCapability, HiloValidationState, TaskSpec, TaskState,
-    ToolCall, WorkspaceTrustGate,
+    ToolCall, ToolCapability, WorkspaceTrustGate,
 };
 use judge_orchestrator::{
     acp::{ProposedEdit, WorkspaceText},
@@ -480,6 +480,78 @@ impl ToolExecutor for CrashableExecutor {
             },
             failure_signature: None,
         })
+    }
+}
+
+#[test]
+fn restart_closes_interrupted_codex_transfers_but_keeps_unknown_egress_for_review() {
+    for keep_manual in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = common::spec();
+        spec.policy.network_allowed = true;
+        {
+            let (repo, lease) = common::running(dir.path(), spec.clone());
+            let repo = Arc::new(repo);
+            let authority = Arc::new(HostAuthority::new().unwrap());
+            let signed = authority.sign_task(spec).unwrap();
+            let executor = Arc::new(CrashableExecutor::new(true, 0, 0));
+            let broker = ToolBroker::new(
+                Arc::clone(&repo),
+                PolicyEngine::new(authority),
+                executor,
+                Arc::new(|| 10),
+            );
+            let destinations = [
+                "POST https://chatgpt.com:443/backend-api/codex/responses",
+                "POST https://auth.openai.com:443/oauth/token",
+                "POST https://api.github.com:443/repos/example/example/releases",
+            ];
+            for (index, request) in destinations
+                .iter()
+                .take(2 + usize::from(keep_manual))
+                .enumerate()
+            {
+                let mut call = common::call(
+                    "network_egress",
+                    ToolCapability::NetworkEgress,
+                    &[("request", common::text(request))],
+                );
+                call.idempotency_key = format!("egress:1:{index}");
+                let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    broker.execute(&lease, &signed, &call, &[], 10)
+                }));
+                assert!(crash.is_err());
+            }
+            if keep_manual {
+                // Existing installations may already have flagged the intents for reconciliation.
+                repo.transition(&lease, TaskState::NeedsReconciliation, "interrupted", 10)
+                    .unwrap();
+            }
+        }
+
+        for _ in 0..2 {
+            let repo = TaskStateRepository::open(dir.path()).unwrap();
+            let snap = repo.snapshot("task").unwrap();
+            assert_eq!(snap.budget_spent.tool_calls, 2);
+            assert_eq!(snap.pending_intents.len(), usize::from(keep_manual));
+            assert!(!snap.resolved_intents["egress:1:0"].succeeded);
+            assert!(!snap.resolved_intents["egress:1:1"].succeeded);
+            assert_eq!(
+                snap.durable_intents["egress:1:0"].reserved_budget,
+                BudgetUsage::default()
+            );
+            assert!(snap.lease.is_none());
+            if keep_manual {
+                assert_eq!(snap.state, TaskState::NeedsReconciliation);
+                assert_eq!(
+                    repo.pending_reconciliations()[0].1.idempotency_key,
+                    "egress:1:2"
+                );
+            } else {
+                assert_eq!(snap.state, TaskState::Cancelled);
+                assert!(repo.pending_reconciliations().is_empty());
+            }
+        }
     }
 }
 

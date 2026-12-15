@@ -57,7 +57,12 @@ The editor waits 120 ms after the last keystroke before asking, on top of these.
 anchored window (the start moving with every keystroke) the p95 was 2.0 s: about 1 ms per prompt
 token is spent evaluating a prompt the runtime has not seen, and 11 ms per generated token.
 
-## Not here
+## Optional llama.cpp server
 
-A `llama.cpp` backend (the `LocalLlamaCpp` kind is accepted by the registry but no backend is
-registered), a BYOK or managed-cloud completion backend (managed cloud is LOT-017).
+Select llama.cpp separately for completion or native chat in Settings. Start a single-model
+llama-server at `http://127.0.0.1:8080`. Completion uses `/infill` and needs a FIM-capable model.
+Chat uses `/v1/chat/completions`. Automatic selection and Local ACP keep using Ollama.
+Hilo does not start the server, download its weights or fall back to another provider.
+The client rejects redirects and ignores proxy variables. The user manages the server.
+
+BYOK and managed-cloud completion remain pending.

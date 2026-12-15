@@ -5,6 +5,7 @@ export const SHELL_RESIZE_DELAY_MS = 100;
 
 /** A running shell on the host side. */
 export interface TerminalHandle {
+  reviewPatch?(patch: string): Promise<void>;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   close(): void;

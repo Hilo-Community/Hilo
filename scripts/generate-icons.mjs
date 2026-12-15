@@ -18,9 +18,9 @@ import { fileURLToPath } from "node:url";
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "../apps/desktop-tauri");
 const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
 const exportsDir = join(app, "branding/Icon Exports");
-// The app icon uses the Dark appearance (black background); the favicon keeps a light/dark pair.
-const source = join(exportsDir, "Icon-iOS-Dark-1024@1x.png");
-const lightSource = join(exportsDir, "Icon-iOS-Default-1024@1x.png");
+// The app icon uses the Default appearance (white background with blue mark); the favicon keeps a light/dark pair.
+const source = join(exportsDir, "Icon-iOS-Default-1024@1x.png");
+const darkSource = join(exportsDir, "Icon-iOS-Dark-1024@1x.png");
 const temporary = mkdtempSync(join(tmpdir(), "hilo-icons-"));
 
 function generate(input, output, ...options) {
@@ -56,8 +56,8 @@ try {
   const lightFavicon = join(temporary, "light-favicon");
   const darkFavicon = join(temporary, "dark-favicon");
   generate(source, platformIcons);
-  generate(lightSource, lightFavicon, "--png", "64");
-  generate(source, darkFavicon, "--png", "64");
+  generate(source, lightFavicon, "--png", "64");
+  generate(darkSource, darkFavicon, "--png", "64");
 
   // 880 px of artwork centered in a 1024 px canvas: 72 px of transparency on each side,
   // slightly larger than Apple's 824 px grid so the icon does not look small in the Dock.

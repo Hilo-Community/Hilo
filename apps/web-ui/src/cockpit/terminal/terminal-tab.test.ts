@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { HiloEditorView, InMemoryBinaryHostBridge } from "@hilo/editor-cm6";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CockpitDomController,
   type TerminalHandle,
@@ -8,6 +8,8 @@ import {
   type TerminalView,
   createCockpitStoreBundle,
 } from "../../index.js";
+
+import { ChatGrid } from "../panels/chat-grid.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -125,7 +127,8 @@ function setup(refuse?: string, startWithEmptyInspector = false) {
     );
   const pressKey = (init: KeyboardEventInit) =>
     document.dispatchEvent(new KeyboardEvent("keydown", init));
-  const terminals = () => stores.zone3.getState().chats.filter((chat) => chat.kind === "terminal");
+  const terminals = () =>
+    stores.sessionsStore.getState().chats.filter((chat) => chat.kind === "terminal");
   const panes = () => root.querySelectorAll<HTMLElement>(".hilo-terminal-pane");
   const plus = () => root.querySelector<HTMLButtonElement>(".hilo-header-tab-add");
   const menuItems = () =>
@@ -148,11 +151,11 @@ describe("terminal as a Zone 3 panel", () => {
     expect(panes()).toHaveLength(1);
     expect(opened).toHaveLength(1);
     expect(opened[0]?.size).toEqual({ cols: 80, rows: 24 });
-    expect(stores.zone3.getState().activeChatId).toBe(terminals()[0]?.chatId);
+    expect(stores.sessionsStore.getState().activeChatId).toBe(terminals()[0]?.chatId);
     // A shell is a panel, not a session of the sidebar.
-    expect(stores.zone2.getState().sessions.some((s) => s.chatId === terminals()[0]?.chatId)).toBe(
-      false,
-    );
+    expect(
+      stores.sidebarStore.getState().sessions.some((s) => s.chatId === terminals()[0]?.chatId),
+    ).toBe(false);
   });
 
   it("omits Terminal from the inspector launcher when the terminal host is available", async () => {
@@ -189,7 +192,7 @@ describe("terminal as a Zone 3 panel", () => {
 
   it("the + button offers Terminal, then the installed agents, then Add more agents", async () => {
     const { plus, item, terminals, stores, opened } = setup();
-    const sessionsBefore = stores.zone3.getState().chats.length;
+    const sessionsBefore = stores.sessionsStore.getState().chats.length;
     await settle();
     plus()?.click();
     expect(item("Terminal")).toBeDefined();
@@ -197,7 +200,7 @@ describe("terminal as a Zone 3 panel", () => {
     expect(item("Codex")).toBeDefined();
     expect(item("Add more agents")).toBeDefined();
     item("Codex")?.click();
-    expect(stores.zone3.getState().chats).toHaveLength(sessionsBefore + 1);
+    expect(stores.sessionsStore.getState().chats).toHaveLength(sessionsBefore + 1);
     expect(terminals()).toHaveLength(0);
     expect(opened).toHaveLength(0);
     expect(document.querySelector(".hilo-new-panel-menu")).toBeNull();
@@ -227,13 +230,13 @@ describe("terminal as a Zone 3 panel", () => {
     const { opened, press, stores, terminals } = setup();
     press();
     await settle();
-    const other = stores.zone3.getState().chats.find((chat) => chat.kind !== "terminal");
+    const other = stores.sessionsStore.getState().chats.find((chat) => chat.kind !== "terminal");
     stores.selectChat(other?.chatId ?? "");
     await settle();
     expect(opened[0]?.closed).toBe(false);
     press();
     await settle();
-    expect(stores.zone3.getState().activeChatId).toBe(terminals()[0]?.chatId);
+    expect(stores.sessionsStore.getState().activeChatId).toBe(terminals()[0]?.chatId);
     expect(opened).toHaveLength(1);
   });
 
@@ -293,10 +296,10 @@ describe("terminal as a Zone 3 panel", () => {
     const split = layoutIds();
     expect(split?.direction).toBe("row");
     const ids = (split?.panels ?? []).map((child) => (child.kind === "panel" ? child.id : "?"));
-    const chats = stores.zone3.getState().chats.map((chat) => chat.chatId);
+    const chats = stores.sessionsStore.getState().chats.map((chat) => chat.chatId);
     // Tab order and left-to-right order agree, and the terminal is last.
     expect(ids).toEqual(chats);
-    expect(stores.zone3.getState().chats.at(-1)?.kind).toBe("terminal");
+    expect(stores.sessionsStore.getState().chats.at(-1)?.kind).toBe("terminal");
   });
 
   it("clicking inside a terminal panel selects it, and so its header tab", async () => {
@@ -304,13 +307,13 @@ describe("terminal as a Zone 3 panel", () => {
     press();
     await settle();
     const terminalId = terminals()[0]?.chatId ?? "";
-    const other = stores.zone3.getState().chats.find((chat) => chat.kind !== "terminal");
+    const other = stores.sessionsStore.getState().chats.find((chat) => chat.kind !== "terminal");
     stores.selectChat(other?.chatId ?? "");
     await settle();
-    expect(stores.zone3.getState().activeChatId).toBe(other?.chatId);
+    expect(stores.sessionsStore.getState().activeChatId).toBe(other?.chatId);
     panes()[0]?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     await settle();
-    expect(stores.zone3.getState().activeChatId).toBe(terminalId);
+    expect(stores.sessionsStore.getState().activeChatId).toBe(terminalId);
     const selected = document.querySelector<HTMLElement>(
       `.hilo-zone-3-header [data-chat-id="${terminalId}"]`,
     );
@@ -322,12 +325,12 @@ describe("terminal as a Zone 3 panel", () => {
     const { press, stores } = setup();
     press();
     await settle();
-    const active = stores.zone3.getState().activeChatId;
-    expect(stores.zone3.getState().chats.find((chat) => chat.chatId === active)?.kind).toBe(
+    const active = stores.sessionsStore.getState().activeChatId;
+    expect(stores.sessionsStore.getState().chats.find((chat) => chat.chatId === active)?.kind).toBe(
       "terminal",
     );
     const created = stores.createChat({ nextToActive: true });
-    const session = stores.zone3.getState().chats.find((chat) => chat.chatId === created);
+    const session = stores.sessionsStore.getState().chats.find((chat) => chat.chatId === created);
     expect(session?.kind).toBe("agent");
     expect(session?.modelName).toBe("Codex");
   });
@@ -361,12 +364,38 @@ describe("terminal as a Zone 3 panel", () => {
     expect(terminals()).toHaveLength(2);
     expect(opened).toHaveLength(2);
     // The + menu of the header still offers both: Codex > Interface makes an agent session.
-    const before = stores.zone3.getState().chats.length;
+    const before = stores.sessionsStore.getState().chats.length;
     document.querySelector<HTMLButtonElement>(".hilo-header-tab-add")?.click();
     Array.from(document.querySelectorAll<HTMLButtonElement>(".hilo-new-panel-item"))
       .find((item) => item.textContent?.trim().startsWith("Codex"))
       ?.click();
-    expect(stores.zone3.getState().chats).toHaveLength(before + 1);
+    expect(stores.sessionsStore.getState().chats).toHaveLength(before + 1);
     expect(terminals()).toHaveLength(2);
   });
+});
+
+it("does not focus a terminal whose delayed start finishes after switching groups", async () => {
+  const stores = createCockpitStoreBundle();
+  stores.createChat({ kind: "terminal" });
+  let finishOpen!: (handle: TerminalHandle) => void;
+  const opened = new Promise<TerminalHandle>((resolve) => {
+    finishOpen = resolve;
+  });
+  const view = new FakeView();
+  const focus = vi.spyOn(view, "focus");
+  const grid = new ChatGrid(document, stores, document.createElement("header"), {
+    host: { open: () => opened },
+    createView: () => view,
+  });
+  document.body.append(grid.element);
+  cleanups.push(() => {
+    grid.destroy();
+    grid.element.remove();
+  });
+  grid.update();
+  stores.createWorkGroup("other");
+  grid.update();
+  finishOpen({ write: () => {}, resize: () => {}, close: () => {} });
+  await settle();
+  expect(focus).not.toHaveBeenCalled();
 });

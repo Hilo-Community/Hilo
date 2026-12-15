@@ -6,7 +6,9 @@ import {
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
-import { type Compartment, EditorState } from "@codemirror/state";
+import { search, searchKeymap } from "@codemirror/search";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { EditorView, showPanel } from "@codemirror/view";
 import {
   drawSelection,
   dropCursor,
@@ -36,7 +38,10 @@ import {
 import { scopeGuides } from "./scope-guides.js";
 import { highlightSelectedLineGutter, textOnlySelection } from "./selection.js";
 
+const wrap = new Compartment();
+
 export interface EditorStateRecipe {
+  readonly large: boolean;
   readonly historyCompartment: Compartment;
   readonly languageCompartment: Compartment;
   readonly keymapCompartment: Compartment;
@@ -45,9 +50,44 @@ export interface EditorStateRecipe {
   readonly customKeybindings: readonly Cm6TranslatedKeybinding[];
   readonly activeTheme: DeclarativeVsixTheme;
   readonly languageFeatures: LanguageFeatureClient;
-  readonly inlineCompletion: import("@codemirror/state").Extension;
-  readonly hostDeltaSync: import("@codemirror/state").Extension;
-  onKeyCommand(command: string): void;
+  readonly inlineCompletion: Extension;
+  readonly hostDeltaSync: Extension;
+  onKeyCommand(command: string): boolean;
+}
+
+// Check only on open so edits never scan the entire document.
+export function largeFileMode(text: string): boolean {
+  const maxBytes = 5 * 1024 * 1024;
+  if (text.length > maxBytes) return true;
+  if (text.length > maxBytes / 3 && new TextEncoder().encode(text).length > maxBytes) return true;
+  let lines = 1;
+  for (const _ of text.matchAll(/\r\n?|\n/g)) {
+    if (++lines > 50_000) return true;
+  }
+  return false;
+}
+
+export function documentExtensions(
+  documentId: string,
+  large: boolean,
+  language: LanguageFeatureClient,
+  inline: Extension,
+): Extension {
+  if (large)
+    return showPanel.of((view) => {
+      const dom = view.dom.ownerDocument.createElement("div");
+      dom.className = "hilo-large-file";
+      dom.setAttribute("role", "status");
+      dom.textContent = "Large file · Syntax highlighting and language services paused";
+      return { dom, top: true };
+    });
+  return [
+    createLezerHighlightingExtensions(documentId),
+    scopeGuides(),
+    autocompletion({ override: [language.completionSource] }),
+    inline,
+    keymap.of(language.keyBindings()),
+  ];
 }
 
 export function createEditorState(
@@ -65,7 +105,6 @@ export function createEditorState(
       hiloDiagnostics(),
       hiloBreakpoints(),
       highlightSelectedLineGutter(),
-      scopeGuides(),
       textOnlySelection(),
       lineNumbers({
         formatNumber: (lineNo) => String(lineNo).padStart(4, " "),
@@ -73,16 +112,25 @@ export function createEditorState(
       highlightActiveLineGutter(),
       highlightSpecialChars(),
       recipe.historyCompartment.of(history()),
+      wrap.of([]),
       drawSelection(),
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
       rectangularSelection(),
       closeBrackets(),
       highlightActiveLine(),
-      autocompletion({ override: [recipe.languageFeatures.completionSource] }),
-      recipe.inlineCompletion,
+      search({ top: true }),
       keymap.of([
-        ...recipe.languageFeatures.keyBindings(),
+        ...searchKeymap,
+        {
+          key: "Alt-z",
+          run(view) {
+            view.dispatch({
+              effects: wrap.reconfigure(view.lineWrapping ? [] : EditorView.lineWrapping),
+            });
+            return true;
+          },
+        },
         ...breakpointKeyBindings,
         ...closeBracketsKeymap,
         ...completionKeymap,
@@ -90,14 +138,19 @@ export function createEditorState(
         ...historyKeymap,
         indentWithTab,
       ]),
-      recipe.languageCompartment.of(createLezerHighlightingExtensions(documentId)),
+      recipe.languageCompartment.of(
+        documentExtensions(
+          documentId,
+          recipe.large,
+          recipe.languageFeatures,
+          recipe.inlineCompletion,
+        ),
+      ),
       createKeymapCompartmentExtension(
         recipe.keymapCompartment,
         recipe.activeKeymapPreset,
         recipe.customKeybindings,
-        (cmd) => {
-          recipe.onKeyCommand(cmd);
-        },
+        recipe.onKeyCommand,
       ),
       createThemeCompartmentExtension(recipe.themeCompartment, recipe.activeTheme),
       recipe.hostDeltaSync,

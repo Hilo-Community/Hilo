@@ -92,12 +92,15 @@ fn setup() -> Setup {
         Review {
             agent_id: 7,
             chat: Some("chat-1".into()),
+            terminal_patch: false,
+            applied_on_disk: false,
             gate,
             change,
             steps: Vec::new(),
             status: ReviewStatus::Pending,
             stopped: None,
             preview: None,
+            invalidated: false,
             accepted: BTreeSet::new(),
         },
     );
@@ -228,12 +231,15 @@ fn other_chat_review(setup: &Setup, proposed: &str) -> Review {
     Review {
         agent_id: 9,
         chat: Some("chat-2".into()),
+        terminal_patch: false,
+        applied_on_disk: false,
         gate: first.gate.clone(),
         change,
         steps: Vec::new(),
         status: ReviewStatus::Pending,
         stopped: None,
         preview: None,
+        invalidated: false,
         accepted: BTreeSet::new(),
     }
 }
@@ -250,6 +256,7 @@ fn a_chat_agent_reads_and_builds_on_its_pending_change_until_it_is_rejected() {
     register_agent_chat(
         &setup.state,
         11,
+        &setup.state.workspace_root().unwrap(),
         Some("chat-1".into()),
         Some(copy.path().into()),
     );
@@ -259,7 +266,13 @@ fn a_chat_agent_reads_and_builds_on_its_pending_change_until_it_is_rejected() {
         Some(PROPOSED)
     );
     // Another chat still sees the workspace file.
-    register_agent_chat(&setup.state, 12, Some("chat-2".into()), None);
+    register_agent_chat(
+        &setup.state,
+        12,
+        &setup.state.workspace_root().unwrap(),
+        Some("chat-2".into()),
+        None,
+    );
     assert_eq!(pending_text(&setup.state, 12, "src/a.ts"), None);
 
     // Building on it: the proposal is the whole change from the workspace file.
@@ -288,12 +301,15 @@ fn a_chat_agent_reads_and_builds_on_its_pending_change_until_it_is_rejected() {
         Review {
             agent_id: 11,
             chat: Some("chat-1".into()),
+            terminal_patch: false,
+            applied_on_disk: false,
             gate: first.gate.clone(),
             change,
             steps: Vec::new(),
             status: ReviewStatus::Pending,
             stopped: None,
             preview: None,
+            invalidated: false,
             accepted: BTreeSet::new(),
         }
     };
@@ -317,6 +333,7 @@ fn a_chat_agent_reads_and_builds_on_its_pending_change_until_it_is_rejected() {
 
 #[test]
 fn another_chats_change_is_redrawn_on_the_text_the_user_accepted() {
+    let other = setup();
     let setup = setup();
     // Two changes far apart in the same file: the user accepts one, the other is rebased.
     let filler: String = (0..8).map(|i| format!("const c{i} = {i};\n")).collect();
@@ -327,10 +344,23 @@ fn another_chats_change_is_redrawn_on_the_text_the_user_accepted() {
     review.change.files[0].base_text = base.clone();
     let updated = {
         let mut inner = setup.state.judge.lock().unwrap();
+        let mut foreign = other_chat_review(&other, &theirs);
+        foreign.change.files[0].base_text = base.clone();
+        foreign.change.review_id = "foreign".into();
+        inner.reviews.insert("foreign".into(), foreign);
         inner.reviews.insert("review-2".into(), review);
         rebase_others(&setup.state, &mut inner, "review-1", "src/a.ts", &accepted)
     };
     assert_eq!(updated.len(), 1);
+    assert_eq!(
+        setup.state.judge.lock().unwrap().reviews["foreign"]
+            .change
+            .files[0]
+            .base_text,
+        base
+    );
+    assert_eq!(updated[0].verdict, HiloValidationState::StaleOrange);
+    assert!(updated[0].symbol_anchors["src/a.ts"].contains("add"));
     assert_eq!(updated[0].files[0].base_text, accepted);
     assert_eq!(
         updated[0].files[0].proposed_text,
@@ -475,6 +505,42 @@ fn a_user_edit_of_the_target_turns_the_accept_into_a_conflict() {
 }
 
 #[test]
+fn a_pending_review_can_be_accepted_after_reopening_the_same_trusted_workspace() {
+    let setup = setup();
+    let state = &setup.state;
+    let root = state.workspace_root().unwrap();
+    let original_gate = state.trust_gate().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let accept = || plan_accept_into(state, "review-1", "src/a.ts", "src/a.ts", 1);
+    let AcceptResponse::Apply {
+        changes,
+        base_revision,
+        ..
+    } = accept().unwrap()
+    else {
+        panic!("no conflict expected");
+    };
+
+    load_workspace(state, other.path().to_str().unwrap()).unwrap();
+    assert!(accept().is_err());
+    assert!(apply_transaction(state, &payload(base_revision, &changes, agent())).is_err());
+    assert_eq!(text(state), BASE);
+    assert!(!original_gate.is_trusted());
+
+    load_workspace(state, root.to_str().unwrap()).unwrap();
+    let AcceptResponse::Apply {
+        changes,
+        base_revision,
+        ..
+    } = accept().unwrap()
+    else {
+        panic!("no conflict expected");
+    };
+    apply_transaction(state, &payload(base_revision, &changes, agent())).unwrap();
+    assert_eq!(text(state), PROPOSED);
+}
+
+#[test]
 fn publishing_requires_accepted_saved_and_unchanged_judge_content() {
     let setup = setup();
     let state = &setup.state;
@@ -494,4 +560,48 @@ fn publishing_requires_accepted_saved_and_unchanged_judge_content() {
     assert_eq!(publish_evidence(state, &root).unwrap().task_id, "task-1");
     std::fs::write(root.join("src/a.ts"), BASE).unwrap();
     assert!(publish_evidence(state, &root).is_err());
+}
+
+#[test]
+fn conflicting_acceptance_revokes_existing_plans_and_prevents_reusing_green_evidence() {
+    let setup = setup();
+    let peer = other_chat_review(&setup, PROPOSED);
+    setup
+        .state
+        .judge
+        .lock()
+        .unwrap()
+        .reviews
+        .insert("review-2".into(), peer);
+    let plan = || plan_accept_into(&setup.state, "review-2", "src/a.ts", "src/a.ts", 1).unwrap();
+    let AcceptResponse::Apply {
+        base_revision,
+        changes,
+        state,
+        ..
+    } = plan()
+    else {
+        panic!("expected an initial plan");
+    };
+    assert_eq!(state, HiloValidationState::ValidatedGreen);
+    {
+        let mut inner = setup.state.judge.lock().unwrap();
+        let updates = rebase_others(
+            &setup.state,
+            &mut inner,
+            "review-1",
+            "src/a.ts",
+            "unrelated replacement\n",
+        );
+        assert_eq!(updates[0].verdict, HiloValidationState::StaleOrange);
+        assert!(inner.accepts.is_empty());
+    }
+    assert!(apply_transaction(&setup.state, &payload(base_revision, &changes, agent())).is_err());
+    // Even if the editor is back at its original text the old signature is insufficient.
+    let AcceptResponse::Apply { state, .. } = plan() else {
+        panic!("expected a new plan");
+    };
+    assert_eq!(state, HiloValidationState::StaleOrange);
+    apply_transaction(&setup.state, &payload(base_revision, &changes, agent())).unwrap();
+    assert!(setup.state.judge.lock().unwrap().accepted_builds.is_empty());
 }

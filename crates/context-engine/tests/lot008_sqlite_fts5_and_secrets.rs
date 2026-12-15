@@ -558,3 +558,42 @@ fn bundles_without_secrets_stay_internal_after_another_file_had_redactions() {
         DataClassification::RestrictedFiltered
     );
 }
+
+#[test]
+fn native_fts_tracks_replacements_and_acl_removals_across_restart() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("context.sqlite");
+    let open = || SqliteWalContextEngine::open(&path, "main", AclAndSecretScanner::new()).unwrap();
+    let mut engine = open();
+    let reader =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let count = |word: &str| {
+        reader
+            .query_row(
+                "SELECT count(*) FROM fts_chunks WHERE fts_chunks MATCH ?1",
+                [word],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    const FILE: &str = "src/item.ts";
+    engine
+        .index_file(FILE, 1, "export const originalValue = 1;")
+        .unwrap();
+    assert!(count("originalValue") > 0);
+    engine
+        .index_file(FILE, 2, "export const changedValue = 2;")
+        .unwrap();
+    assert_eq!(count("originalValue"), 0);
+    assert!(count("changedValue") > 0);
+    engine.scanner_mut().add_hiloignore_rules("src/item.ts");
+    assert!(engine
+        .index_file(FILE, 3, "export const changedValue = 3;")
+        .unwrap()
+        .is_none());
+    assert_eq!(count("changedValue"), 0);
+    drop(reader);
+    drop(engine);
+    assert!(open().files_table().is_empty());
+}

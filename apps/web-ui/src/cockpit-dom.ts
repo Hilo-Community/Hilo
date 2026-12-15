@@ -307,12 +307,9 @@ export class CockpitDomController {
       agentHost
         ? {
             host: agentHost,
-            openReview: (chatId, changes) => {
-              if (!this.judge?.openChatReview(chatId, changes)) {
-                this.inspector.showTurnReview(changes, chatTitle(chatId));
-              }
-              return true;
-            },
+            hasPendingReview: (chatId, changes) =>
+              this.judge?.hasChatReview(chatId, changes) ?? false,
+            openReview: (chatId, changes) => this.judge?.openChatReview(chatId, changes) ?? false,
             openLocation: async (path, line) => {
               await this.openWorkspaceFile(path);
               const view = editorView.getEditorView();
@@ -383,16 +380,25 @@ export class CockpitDomController {
         })
       : null;
     if (this.debugPanel) this.sidebar.debugSection.prepend(this.debugPanel.element);
+    const refreshReviewMarks = () => {
+      this.inspector.update();
+      this.chatGrid.refreshReviewActions();
+    };
     this.judge = options.judgeHost
       ? new JudgeController(doc, {
           host: options.judgeHost,
           editorView,
           banner: this.inspector.judgeBanner,
-          showReview: (element, panel, activate) =>
-            this.inspector.showReview(element, panel, activate),
-          updateReviewTree: () => this.inspector.update(),
-          refreshReviewMarks: () => this.inspector.update(),
-          closeReview: () => this.inspector.closeReview(),
+          showReview: (element, panel, activate) => {
+            this.inspector.showReview(element, panel, activate);
+            this.chatGrid.refreshReviewActions();
+          },
+          updateReviewTree: refreshReviewMarks,
+          refreshReviewMarks,
+          closeReview: () => {
+            this.inspector.closeReview();
+            this.chatGrid.refreshReviewActions();
+          },
           dismissReview: () => this.inspector.dismissReview(),
           revealFile: (path) => void this.inspector.revealFile(path),
           attachToAgentChat: (note, chatId) => this.chatGrid.attachToAgent(note, chatId),
@@ -400,6 +406,7 @@ export class CockpitDomController {
           openFile: async (path) => {
             await this.inspector.openFile(path);
           },
+          reloadDiskFiles: (paths) => this.inspector.reloadFromDisk(paths),
           activeFile: () => stores.inspectorStore.getState().activeDocumentId,
           workspaceRoot: () => stores.navigation.getState().projectPath,
         })

@@ -25,6 +25,7 @@ pub(crate) struct AgentEntry {
 pub(crate) struct TerminalEntry {
     pub(crate) root: PathBuf,
     pub(crate) session: Arc<host_core::TerminalSession>,
+    pub(crate) on_line_submitted: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// State shared by every Tauri command.

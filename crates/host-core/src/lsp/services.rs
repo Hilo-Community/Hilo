@@ -367,6 +367,11 @@ impl LanguageServices {
         let Some(path) = session.disk_path() else {
             return; // untitled buffers have no file a server could reason about
         };
+        // Match the editor's large-file mode for this session generation.
+        if session.rope().len_bytes() > 5 * 1024 * 1024 || session.rope().len_lines() > 50_000 {
+            self.document_closed(path);
+            return;
+        }
         let Some(language_id) = language_id_for_path(path) else {
             return;
         };

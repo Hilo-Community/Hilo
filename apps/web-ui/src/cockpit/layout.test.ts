@@ -315,9 +315,9 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     const legacy = createCockpitStoreBundle({
       initialActiveSection: "files" as unknown as "sessions",
     });
-    expect(legacy.zone1.getState().activeSection).toBe("sessions");
+    expect(legacy.activityStore.getState().activeSection).toBe("sessions");
     const kept = createCockpitStoreBundle({ initialActiveSection: "search" });
-    expect(kept.zone1.getState().activeSection).toBe("search");
+    expect(kept.activityStore.getState().activeSection).toBe("search");
   });
   it("opens the right panel when a file is opened from a search result, since it starts closed", () => {
     const rootContainer = document.createElement("div");

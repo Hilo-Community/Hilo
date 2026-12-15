@@ -88,23 +88,6 @@
     font-weight: 500;
   }
 
-  .hilo-zone-4-turn-review {
-    padding: 12px;
-  }
-  .hilo-zone-4-turn-review section + section {
-    margin-top: 16px;
-  }
-  .hilo-zone-4-turn-review h3 {
-    margin: 0 0 6px;
-    color: var(--color-text-secondary);
-    font-size: 12px;
-    overflow-wrap: anywhere;
-  }
-  .hilo-zone-4-turn-review .hilo-agent-diff {
-    margin: 0;
-    overflow: auto;
-  }
-
   .hilo-zone-4-body {
     display: grid;
     grid-template-columns: minmax(0, 1fr) clamp(170px, 34%, 280px);

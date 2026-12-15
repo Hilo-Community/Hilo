@@ -5,7 +5,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use host_core::{HiloValidationState, TaskSpec, TaskState, ToolCall, WorkspaceTrustGate};
+use host_core::{
+    HiloValidationState, TaskSpec, TaskState, ToolArgValue, ToolCall, WorkspaceTrustGate,
+};
 use judge_orchestrator::acp::{ProposedEdit, WorkspaceText, MAX_FILE_BYTES};
 use judge_orchestrator::broker::{
     ExecutionError, ExecutionReport, ReconcileRequest, ToolBroker, ToolExecutor,
@@ -44,6 +46,8 @@ pub struct ReconcilableIntentDto {
     pub task_id: String,
     pub idempotency_key: String,
     pub tool_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
     pub state: DurableIntentState,
     pub reserved_tokens: u64,
     pub reserved_cost_usd_micros: u64,
@@ -234,6 +238,17 @@ pub(crate) fn recovery_snapshot(
         .map(|(task_id, intent)| ReconcilableIntentDto {
             task_id,
             idempotency_key: intent.idempotency_key,
+            request: intent.call.as_ref().and_then(|call| {
+                if call.tool_name != "network_egress"
+                    || !call.idempotency_key.starts_with("egress:")
+                {
+                    return None;
+                }
+                match call.validated_args.get("request") {
+                    Some(ToolArgValue::Text(request)) => Some(request.clone()),
+                    _ => None,
+                }
+            }),
             tool_name: intent.tool_name,
             state: intent.state,
             reserved_tokens: intent.reserved_budget.tokens,

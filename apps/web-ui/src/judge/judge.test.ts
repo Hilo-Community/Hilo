@@ -6,6 +6,7 @@ import {
 } from "@hilo/editor-cm6";
 import type { EditorTransaction } from "@hilo/protocol-types";
 import { describe, expect, it, vi } from "vitest";
+import { ChangesView } from "../agent/changes-view.js";
 import type { ChatNote } from "../agent/panel.js";
 import { CockpitDomController, createCockpitStoreBundle } from "../index.js";
 import { JudgeController } from "./controller.js";
@@ -66,6 +67,36 @@ function actions(accept: () => Promise<AcceptResponse>): ReviewPanelActions & {
 }
 
 describe("JudgeReviewPanel (LOT-015)", () => {
+  it("accepts one review as a batch and stops at a conflicting file", async () => {
+    const files = ["a.ts", "b.ts", "c.ts"].map((path) => ({
+      path,
+      base_text: BASE,
+      proposed_text: PROPOSED,
+    }));
+    let accepted = 0;
+    const recorded = actions(async () =>
+      ++accepted === 1
+        ? { type: "apply", baseRevision: 0, changes: [], state: "ReviewYellow", taskId: "task" }
+        : {
+            type: "conflict",
+            path: "b.ts",
+            reason: "changed",
+            baseText: BASE,
+            currentText: `${BASE}// mine\n`,
+            proposedText: PROPOSED,
+          },
+    );
+    const panel = new JudgeReviewPanel(document, review({ files, terminalPatch: true }), recorded);
+    panel.addReview(review({ reviewId: "another" }));
+    expect(panel.fileElement("a.ts")?.querySelector(".hilo-judge-diff-add")).toBeNull();
+    button(panel.element, "Accept 3 files").click();
+    await settle();
+    expect(recorded.calls).toEqual(["accept:a.ts", "accept:b.ts"]);
+    expect([...panel.fileChanges.keys()]).toEqual(["b.ts", "c.ts", "src/money.ts"]);
+    expect(panel.fileElement("b.ts")?.dataset.state).toBe("conflict");
+    panel.destroy();
+  });
+
   it("says under a file why it could not be verified, and nothing for a verified one", () => {
     const note = (filePath: string, message: string) => ({
       filePath,
@@ -453,6 +484,12 @@ describe("JudgeController (LOT-015)", () => {
     expect(shown).toHaveLength(1);
     expect(controller.openChatReview("chat-1", changes)).toBe(true);
     expect(shown).toHaveLength(2);
+    const turn = new ChangesView(document);
+    const turnCard = turn.update(changes, () => {});
+    const refreshTurn = () =>
+      turn.refreshReviewAction((files) => controller.hasChatReview("chat-1", files));
+    refreshTurn();
+    expect(turnCard.querySelector(".hilo-agent-review")?.textContent).toBe("Review");
 
     const panel = controller.getPanel();
     expect(panel).not.toBeNull();
@@ -462,6 +499,10 @@ describe("JudgeController (LOT-015)", () => {
     expect(host.accepted).toEqual([["review-1", "src/money.ts", "src/money.ts", 1]]);
     expect(editor.getDocumentText()).toBe(PROPOSED);
     expect(bridge.sent.at(-1)?.origin).toEqual({ Agent: { task_id: "task-1" } });
+    refreshTurn();
+    expect(turnCard.querySelector(".hilo-agent-review")?.textContent).toBe("View diff");
+    expect(controller.openChatReview("chat-1", changes)).toBe(false);
+    expect(shown).toHaveLength(2);
 
     emit({
       type: "states",
@@ -735,7 +776,7 @@ describe("Judge review in the mounted cockpit (LOT-015)", () => {
         tab.textContent,
         tab.getAttribute("aria-selected"),
       ]);
-    const first = stores.zone4.getState().activeDocumentId.split("/").pop();
+    const first = stores.inspectorStore.getState().activeDocumentId.split("/").pop();
     const changesTab = () =>
       root.querySelector<HTMLElement>('.hilo-zone-4-header [data-review-tab="true"]');
     expect(tabs()).toEqual([[first, "true"]]);
@@ -743,7 +784,7 @@ describe("Judge review in the mounted cockpit (LOT-015)", () => {
     expect(changesTab()).toBeNull();
     root.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
     root.querySelector<HTMLButtonElement>(".hilo-inspector-launcher button")?.click();
-    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(true);
     expect(changesTab()?.textContent).toBe("Changes 2");
     expect(changesTab()?.getAttribute("aria-selected")).toBe("true");
     expect(reviewHost?.hidden).toBe(false);
@@ -803,4 +844,30 @@ describe("Judge review in the mounted cockpit (LOT-015)", () => {
     editor.destroy();
     root.remove();
   });
+});
+
+it("tracks overlapping AST anchors across eight pending chats and clears closed warnings", () => {
+  const change = (id: number, anchor: string) =>
+    review({
+      reviewId: String(id),
+      chatId: `chat-${id}`,
+      symbolAnchors: { "src/money.ts": [anchor] },
+    });
+  const panel = new JudgeReviewPanel(
+    document,
+    change(1, "sub"),
+    actions(async () => {
+      throw new Error("unexpected acceptance");
+    }),
+  );
+  for (let id = 2; id <= 7; id++) panel.addReview(change(id, `unique${id}`));
+  expect(panel.element.textContent).not.toContain("AST conflict");
+  panel.addReview(change(8, "sub"));
+  expect(panel.fileElement("src/money.ts")?.textContent).toContain(
+    "AST conflict with chat-8 (sub)",
+  );
+  panel.addReview(change(8, ""));
+  expect(panel.element.textContent).toContain("Possible file overlap");
+  panel.removeReview("8");
+  expect(panel.element.textContent).not.toContain("Possible file overlap");
 });

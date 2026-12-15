@@ -231,31 +231,74 @@ pub(crate) fn resolve_authorized_workspace_file(
     Ok(canonical)
 }
 
-/// Reads up to 4 MB from disk: on a blocking worker, not on the main thread.
+// Keep small documents on the low-overhead path. Larger ones cross IPC as raw
+// chunks, without JSON escaping. The webview still needs a complete editable buffer.
+const INLINE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
+const CHUNK_BYTES: usize = 256 * 1024;
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum FileContents {
+    Inline(String),
+    Streamed { bytes: u64 },
+}
+
 #[tauri::command]
 pub async fn read_workspace_file_command(
     app: tauri::AppHandle,
     relative_path: String,
-) -> Result<String, String> {
+    chunks: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<FileContents, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        read_workspace_file(&app.state::<DesktopAppState>(), &relative_path)
+        let path = authorized_workspace_file(&app.state::<DesktopAppState>(), &relative_path)?;
+        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+        read_contents(file, |data| {
+            chunks
+                .send(tauri::ipc::InvokeResponseBody::Raw(data))
+                .map_err(|error| error.to_string())
+        })
     })
     .await
     .map_err(|error| format!("File read task failed: {error}"))?
 }
 
-fn read_workspace_file(
-    state: &tauri::State<'_, DesktopAppState>,
-    relative_path: &str,
-) -> Result<String, String> {
-    let path = authorized_workspace_file(state, relative_path)?;
-    let metadata = path
-        .metadata()
-        .map_err(|error| format!("Failed to inspect workspace file: {error}"))?;
-    if metadata.len() > 4 * 1024 * 1024 {
-        return Err("Files larger than 4 MB require Large File Mode".to_string());
+fn read_contents(
+    file: std::fs::File,
+    mut send: impl FnMut(Vec<u8>) -> Result<(), String>,
+) -> Result<FileContents, String> {
+    use std::io::Read;
+    let bytes = file.metadata().map_err(|error| error.to_string())?.len();
+    if bytes > MAX_DOCUMENT_BYTES {
+        return Err("The editor supports files up to 64 MiB".into());
     }
-    std::fs::read_to_string(path).map_err(|error| format!("Failed to read workspace file: {error}"))
+    let mut reader = file.take(bytes + 1);
+    let result = if bytes <= INLINE_BYTES {
+        let mut text = String::new();
+        reader
+            .read_to_string(&mut text)
+            .map_err(|error| error.to_string())?;
+        if text.len() as u64 != bytes {
+            return Err("File size changed during read".into());
+        }
+        FileContents::Inline(text)
+    } else {
+        let mut remaining = bytes;
+        while remaining != 0 {
+            let size = remaining.min(CHUNK_BYTES as u64) as usize;
+            let mut chunk = vec![0; size];
+            reader
+                .read_exact(&mut chunk)
+                .map_err(|error| error.to_string())?;
+            send(chunk)?;
+            remaining -= size as u64;
+        }
+        if reader.read(&mut [0]).map_err(|error| error.to_string())? != 0 {
+            return Err("File size changed during read".into());
+        }
+        FileContents::Streamed { bytes }
+    };
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -263,6 +306,25 @@ mod tests {
     use super::*;
     use crate::commands::context_index::ensure_context_engine;
     use crate::state::test_state;
+
+    #[test]
+    fn large_workspace_files_use_bounded_blocks_and_stop_on_disconnect() {
+        let file = tempfile::tempfile().unwrap();
+        let size = 20 * 1024 * 1024 + 3;
+        file.set_len(size).unwrap();
+        let mut total = 0;
+        let result = read_contents(file, |data| {
+            assert!(data.len() <= CHUNK_BYTES);
+            total += data.len() as u64;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(result, FileContents::Streamed { bytes } if bytes == size));
+        assert_eq!(total, size);
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(size).unwrap();
+        assert!(read_contents(file, |_| Err("closed".into())).is_err());
+    }
 
     #[test]
     fn opening_a_workspace_lists_it_and_builds_its_search_index() {

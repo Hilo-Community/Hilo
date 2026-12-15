@@ -32,6 +32,10 @@ pub(crate) enum JudgeEvent {
         review_id: String,
         status: ReviewStatus,
     },
+    /// A direct-disk edit (from a terminal agent) was kept or rolled back; open tabs must reload.
+    DiskFilesChanged {
+        paths: Vec<String>,
+    },
     Error {
         agent_id: u32,
         reason: String,
@@ -62,7 +66,9 @@ pub(crate) struct ReviewSummary {
     pub(super) workspace_root: PathBuf,
     /// The chat whose agent proposed the change, when the agent ran in one.
     pub(super) chat_id: Option<String>,
+    pub(super) terminal_patch: bool,
     pub(super) agent_id: u32,
+    pub(super) symbol_anchors: BTreeMap<String, BTreeSet<String>>,
     pub(super) verdict: HiloValidationState,
     pub(super) attempts: u32,
     pub(super) status: ReviewStatus,
@@ -142,6 +148,10 @@ pub(super) struct Review {
     /// The chat of the agent, kept across restarts: its pending files are what that chat's agent
     /// reads, and a newer proposal of the same chat replaces them.
     pub(super) chat: Option<String>,
+    pub(super) terminal_patch: bool,
+    /// Set when a terminal agent already wrote `proposed_text` onto disk (unlike a pasted patch).
+    /// Accepting confirms and syncs the disk content; rejecting restores `base_text` on disk.
+    pub(super) applied_on_disk: bool,
     pub(super) gate: WorkspaceTrustGate,
     pub(super) change: JudgedChange,
     pub(super) steps: Vec<StepReport>,
@@ -149,6 +159,8 @@ pub(super) struct Review {
     pub(super) stopped: Option<StopReason>,
     pub(super) preview: Option<PreviewSnapshot>,
     /// Files of the change already applied; the review closes once every file is.
+    // A concurrent acceptance changed the inputs to this verification.
+    pub(super) invalidated: bool,
     pub(super) accepted: BTreeSet<String>,
 }
 
@@ -159,6 +171,10 @@ pub(super) struct SavedReview {
     pub(super) workspace_root: PathBuf,
     #[serde(default)]
     pub(super) chat: Option<String>,
+    #[serde(default)]
+    pub(super) terminal_patch: bool,
+    #[serde(default)]
+    pub(super) applied_on_disk: bool,
     pub(super) files: Vec<ReviewFile>,
     pub(super) attempts: u32,
 }
@@ -210,6 +226,8 @@ impl SavedReview {
         Some(Review {
             agent_id: 0,
             chat: self.chat,
+            terminal_patch: self.terminal_patch,
+            applied_on_disk: self.applied_on_disk,
             gate,
             change: JudgedChange {
                 review_id: self.review_id,
@@ -222,20 +240,62 @@ impl SavedReview {
             status: ReviewStatus::Pending,
             stopped: None,
             preview: None,
+            invalidated: false,
             accepted: BTreeSet::new(),
         })
     }
 }
 
 impl Review {
+    /// Reuse the Judge's AST anchors. An empty anchor represents a file-wide operation.
+    fn symbol_anchors(&self) -> BTreeMap<String, BTreeSet<String>> {
+        use host_core::ChangeOperation;
+        let pending: BTreeSet<_> = self
+            .change
+            .files
+            .iter()
+            .filter(|file| !self.accepted.contains(&file.path))
+            .map(|file| &file.path)
+            .collect();
+        let mut anchors = BTreeMap::<String, BTreeSet<String>>::new();
+        for operation in &self.change.changeset.operations {
+            let (path, symbol) = match operation {
+                ChangeOperation::AstNodeReplace {
+                    file_path,
+                    symbol_fqn,
+                    ..
+                } => (file_path, symbol_fqn),
+                ChangeOperation::SymbolSearchReplace {
+                    file_path,
+                    anchor_symbol,
+                    ..
+                } => (file_path, anchor_symbol),
+            };
+            if pending.contains(path) {
+                anchors
+                    .entry(path.clone())
+                    .or_default()
+                    .insert(symbol.clone());
+            }
+        }
+        anchors
+    }
+
     pub(super) fn summary(&self) -> ReviewSummary {
         let evidence = &self.change.evidence.evidence;
         ReviewSummary {
             review_id: self.change.review_id.clone(),
             workspace_root: self.gate.workspace_root().to_path_buf(),
             chat_id: self.chat.clone(),
+            terminal_patch: self.terminal_patch,
             agent_id: self.agent_id,
-            verdict: evidence.verdict,
+            symbol_anchors: self.symbol_anchors(),
+            verdict: if self.invalidated && evidence.verdict == HiloValidationState::ValidatedGreen
+            {
+                HiloValidationState::StaleOrange
+            } else {
+                evidence.verdict
+            },
             attempts: self.change.attempts,
             status: self.status,
             stopped: self.stopped.map(|reason| format!("{reason:?}")),
@@ -269,7 +329,11 @@ impl Review {
                     message: item.message.clone(),
                 })
                 .collect(),
-            preview: self.preview.clone(),
+            preview: if self.invalidated {
+                None
+            } else {
+                self.preview.clone()
+            },
         }
     }
 }

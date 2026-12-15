@@ -16,11 +16,22 @@ use crate::state::{DesktopAppState, TerminalEntry};
 /// Starts a terminal; `output` receives raw frames, then one empty message when the shell
 /// exits (a real frame always holds at least one byte). `status_sink`, when given, reports a
 /// known agent CLI running in the terminal's foreground (Unix only).
+#[cfg(test)]
 pub(crate) fn open_terminal(
     state: &DesktopAppState,
     size: TerminalSize,
     sink: TerminalSink,
     status_sink: Option<TerminalStatusSink>,
+) -> Result<u32, String> {
+    open_terminal_with_input_hook(state, size, sink, status_sink, None)
+}
+
+fn open_terminal_with_input_hook(
+    state: &DesktopAppState,
+    size: TerminalSize,
+    sink: TerminalSink,
+    status_sink: Option<TerminalStatusSink>,
+    on_line_submitted: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> Result<u32, String> {
     let gate = state
         .trust_gate()
@@ -44,6 +55,7 @@ pub(crate) fn open_terminal(
             TerminalEntry {
                 root: gate.workspace_root().to_path_buf(),
                 session: Arc::new(session),
+                on_line_submitted,
             },
         );
     Ok(id)
@@ -82,6 +94,81 @@ pub(crate) fn close_terminals_of(state: &DesktopAppState, root: &std::path::Path
     }
 }
 
+struct TerminalAutoJudge {
+    checkpoints: host_core::CheckpointManager,
+    baseline_task: Option<(String, u32)>,
+    turn_seq: u64,
+}
+
+impl TerminalAutoJudge {
+    fn open(app_data_dir: &std::path::Path, workspace_root: &std::path::Path) -> Option<Self> {
+        let checkpoints = host_core::CheckpointManager::open_or_shadow(
+            workspace_root,
+            &app_data_dir.join("shadow-repos"),
+        )
+        .ok()?;
+        let mut tracker = Self {
+            checkpoints,
+            baseline_task: None,
+            turn_seq: 0,
+        };
+        tracker.refresh_baseline(0);
+        Some(tracker)
+    }
+
+    fn refresh_baseline(&mut self, terminal_id: u32) {
+        if let Some((old_task, _)) = self.baseline_task.take() {
+            let _ = self.checkpoints.discard_task(&old_task);
+        }
+        self.turn_seq += 1;
+        let task_id = format!(
+            "term-{terminal_id}-{}-{}",
+            crate::commands::agent::session_start_now(),
+            self.turn_seq
+        );
+        if let Ok(cp) =
+            self.checkpoints
+                .create_checkpoint(&task_id, host_core::CheckpointKind::BeforeAgent, &[])
+        {
+            self.baseline_task = Some((task_id, cp.seq));
+        }
+    }
+
+    fn begin_turn(&mut self, terminal_id: u32) {
+        if self.baseline_task.is_none() {
+            self.refresh_baseline(terminal_id);
+        }
+    }
+
+    fn finish_turn(&mut self, terminal_id: u32) -> Vec<host_core::WorkspaceTextDiff> {
+        let Some((task_id, seq)) = self.baseline_task.take() else {
+            self.refresh_baseline(terminal_id);
+            return Vec::new();
+        };
+        let diffs = self
+            .checkpoints
+            .diff_workspace_since(
+                &task_id,
+                seq,
+                &[],
+                judge_orchestrator::acp::MAX_FILE_BYTES,
+            )
+            .unwrap_or_default();
+        let _ = self.checkpoints.discard_task(&task_id);
+        // Advance the baseline immediately so the next turn starts from a settled pre-turn state.
+        self.refresh_baseline(terminal_id);
+        diffs
+    }
+}
+
+impl Drop for TerminalAutoJudge {
+    fn drop(&mut self) {
+        if let Some((old_task, _)) = self.baseline_task.take() {
+            let _ = self.checkpoints.discard_task(&old_task);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn terminal_open_command(
     app: tauri::AppHandle,
@@ -91,6 +178,16 @@ pub async fn terminal_open_command(
     agent_status: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopAppState>();
+        let gate = state
+            .trust_gate()
+            .ok_or_else(|| "No workspace is open".to_string())?;
+        let terminal_id_slot = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let auto_judge = Arc::new(std::sync::Mutex::new((
+            false,
+            false,
+            TerminalAutoJudge::open(&state.app_data_dir, gate.workspace_root()),
+        )));
         let sink: TerminalSink = Arc::new(move |event| {
             let bytes = match event {
                 TerminalEvent::Output(bytes) => bytes,
@@ -98,6 +195,10 @@ pub async fn terminal_open_command(
             };
             let _ = output.send(InvokeResponseBody::Raw(bytes));
         });
+        let app_for_judge = app.clone();
+        let gate_for_judge = gate.clone();
+        let slot_for_judge = Arc::clone(&terminal_id_slot);
+        let auto_for_judge = Arc::clone(&auto_judge);
         let status_sink: TerminalStatusSink = Arc::new(move |status: TerminalAgentStatus| {
             let payload = serde_json::json!({
                 "agentId": status.agent_id,
@@ -106,13 +207,73 @@ pub async fn terminal_open_command(
             })
             .to_string();
             let _ = agent_status.send(InvokeResponseBody::Json(payload));
+
+            let has_agent = status.agent_id.is_some();
+            let is_busy = has_agent && status.busy;
+            let mut finished_diffs = Vec::new();
+            if let Ok(mut guard) = auto_for_judge.lock() {
+                let was_busy = guard.0;
+                guard.0 = is_busy;
+                guard.1 = has_agent;
+                if let Some(tracker) = guard.2.as_mut() {
+                    let tid = slot_for_judge.load(Ordering::SeqCst);
+                    if !was_busy && is_busy {
+                        tracker.begin_turn(tid);
+                    } else if was_busy && !is_busy {
+                        finished_diffs = tracker.finish_turn(tid);
+                    }
+                }
+            }
+            if !finished_diffs.is_empty() {
+                let app_bg = app_for_judge.clone();
+                let gate_bg = gate_for_judge.clone();
+                std::thread::spawn(move || {
+                    let state = app_bg.state::<DesktopAppState>();
+                    if let Err(error) = crate::commands::judge::review_terminal_disk_diffs(
+                        &state,
+                        &gate_bg,
+                        finished_diffs,
+                    ) {
+                        tracing::warn!(%error, "automatic terminal Judge review skipped");
+                    }
+                });
+            }
         });
-        open_terminal(
-            &app.state::<DesktopAppState>(),
+        let slot_for_input = Arc::clone(&terminal_id_slot);
+        let auto_for_input = Arc::clone(&auto_judge);
+        let on_line_submitted: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let tid = slot_for_input.load(Ordering::SeqCst);
+            let should_snapshot = auto_for_input
+                .lock()
+                .map(|guard| {
+                    let (is_busy, has_agent, tracker) = &*guard;
+                    !*is_busy && *has_agent && tracker.as_ref().is_some_and(|t| t.baseline_task.is_none())
+                })
+                .unwrap_or(false);
+            if should_snapshot {
+                let auto_bg = Arc::clone(&auto_for_input);
+                std::thread::spawn(move || {
+                    if let Ok(mut guard) = auto_bg.lock() {
+                        if !guard.0 {
+                            if let Some(tracker) = guard.2.as_mut() {
+                                if tracker.baseline_task.is_none() {
+                                    tracker.refresh_baseline(tid);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let id = open_terminal_with_input_hook(
+            &state,
             TerminalSize { cols, rows },
             sink,
             Some(status_sink),
-        )
+            Some(on_line_submitted),
+        )?;
+        terminal_id_slot.store(id, Ordering::SeqCst);
+        Ok(id)
     })
     .await
     .map_err(|error| format!("Terminal task failed: {error}"))?
@@ -124,6 +285,16 @@ pub fn terminal_write_command(
     id: u32,
     data: String,
 ) -> Result<(), String> {
+    if data.as_bytes().iter().any(|b| matches!(b, b'\r' | b'\n')) {
+        let hook = state
+            .terminals
+            .lock()
+            .ok()
+            .and_then(|t| t.get(&id).and_then(|e| e.on_line_submitted.clone()));
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
     terminal(&state, id)?
         .write(data.as_bytes())
         .map_err(|error| error.to_string())
@@ -139,6 +310,32 @@ pub fn terminal_resize_command(
     terminal(&state, id)?
         .resize(TerminalSize { cols, rows })
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn terminal_review_patch_command(
+    app: tauri::AppHandle,
+    id: u32,
+    patch: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DesktopAppState>();
+        let root = state
+            .terminals
+            .lock()
+            .map_err(|_| "terminals lock poisoned")?
+            .get(&id)
+            .ok_or("This terminal is closed")?
+            .root
+            .clone();
+        let gate = state
+            .trust_gate()
+            .filter(|gate| gate.workspace_root() == root)
+            .ok_or("Open this terminal's workspace to review its patch")?;
+        crate::commands::judge::review_terminal_patch(&state, &gate, &patch)
+    })
+    .await
+    .map_err(|error| format!("Terminal patch review failed: {error}"))?
 }
 
 #[tauri::command]

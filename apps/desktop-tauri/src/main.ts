@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { cloudHost } from "./cloud-host.js";
+import { readWorkspaceFile } from "./workspace-reader.js";
 import "@hilo/web-ui/theme.css";
 import type { NativeMigrationReport, WorkspaceTrustReport } from "@hilo/web-ui";
 import {
@@ -167,8 +168,7 @@ function bootDesktopApp(host: HTMLElement): () => void {
         ),
         closeWorkspaceSessions: (path) =>
           invoke<void>("close_workspace_sessions_command", { root: path }),
-        readWorkspaceFile: (path) =>
-          invoke<string>("read_workspace_file_command", { relativePath: path }),
+        readWorkspaceFile: (path) => readWorkspaceFile(path, invoke, new Channel<ArrayBuffer>()),
         // Rust holds the window open while this is above zero (see commands/window.rs).
         onUnsavedCountChange: (count) => {
           void invoke("report_unsaved_buffers_command", { count });

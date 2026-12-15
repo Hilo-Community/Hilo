@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use host_core::{TaskSpec, TaskState};
+use host_core::{TaskSpec, TaskState, ToolArgValue};
 
 use super::journal::Journal;
 use super::record::{
@@ -27,6 +27,33 @@ fn valid_task_id(task_id: &str) -> bool {
 
 fn millis(duration: Duration) -> Millis {
     Millis::try_from(duration.as_millis()).unwrap_or(Millis::MAX)
+}
+
+fn can_close_interrupted_provider_transfer(intent: &DurableIntentRecord) -> bool {
+    let Some(call) = intent.call.as_ref() else {
+        return false;
+    };
+    if call.tool_name != "network_egress" || !call.idempotency_key.starts_with("egress:") {
+        return false;
+    }
+    // Match the exact destinations persisted by the ACP gateway, including journals created
+    // before automatic recovery existed. An interrupted Codex token exchange can be abandoned:
+    // the agent can sign in again if needed, regardless of whether a token was issued.
+    // Generic egress and account changes remain manual.
+    matches!(
+        call.validated_args.get("request"),
+        Some(ToolArgValue::Text(request)) if matches!(
+            request.as_str(),
+            "POST https://auth.openai.com:443/oauth/token"
+                | "POST https://chatgpt.com:443/backend-api/codex/responses"
+                | "POST https://chatgpt.com:443/backend-api/codex/responses/compact"
+                | "GET https://chatgpt.com:443/backend-api/codex/models"
+                | "GET https://chatgpt.com:443/backend-api/wham/usage"
+                | "GET https://chatgpt.com:443/backend-api/wham/accounts/check"
+                | "GET https://chatgpt.com:443/backend-api/accounts/check/v4-2023-04-27"
+                | "POST https://api.openai.com:443/v1/chat/completions"
+        )
+    )
 }
 
 /// Stores every task of a workspace under one directory and is the only way to change them.
@@ -77,6 +104,24 @@ impl TaskStateRepository {
                 apply(&mut snapshot, record);
             }
             snapshot.lease = None;
+            if !snapshot.state.is_terminal() {
+                let keys: Vec<_> = snapshot
+                    .pending_intents
+                    .keys()
+                    .filter(|key| {
+                        snapshot
+                            .durable_intents
+                            .get(*key)
+                            .is_some_and(can_close_interrupted_provider_transfer)
+                    })
+                    .cloned()
+                    .collect();
+                if !keys.is_empty() {
+                    let record = Record::ProviderTransfersInterrupted { keys };
+                    journal.append(&record)?;
+                    apply(&mut snapshot, record);
+                }
+            }
             if !snapshot.state.is_terminal() && !snapshot.pending_intents.is_empty() {
                 let has_in_flight = snapshot
                     .durable_intents

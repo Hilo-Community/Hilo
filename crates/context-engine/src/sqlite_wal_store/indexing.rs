@@ -14,9 +14,8 @@ impl SqliteWalContextEngine {
         self.vector_changes.mark(Some(norm_path.clone()));
         if self.scanner.check_path_acl(&norm_path).is_err() {
             // Ensure any previously indexed entries for this path are purged
-            if self.files.remove(&norm_path).is_some() {
-                self.remove_chunks_for_file(&norm_path);
-                self.rebuild_impact_analyzer_from_chunks();
+            if write_wal {
+                self.remove_file(&norm_path)?;
             }
             return Ok(None);
         }
@@ -63,13 +62,7 @@ impl SqliteWalContextEngine {
         self.sync_symbol_edges_from_impact_analyzer();
 
         if write_wal {
-            let frame = WalMutationFrame::FileIndexed {
-                file_row: file_row.clone(),
-                chunks,
-                fts_rows,
-                edges: self.symbol_edges.clone(),
-            };
-            self.append_wal_frame(&frame)?;
+            self.persist_file(&file_row.file_path)?;
         }
 
         Ok(Some(file_row))

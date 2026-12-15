@@ -83,10 +83,18 @@ export class ChangesView {
     header.append(this.title, this.review);
     this.element.append(header, this.list);
   }
+  refreshReviewAction(hasPendingReview: (changes: readonly FileChange[]) => boolean): void {
+    const label = hasPendingReview(this.shown)
+      ? UI_STRINGS.agent.reviewChanges
+      : UI_STRINGS.agent.viewDiff;
+    if (this.review.textContent !== label) this.review.textContent = label;
+  }
+
   update(
     changes: FileChange[],
     openLocation: (path: string, line: number) => void,
     openReview?: (changes: readonly FileChange[]) => boolean,
+    hasPendingReview?: (changes: readonly FileChange[]) => boolean,
   ): HTMLElement {
     if (
       this.shown.length === changes.length &&
@@ -97,6 +105,7 @@ export class ChangesView {
     )
       return this.element;
     this.shown = changes;
+    if (hasPendingReview) this.refreshReviewAction(hasPendingReview);
     const previewToggles: ((expanded: boolean) => void)[] = [];
     const counts = (a: number, r: number) => {
       const wrap = this.doc.createElement("span");

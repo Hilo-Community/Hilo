@@ -170,6 +170,7 @@ pub fn run() {
             commands::terminal::terminal_open_command,
             commands::terminal::terminal_write_command,
             commands::terminal::terminal_resize_command,
+            commands::terminal::terminal_review_patch_command,
             commands::terminal::terminal_close_command,
             commands::trust::workspace_trust_command,
             commands::trust::request_workspace_trust_command,

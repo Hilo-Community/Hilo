@@ -13,6 +13,7 @@ use std::{
 
 use host_core::{utf16_to_char_idx, Utf16CodeUnitOffset};
 use model_gateway::{
+    llama_cpp::{self, LlamaCppBackend},
     memory::{self, Recommendation},
     ollama::{self, InstalledModel, OllamaBackend, OllamaError},
     window::{context_bounds, MAX_OUTPUT_TOKENS},
@@ -148,6 +149,19 @@ pub(crate) struct CompletionState {
     active_pulls: Arc<Mutex<BTreeMap<String, CancellationToken>>>,
 }
 
+fn local_gateway(registry: ModelRegistry, timeout: Duration) -> ModelGateway {
+    use host_core::ModelProviderKind;
+    ModelGateway::new(registry)
+        .with_backend(
+            ModelProviderKind::LocalOllama,
+            Arc::new(OllamaBackend::new(timeout)),
+        )
+        .with_backend(
+            ModelProviderKind::LocalLlamaCpp,
+            Arc::new(LlamaCppBackend::new(timeout)),
+        )
+}
+
 impl CompletionState {
     pub(crate) fn new(app_data_dir: &std::path::Path) -> Self {
         let settings_path = app_data_dir.join(SETTINGS_FILE);
@@ -156,14 +170,11 @@ impl CompletionState {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         Self {
-            gateway: Arc::new(ModelGateway::new(ModelRegistry::builtin()).with_backend(
-                host_core::ModelProviderKind::LocalOllama,
-                Arc::new(OllamaBackend::new(Duration::from_secs(20))),
+            gateway: Arc::new(local_gateway(
+                llama_cpp::completion_registry(),
+                Duration::from_secs(20),
             )),
-            chat_gateway: ModelGateway::new(ModelRegistry::local_chat()).with_backend(
-                host_core::ModelProviderKind::LocalOllama,
-                Arc::new(OllamaBackend::new(Duration::from_secs(90))),
-            ),
+            chat_gateway: local_gateway(llama_cpp::chat_registry(), Duration::from_secs(90)),
             acp_registry: ModelRegistry::local_acp(),
             budget: Arc::new(TokenBudget::new(SESSION_TOKEN_BUDGET)),
             settings: Mutex::new(settings),
@@ -271,6 +282,7 @@ impl CompletionState {
             .get(model_id)
             .or_else(|| self.chat_gateway.registry().get(model_id))
             .or_else(|| self.acp_registry.get(model_id))
+            .filter(|entry| entry.kind == host_core::ModelProviderKind::LocalOllama)
     }
 
     fn validate_and_save_settings(&self, settings: CompletionSettings) -> Result<(), String> {
@@ -680,7 +692,11 @@ fn build_model_options(
         .entries()
         .iter()
         .map(|entry| {
-            let matched = find_installed(installed, &entry.model_name);
+            let matched = if entry.kind == host_core::ModelProviderKind::LocalOllama {
+                find_installed(installed, &entry.model_name)
+            } else {
+                None
+            };
             ModelOption {
                 id: entry.id.clone(),
                 name: entry.display_name.clone(),
@@ -701,6 +717,7 @@ fn build_install_hint(
 ) -> Option<String> {
     active_id
         .and_then(|id| registry.get(id))
+        .filter(|entry| entry.kind == host_core::ModelProviderKind::LocalOllama)
         .filter(|entry| find_installed(installed, &entry.model_name).is_none())
         .map(|entry| format!("ollama pull {}", entry.model_name))
 }
@@ -975,6 +992,28 @@ mod tests {
         let (_entry, _token, guard) = state.start_pull_slot("ollama/qwen3:8b").unwrap();
         drop(guard);
         assert!(state.prepare_delete("ollama/qwen3:8b").is_ok());
+    }
+
+    #[test]
+    fn llama_server_is_selectable_but_never_managed_by_ollama() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = CompletionState::new(dir.path());
+        let id = llama_cpp::SERVER_ID;
+        state
+            .validate_and_save_settings(CompletionSettings {
+                enabled: true,
+                model_id: Some(id.into()),
+                chat_model_id: Some(id.into()),
+                acp_model_id: None,
+            })
+            .unwrap();
+        assert_eq!(
+            state.model_id_for_memory(&state.settings(), 0).as_deref(),
+            Some(id)
+        );
+        assert!(state.start_pull_slot(id).is_err());
+        assert!(state.prepare_delete(id).is_err());
+        assert!(build_install_hint(state.gateway.registry(), Some(id), None).is_none());
     }
 
     #[test]

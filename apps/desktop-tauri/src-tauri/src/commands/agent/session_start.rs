@@ -516,8 +516,30 @@ pub(super) fn start_session(
         // being refused with "already connected" until that orphan expires.
         super::stop_all(take_sessions_of_slot(&state, slot)?);
     }
+    // The account lock serializes launches through insertion. Count after replacing
+    // an orphaned chat, before allocating a worktree or starting another process.
+    const MAX_WORKSPACE_AGENTS: usize = 8;
+    let active = state
+        .agents
+        .lock()
+        .map_err(|_| "agents lock poisoned")?
+        .values()
+        .filter(|entry| entry.gate.workspace_root() == gate.workspace_root())
+        .count();
+    if active >= MAX_WORKSPACE_AGENTS {
+        return Err(
+            "This workspace already has eight active agents. Close one before starting another."
+                .into(),
+        );
+    }
     let mut task = provision_at(&state, &root, id, worktree_slot.clone())?;
-    crate::commands::judge::register_agent_chat(&state, id, chat, Some(task.worktree.clone()));
+    crate::commands::judge::register_agent_chat(
+        &state,
+        id,
+        &root,
+        chat,
+        Some(task.worktree.clone()),
+    );
     crate::commands::judge::register_agent_cycle(
         &state,
         id,
@@ -553,7 +575,10 @@ pub(super) fn start_session(
         .strip_prefix(&root)
         .map_or_else(|_| program.clone(), |p| task.worktree.join(p));
     let mut spec = task_spec(&task.task_id, &root, task.checkpoint);
-    spec.policy.network_allowed = matches!(runtime.network, AgentNetwork::ProviderOnly { .. });
+    spec.policy.network_allowed = matches!(
+        runtime.network,
+        AgentNetwork::ProviderOnly { .. } | AgentNetwork::CodexAccount
+    );
     let (repository, lease, signed, authority) = start_task(&state, spec)?;
     let runner = sandbox_runner(&state)?;
     let mut text = workspace_text(&state, root, task.files)?;
@@ -569,7 +594,7 @@ pub(super) fn start_session(
         (
             AgentNetwork::ProviderOnly { .. },
             AgentCredentials::HostMediated { .. }
-        )
+        ) | (AgentNetwork::CodexAccount, AgentCredentials::Account { .. })
     );
     let host = AcpHost {
         session_resources: Vec::new(),

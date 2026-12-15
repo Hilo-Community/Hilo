@@ -25,6 +25,8 @@ pub fn recommend(registry: &ModelRegistry, available: u64) -> Recommendation {
     let mut local: Vec<&ModelEntry> = registry
         .entries()
         .iter()
+        // A separately managed llama-server must be selected explicitly.
+        .filter(|entry| entry.kind != host_core::ModelProviderKind::LocalLlamaCpp)
         .filter(|entry| entry.destination == host_core::AuthorizedDestination::LocalOnly)
         .collect();
     local.sort_by_key(|entry| entry.min_free_memory_bytes);

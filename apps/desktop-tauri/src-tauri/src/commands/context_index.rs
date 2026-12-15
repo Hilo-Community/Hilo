@@ -69,7 +69,18 @@ pub(crate) fn ensure_context_engine(state: &DesktopAppState) -> bool {
     if workspace.context_engine().is_some() {
         return true;
     }
-    let db_path = state.app_data_dir.join("context.sqlite3");
+    let key = workspace.root().map_or_else(
+        || "empty".to_owned(),
+        |root| {
+            blake3::hash(root.as_os_str().as_encoded_bytes())
+                .to_hex()
+                .to_string()
+        },
+    );
+    let db_path = state
+        .app_data_dir
+        .join("context")
+        .join(format!("{key}.sqlite3"));
     let built = match workspace.root() {
         Some(root) => SqliteWalContextEngine::open(
             &db_path,

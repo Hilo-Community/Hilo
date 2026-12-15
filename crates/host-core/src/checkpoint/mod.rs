@@ -116,6 +116,15 @@ pub struct Checkpoint {
     pub skipped: Vec<SkippedPath>,
 }
 
+/// One UTF-8 text file changed between a recorded checkpoint and the current workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceTextDiff {
+    /// Workspace-relative `/` path.
+    pub path: String,
+    pub before: String,
+    pub after: String,
+}
+
 #[derive(Debug, Error)]
 pub enum CheckpointError {
     #[error("{0} is not inside a Git repository with a working tree")]
@@ -459,6 +468,91 @@ impl CheckpointManager {
         let now = snapshot::snapshot_workspace(&self.scope(&repo), buffers)?;
         let trees: Vec<Oid> = history[start..].iter().map(|record| record.tree).collect();
         rollback::rollback(&repo, &self.workdir, &trees, now.tree, options)
+    }
+
+    /// Lists UTF-8 text files modified, added or deleted on disk/buffers since `seq` of `task_id`.
+    pub fn diff_workspace_since(
+        &self,
+        task_id: &str,
+        seq: u32,
+        buffers: &[UnsavedBuffer<'_>],
+        max_file_bytes: usize,
+    ) -> Result<Vec<WorkspaceTextDiff>, CheckpointError> {
+        validate_task_id(task_id)?;
+        let repo = self.lock();
+        let history = load_history(&repo, task_id)?;
+        let start = history
+            .iter()
+            .find(|record| record.seq == seq)
+            .ok_or_else(|| CheckpointError::UnknownCheckpoint {
+                task_id: task_id.to_string(),
+                seq,
+            })?;
+        let now = snapshot::snapshot_workspace(&self.scope(&repo), buffers)?;
+        if start.tree == now.tree {
+            return Ok(Vec::new());
+        }
+        let old_tree = repo.find_tree(start.tree)?;
+        let new_tree = repo.find_tree(now.tree)?;
+        let mut options = git2::DiffOptions::new();
+        options
+            .include_typechange(true)
+            .ignore_submodules(true)
+            .skip_binary_check(true);
+        let diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut options))?;
+        let mut changes = Vec::new();
+        let read_utf8 = |id: Oid| -> Option<String> {
+            if id.is_zero() {
+                return Some(String::new());
+            }
+            let blob = repo.find_blob(id).ok()?;
+            let bytes = blob.content();
+            if bytes.len() > max_file_bytes || bytes.contains(&0) {
+                return None;
+            }
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        };
+        for delta in diff.deltas() {
+            let old_file = delta.old_file();
+            let new_file = delta.new_file();
+            let is_text_mode = |mode: git2::FileMode| {
+                matches!(
+                    u32::from(mode),
+                    0 | snapshot::MODE_FILE | snapshot::MODE_EXECUTABLE
+                )
+            };
+            if !is_text_mode(old_file.mode()) || !is_text_mode(new_file.mode()) {
+                continue;
+            }
+            let Some(path_bytes) = new_file.path_bytes().or_else(|| old_file.path_bytes()) else {
+                continue;
+            };
+            let Ok(repo_relative) = paths::from_git_path(path_bytes) else {
+                continue;
+            };
+            let Ok(workspace_relative) = repo_relative.strip_prefix(&self.prefix) else {
+                continue;
+            };
+            let Some(relative_str) = workspace_relative.to_str() else {
+                continue;
+            };
+            let path = relative_str.replace('\\', "/");
+            if path.is_empty() {
+                continue;
+            }
+            let (Some(before), Some(after)) = (read_utf8(old_file.id()), read_utf8(new_file.id()))
+            else {
+                continue;
+            };
+            if before != after {
+                changes.push(WorkspaceTextDiff {
+                    path,
+                    before,
+                    after,
+                });
+            }
+        }
+        Ok(changes)
     }
 
     fn scope<'a>(&'a self, repo: &'a Repository) -> snapshot::SnapshotScope<'a> {

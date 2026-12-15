@@ -148,6 +148,9 @@ export class RecoveryView {
     view.element.dataset.intentState = intent.state;
 
     view.body.append(el(this.doc, "p", "hilo-agent-card-note", UI_STRINGS.agent.reconcileNote));
+    if (intent.request) {
+      view.body.append(el(this.doc, "p", "hilo-agent-card-note", intent.request));
+    }
     const budgetParts = [
       `${intent.reservedToolCalls} call(s)`,
       intent.reservedTokens ? `${intent.reservedTokens} tok` : "",

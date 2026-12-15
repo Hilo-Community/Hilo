@@ -21,7 +21,8 @@ describe("the title an agent gives its session", () => {
     const stores = createCockpitStoreBundle();
     const id = stores.createChat({ agentId: "claude-acp", agentName: "Claude Agent" });
     if (!id) throw new Error("no chat");
-    const title = () => stores.zone3.getState().chats.find((chat) => chat.chatId === id)?.title;
+    const title = () =>
+      stores.sessionsStore.getState().chats.find((chat) => chat.chatId === id)?.title;
     // Default name ("Claude Agent"): the agent's title replaces it. The panel header and the
     // sidebar both read the session's title from here.
     stores.applyAgentTitle(id, "Mensajes ACP hasta Hilo");

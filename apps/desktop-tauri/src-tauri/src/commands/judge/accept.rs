@@ -3,6 +3,19 @@
 
 use super::*;
 
+fn active_review_gate(
+    state: &DesktopAppState,
+    review: &Review,
+) -> Result<WorkspaceTrustGate, String> {
+    let gate = state
+        .trust_gate()
+        .filter(|gate| gate.workspace_root() == review.gate.workspace_root())
+        .ok_or("Open the reviewed workspace before accepting the change")?;
+    gate.authorize(host_core::GatedCapability::WorkspaceLocalBinary)
+        .map_err(|error| error.to_string())?;
+    Ok(gate)
+}
+
 /// Plans accepting `path` of a review into the open document `(document_id, generation)`.
 pub(crate) fn plan_accept_into(
     state: &DesktopAppState,
@@ -21,19 +34,8 @@ pub(crate) fn plan_accept_into(
     if review.accepted.contains(path) {
         return Err("This file is already accepted".into());
     }
-    let active_gate;
-    let gate = if review.agent_id == 0 {
-        active_gate = state.trust_gate();
-        active_gate
-            .as_ref()
-            .filter(|gate| gate.workspace_root() == review.gate.workspace_root())
-            .ok_or("Open the reviewed workspace before accepting the change")?
-    } else {
-        &review.gate
-    };
-    gate.authorize(host_core::GatedCapability::WorkspaceLocalBinary)
-        .map_err(|e| e.to_string())?;
-    let root = review.gate.workspace_root();
+    let gate = active_review_gate(state, review)?;
+    let root = gate.workspace_root();
     let session = bridge
         .document_service()
         .session(document_id, session_generation)
@@ -41,15 +43,66 @@ pub(crate) fn plan_accept_into(
     if session.disk_path() != Some(root.join(path).as_path()) {
         return Err("The open document is not the reviewed file".into());
     }
-    let base_text = review
+    let (base_text, proposed_text, applied_on_disk) = review
         .change
         .files
         .iter()
         .find(|file| file.path == path)
-        .map(|file| file.base_text.clone())
+        .map(|file| {
+            (
+                file.base_text.clone(),
+                file.proposed_text.clone(),
+                review.applied_on_disk,
+            )
+        })
         .ok_or("This file is not part of the review")?;
+    // When a terminal agent already wrote `proposed_text` directly onto disk and the editor opened
+    // that modified file from disk, `session.rope()` already matches `proposed_text`: compile from
+    // `base_text` only to recover the validated ranges, and emit a zero-edit `Apply` plan.
+    if applied_on_disk && session.text() == proposed_text {
+        let base_rope = Rope::from_str(&base_text);
+        if let Ok(mut plan) = plan_accept(&state.judge.authority, &review.change, path, &base_rope)
+        {
+            plan.base_content_hash = session.content_blake3_hash().to_string();
+            plan.changes.clear();
+            if review.invalidated {
+                for (_, state) in &mut plan.ranges {
+                    if *state == HiloValidationState::ValidatedGreen {
+                        *state = HiloValidationState::StaleOrange;
+                    }
+                }
+            }
+            let state_after = plan
+                .ranges
+                .first()
+                .map_or(HiloValidationState::ReviewYellow, |(_, state)| *state);
+            let response = AcceptResponse::Apply {
+                task_id: review.change.changeset.task_id.clone(),
+                base_revision: session.interactive_revision(),
+                changes: Vec::new(),
+                state: state_after,
+            };
+            inner.accepts.insert(
+                (document_id.to_string(), session_generation),
+                PendingAccept {
+                    review_id: review_id.to_string(),
+                    path: path.to_string(),
+                    base_revision: session.interactive_revision(),
+                    plan,
+                },
+            );
+            return Ok(response);
+        }
+    }
     match plan_accept(&state.judge.authority, &review.change, path, session.rope()) {
-        Ok(plan) => {
+        Ok(mut plan) => {
+            if review.invalidated {
+                for (_, state) in &mut plan.ranges {
+                    if *state == HiloValidationState::ValidatedGreen {
+                        *state = HiloValidationState::StaleOrange;
+                    }
+                }
+            }
             let state_after = plan
                 .ranges
                 .first()
@@ -110,13 +163,18 @@ pub(crate) fn authorize_transaction(
     let key = (tx.document_id.clone(), tx.session_generation);
     let refused = || "An agent edit is applied only through an accepted Judge review".to_string();
     let pending = inner.accepts.remove(&key).ok_or_else(refused)?;
-    let review_matches = inner.reviews.get(&pending.review_id).is_some_and(|review| {
-        review.status == ReviewStatus::Pending && &review.change.changeset.task_id == task_id
-    });
+    let review = inner
+        .reviews
+        .get(&pending.review_id)
+        .filter(|review| {
+            review.status == ReviewStatus::Pending && &review.change.changeset.task_id == task_id
+        })
+        .ok_or_else(refused)?;
+    let gate = active_review_gate(state, review)?;
     let session = documents
         .session(&tx.document_id, tx.session_generation)
         .map_err(|e| e.to_string())?;
-    if !review_matches
+    if session.disk_path() != Some(gate.workspace_root().join(&pending.path).as_path())
         || tx.base_revision != pending.base_revision
         || session.interactive_revision() != pending.base_revision
         || !matches_plan(&pending.plan, session.rope(), &tx.changes)
@@ -176,13 +234,14 @@ pub(crate) fn after_transaction(
     let content_hash = session.content_blake3_hash().to_string();
     let current = session.text();
     let mut rebased = Vec::new();
-    let mut path_for_views = String::new();
+    let mut view_update = None;
+    let mut disk_synced = false;
     let mut closed = false;
     if let Ok(mut inner) = state.judge.lock() {
         let gate = inner
             .reviews
             .get(&review_id)
-            .map(|review| review.gate.clone());
+            .and_then(|review| active_review_gate(state, review).ok());
         if let Some(gate) = gate {
             inner.accepted_builds.remove(gate.workspace_root());
             inner.stale.insert(
@@ -197,11 +256,13 @@ pub(crate) fn after_transaction(
             }
         }
         if let Some(review) = inner.reviews.get_mut(&review_id) {
+            disk_synced = review.applied_on_disk;
+            view_update = Some((review.gate.workspace_root().to_path_buf(), path.clone()));
+            review.invalidated |= stale;
             review.accepted.insert(path.clone());
             closed = review.accepted.len() == review.change.files.len();
         }
         rebased = rebase_others(state, &mut inner, &review_id, &path, &current);
-        path_for_views = path;
         let saved = if closed {
             if let Some(review) = inner.reviews.remove(&review_id) {
                 let root = review.gate.workspace_root().to_path_buf();
@@ -210,7 +271,8 @@ pub(crate) fn after_transaction(
                     .artifacts
                     .iter()
                     .filter(|a| a.kind == host_core::TESTED_FILE_ARTIFACT_KIND);
-                if evidence.verdict == HiloValidationState::ValidatedGreen
+                if !review.invalidated
+                    && evidence.verdict == HiloValidationState::ValidatedGreen
                     && tested.clone().count() == review.accepted.len()
                     && tested.all(|a| review.accepted.contains(&a.name))
                 {
@@ -226,6 +288,9 @@ pub(crate) fn after_transaction(
         if let Err(error) = saved {
             tracing::warn!(%error, "could not update the pending Judge review on disk");
         }
+    }
+    if disk_synced {
+        let _ = documents.refresh_known_disk_hash(&tx.document_id, tx.session_generation);
     }
     state.judge.wake.notify_all();
     state.judge.emit(JudgeEvent::States {
@@ -244,7 +309,9 @@ pub(crate) fn after_transaction(
         state.judge.emit(JudgeEvent::ReviewReady { review });
     }
     // The document lock is held here: the accepted text is known, no need to read it again.
-    refresh_views(state, &BTreeMap::from([(path_for_views, current)]));
+    if let Some((root, path)) = view_update {
+        refresh_views(state, &root, &BTreeMap::from([(path, current)]));
+    }
 }
 
 /// The other pending changes to `path` (another chat's, or an older one), redrawn on the text
@@ -257,9 +324,16 @@ pub(super) fn rebase_others(
     path: &str,
     current: &str,
 ) -> Vec<ReviewSummary> {
+    let Some(source) = inner.reviews.get(except) else {
+        return Vec::new();
+    };
+    let root = source.gate.workspace_root().to_path_buf();
     let mut updated = Vec::new();
     for (id, review) in inner.reviews.iter_mut() {
-        if id == except || review.status != ReviewStatus::Pending || review.accepted.contains(path)
+        if review.gate.workspace_root() != root
+            || id == except
+            || review.status != ReviewStatus::Pending
+            || review.accepted.contains(path)
         {
             continue;
         }
@@ -274,28 +348,32 @@ pub(super) fn rebase_others(
         if file.base_text == current {
             continue;
         }
-        let proposal = FileProposal {
-            path: path.to_string(),
-            old_text: file.base_text.clone(),
-            new_text: file.proposed_text.clone(),
-        };
-        let Some(changeset) = changeset_from_proposals(id, id, 0, &[proposal]) else {
+        let previously_invalid = review.invalidated;
+        review.invalidated = true;
+        inner.accepts.retain(|_, pending| pending.review_id != *id);
+        if let Some(rebased) = rebase_file(id, file, current) {
+            *file = rebased;
+        } else if previously_invalid {
             continue;
-        };
-        let compiled = AstChangeSetCompiler::compile_changeset(&changeset, |candidate| {
-            (candidate == path).then(|| Rope::from_str(current))
-        });
-        let Ok(compiled) = compiled else {
-            continue;
-        };
-        let Some(result) = compiled.files.first() else {
-            continue;
-        };
-        *file = ReviewFile::from_compiled(current, result);
+        }
         if let Err(error) = state.judge.persist_review(review) {
             tracing::warn!(%error, "could not update a rebased Judge review on disk");
         }
         updated.push(review.summary());
     }
     updated
+}
+
+fn rebase_file(id: &str, file: &ReviewFile, current: &str) -> Option<ReviewFile> {
+    let proposal = FileProposal {
+        path: file.path.clone(),
+        old_text: file.base_text.clone(),
+        new_text: file.proposed_text.clone(),
+    };
+    let changeset = changeset_from_proposals(id, id, 0, &[proposal])?;
+    let compiled = AstChangeSetCompiler::compile_changeset(&changeset, |candidate| {
+        (candidate == file.path).then(|| Rope::from_str(current))
+    })
+    .ok()?;
+    Some(ReviewFile::from_compiled(current, compiled.files.first()?))
 }

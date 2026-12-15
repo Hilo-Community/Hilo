@@ -1,6 +1,18 @@
-import type { Compartment, Extension } from "@codemirror/state";
+import {
+  copyLineDown,
+  copyLineUp,
+  cursorPageDown,
+  deleteLine,
+  redo,
+  toggleLineComment,
+  undo,
+} from "@codemirror/commands";
+import { openSearchPanel, selectNextOccurrence } from "@codemirror/search";
+import { type Compartment, type Extension, Prec } from "@codemirror/state";
+import type { Command } from "@codemirror/view";
 import { type KeyBinding, keymap } from "@codemirror/view";
 import type { DeclarativeVsixTheme } from "./editor-theme.js";
+import { vimEditing } from "./vim.js";
 
 export type KeymapPresetId = "VsCode" | "Vim" | "JetBrains";
 
@@ -184,27 +196,51 @@ export const KEYMAP_PRESET_BINDINGS: Record<KeymapPresetId, readonly Cm6Translat
   ],
 };
 
+const editorCommands = new Map<string, Command>([
+  ["editor.action.commentLine", toggleLineComment],
+  ["editor.action.copyLinesDownAction", copyLineDown],
+  ["editor.action.copyLinesUpAction", copyLineUp],
+  ["editor.action.deleteLines", deleteLine],
+  ["editor.action.addSelectionToNextFindMatch", selectNextOccurrence],
+  ["actions.find", openSearchPanel],
+  ["editor.action.startFindReplaceAction", openSearchPanel],
+  ["jetbrains.duplicateLine", copyLineDown],
+  ["jetbrains.deleteLine", deleteLine],
+  ["vim.redo", redo],
+  ["vim.pageDown", cursorPageDown],
+  ["undo", undo],
+  ["redo", redo],
+]);
+
 export function createKeymapExtension(
   preset: KeymapPresetId,
   customBindings: readonly Cm6TranslatedKeybinding[],
-  onCommandTriggered?: (command: string, cm6Key: string) => void,
+  onCommandTriggered?: (command: string, cm6Key: string) => boolean,
 ): Extension {
-  const merged = [...KEYMAP_PRESET_BINDINGS[preset], ...customBindings];
+  const merged = [...customBindings, ...KEYMAP_PRESET_BINDINGS[preset]];
   const cmBindings: KeyBinding[] = merged.map((entry) => ({
     key: entry.cm6Key,
-    run: () => {
-      onCommandTriggered?.(entry.command, entry.cm6Key);
-      return true;
+    run: (view) => {
+      const condition = entry.whenClause?.trim();
+      if (
+        condition &&
+        (!(condition === "editorTextFocus" || condition === "editorFocus") || !view.hasFocus)
+      )
+        return false;
+      const action = editorCommands.get(entry.command);
+      if (action && !action(view)) return false;
+      const handled = onCommandTriggered?.(entry.command, entry.cm6Key);
+      return action !== undefined || handled === true;
     },
   }));
-  return keymap.of(cmBindings);
+  return [Prec.high(keymap.of(cmBindings)), preset === "Vim" ? vimEditing : []];
 }
 
 export function createKeymapCompartmentExtension(
   compartment: Compartment,
   preset: KeymapPresetId,
   customBindings: readonly Cm6TranslatedKeybinding[],
-  onCommandTriggered?: (command: string, cm6Key: string) => void,
+  onCommandTriggered?: (command: string, cm6Key: string) => boolean,
 ): Extension {
   return compartment.of(createKeymapExtension(preset, customBindings, onCommandTriggered));
 }

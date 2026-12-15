@@ -23,6 +23,7 @@ export type ButtonFactory = (label: string, click: () => void) => HTMLButtonElem
 type Actions = {
   openLocation: (path: string, line: number) => void;
   openReview?: (changes: readonly FileChange[]) => boolean;
+  hasPendingReview?: (changes: readonly FileChange[]) => boolean;
   answer: (permissionId: string, choice: boolean | string) => void;
   /** Sends the last request again; offered under the latest finished answer. */
   retry?: () => void;
@@ -90,6 +91,10 @@ export class ConversationView {
       : null,
     private readonly now: () => number = () => performance.now(),
   ) {}
+
+  refreshReviewActions(hasPendingReview: (changes: readonly FileChange[]) => boolean): void {
+    for (const view of this.changes.values()) view.refreshReviewAction(hasPendingReview);
+  }
 
   /** Draws a message: a streaming answer that grew is typed out over the next frames. */
   private drawMessage(
@@ -223,7 +228,9 @@ export class ConversationView {
         view = new ChangesView(doc);
         this.changes.set(first.id, view);
       }
-      content.push(view.update(files, actions.openLocation, actions.openReview));
+      content.push(
+        view.update(files, actions.openLocation, actions.openReview, actions.hasPendingReview),
+      );
     };
     const toolElement = (tool: AgentState["tools"][number]) => {
       turn.push(tool);

@@ -1,5 +1,7 @@
 //! One ACP agent session: the supervisor the Host drives, and the worker loop that speaks the
 //! protocol. Signing in lives in `sign_in`, tool calls and permissions in `tools`.
+#[cfg(target_os = "macos")]
+mod codex_account;
 mod connection;
 mod launch;
 mod sign_in;
@@ -46,6 +48,7 @@ use std::{
 pub enum AgentNetwork {
     #[default]
     Offline,
+    CodexAccount,
     ProviderOnly {
         destination: String,
     },
@@ -285,6 +288,51 @@ impl AcpSessionSupervisor {
                 let metrics = gateway.metrics();
                 host.session_resources.push(Box::new(gateway));
                 (Some(address), Some(metrics))
+            }
+            #[cfg(target_os = "macos")]
+            (AgentNetwork::CodexAccount, AgentCredentials::Account { .. }) => {
+                if !cfg!(target_os = "macos") || !host.signed.spec.policy.network_allowed {
+                    return Err(AcpError::Launch(
+                        "Codex account networking is unavailable on this sandbox".into(),
+                    ));
+                }
+                let gate = build_egress_broker_gate(
+                    host.repository.clone(),
+                    host.authority.clone(),
+                    host.lease.clone(),
+                    host.signed.clone(),
+                    host.clock.clone(),
+                );
+                let gateway = agent_gateway::AgentGateway::start(
+                    agent_gateway::L7ProviderConfig::codex_account(gate),
+                )
+                .map_err(|error| AcpError::Launch(error.to_string()))?;
+                let address = gateway.endpoint().address;
+                host.runner
+                    .verify_local_proxy_isolation(address)
+                    .map_err(|error| {
+                        AcpError::Launch(format!(
+                            "pre-spawn sandbox network self-test failed: {error}"
+                        ))
+                    })?;
+                let files = codex_account::configure(&mut launch, &gateway)?;
+                host.session_resources.push(Box::new(files));
+                if host.mcp_relay.is_none() {
+                    let slot = gateway.mcp_relay();
+                    host.mcp_relay = Some(McpRelay {
+                        url: slot.url().to_owned(),
+                        authorization: slot.authorization(),
+                        install: Box::new(move |handler| slot.install(handler)),
+                    });
+                }
+                let metrics = gateway.metrics();
+                host.session_resources.push(Box::new(gateway));
+                (Some(address), Some(metrics))
+            }
+            (AgentNetwork::CodexAccount, _) => {
+                return Err(AcpError::Launch(
+                    "Codex account networking requires device authentication".into(),
+                ));
             }
             (AgentNetwork::ProviderOnly { destination }, _) => {
                 return Err(AcpError::Launch(format!(

@@ -370,6 +370,8 @@ enum UpstreamDialer {
 
 /// Upstream authentication mode for one L7 provider route.
 pub enum ProviderAuth {
+    /// A Codex device-login session using fixed OpenAI HTTPS routes.
+    CodexAccount,
     /// Public HTTPS providers: resolves a Host secret via `HostCredentialProvider` (OS keyring)
     /// and injects it at L7. Refused for `LocalLoopback` destinations.
     HostSecret(Arc<dyn HostCredentialProvider>),
@@ -397,6 +399,15 @@ impl L7ProviderConfig {
         Self {
             destination,
             auth: ProviderAuth::HostSecret(credentials),
+            broker_gate,
+            dialer: UpstreamDialer::PublicHttps,
+        }
+    }
+
+    pub fn codex_account(broker_gate: EgressBrokerGate) -> Self {
+        Self {
+            destination: codex_destination("chatgpt.com"),
+            auth: ProviderAuth::CodexAccount,
             broker_gate,
             dialer: UpstreamDialer::PublicHttps,
         }
@@ -464,6 +475,14 @@ impl GatewayEndpoint {
     }
 
     /// Session-scoped `ProxyBearerToken` value (never a real provider secret).
+    pub fn codex_account_base_url(&self) -> String {
+        format!(
+            "https://{}/codex-account/{}",
+            self.address,
+            self.provider_token.expose_session_token()
+        )
+    }
+
     pub fn session_token(&self) -> &str {
         self.provider_token.expose_session_token()
     }
@@ -675,11 +694,89 @@ async fn verify_provider_key_with_dialer(
 }
 
 pub struct AgentGateway {
+    account_certificate: Option<String>,
     metrics: Arc<GatewayMetrics>,
     endpoint: GatewayEndpoint,
     mcp: McpRelaySlot,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
+}
+
+fn codex_destination(host: &str) -> ValidatedDestination {
+    ValidatedDestination {
+        provider_id: "openai".into(),
+        locality: ProviderLocality::PublicHttps,
+        host: host.into(),
+        port: 443,
+        base_path: String::new(),
+        canonical_base_url: format!("https://{host}"),
+    }
+}
+
+fn codex_account_route(
+    method: &Method,
+    uri: &hyper::Uri,
+    token: &ProxyBearerToken,
+) -> Option<(ValidatedDestination, Url, bool)> {
+    if uri.scheme().is_some()
+        || uri.authority().is_some()
+        || has_forbidden_path_encoding(uri.path())
+    {
+        return None;
+    }
+    let (candidate, relative) = uri
+        .path()
+        .strip_prefix("/codex-account/")?
+        .split_once('/')?;
+    if !token.verify(candidate) {
+        return None;
+    }
+    let (route, path) = relative.split_once('/')?;
+    let path = if route == "backend" {
+        path.strip_prefix("backend-api/")?
+    } else {
+        path
+    };
+    let (host, forward_bearer) = match (route, method, path) {
+        (
+            "auth",
+            &Method::POST,
+            "api/accounts/deviceauth/usercode" | "api/accounts/deviceauth/token" | "oauth/token",
+        ) => ("auth.openai.com", false),
+        ("backend", &Method::POST, "codex/responses" | "codex/responses/compact") => {
+            ("chatgpt.com", true)
+        }
+        (
+            "backend",
+            &Method::GET,
+            "codex/models" | "wham/usage" | "wham/accounts/check" | "accounts/check/v4-2023-04-27",
+        ) => ("chatgpt.com", true),
+        _ => return None,
+    };
+    let path = if forward_bearer {
+        format!("/backend-api/{path}")
+    } else {
+        format!("/{path}")
+    };
+    let mut url = Url::parse(&format!("https://{host}{path}")).ok()?;
+    // The model catalog sends its client version as a query parameter.
+    if let Some(query) = uri.query() {
+        if path != "/backend-api/codex/models"
+            || query.len() > 128
+            || !query
+                .strip_prefix("client_version=")
+                .is_some_and(|version| {
+                    !version.is_empty()
+                        && version.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                        })
+                })
+        {
+            return None;
+        }
+        url.set_query(Some(query));
+    }
+    Some((codex_destination(host), url, forward_bearer))
 }
 
 impl AgentGateway {
@@ -693,6 +790,11 @@ impl AgentGateway {
         // Fail closed before binding: PublicHttps requires a valid Host secret; LocalLoopback
         // requires LocalUnauthenticated + AuthorizedDestination::LocalOnly and never reads keyring.
         match (config.destination.locality, &config.auth) {
+            (ProviderLocality::PublicHttps, ProviderAuth::CodexAccount)
+                if config.destination == codex_destination("chatgpt.com") => {}
+            (_, ProviderAuth::CodexAccount) => {
+                return Err(io::Error::other("invalid Codex account destination"));
+            }
             (ProviderLocality::PublicHttps, ProviderAuth::HostSecret(credentials)) => {
                 let initial_credential = credentials
                     .resolve_credential(&config.destination.provider_id)
@@ -728,6 +830,12 @@ impl AgentGateway {
             }
         }
 
+        let (tls, account_certificate) = if matches!(config.auth, ProviderAuth::CodexAccount) {
+            let (tls, cert) = account_tls()?;
+            (Some(tls), Some(cert))
+        } else {
+            (None, None)
+        };
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -742,7 +850,10 @@ impl AgentGateway {
         let (stop, stopped) = oneshot::channel();
         let metrics = Arc::new(GatewayMetrics::default());
         let mcp = McpRelaySlot {
-            url: format!("http://{address}{MCP_PATH}"),
+            url: format!(
+                "{}://{address}{MCP_PATH}",
+                if tls.is_some() { "https" } else { "http" }
+            ),
             token: mcp_token,
             handler: Arc::new(Mutex::new(None)),
         };
@@ -752,6 +863,7 @@ impl AgentGateway {
             config,
             mcp: mcp.clone(),
             provider_requests: AtomicU64::new(0),
+            account_bearer: Mutex::new(None),
         });
         let thread = thread::Builder::new()
             .name("agent-egress".into())
@@ -760,16 +872,21 @@ impl AgentGateway {
                     let Ok(listener) = TcpListener::from_std(listener) else {
                         return;
                     };
-                    serve(listener, state, stopped).await;
+                    serve(listener, state, stopped, tls).await;
                 });
             })?;
         Ok(Self {
+            account_certificate,
             metrics,
             endpoint,
             mcp,
             stop: Some(stop),
             thread: Some(thread),
         })
+    }
+
+    pub fn account_certificate(&self) -> Option<&str> {
+        self.account_certificate.as_deref()
     }
 
     pub fn endpoint(&self) -> &GatewayEndpoint {
@@ -802,6 +919,7 @@ struct State {
     config: L7ProviderConfig,
     mcp: McpRelaySlot,
     provider_requests: AtomicU64,
+    account_bearer: Mutex<Option<blake3::Hash>>,
 }
 
 struct BoundedReceiverStream(mpsc::Receiver<Result<Frame<Bytes>, Error>>);
@@ -814,7 +932,41 @@ impl Stream for BoundedReceiverStream {
     }
 }
 
-async fn serve(listener: TcpListener, state: Arc<State>, mut stopped: oneshot::Receiver<()>) {
+fn account_tls() -> io::Result<(tokio_rustls::TlsAcceptor, String)> {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, KeyUsagePurpose};
+    use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate().map_err(io::Error::other)?;
+    let ca = ca_params.self_signed(&ca_key).map_err(io::Error::other)?;
+    let mut leaf_params =
+        CertificateParams::new(vec!["127.0.0.1".into()]).map_err(io::Error::other)?;
+    leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf_key = KeyPair::generate().map_err(io::Error::other)?;
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &ca, &ca_key)
+        .map_err(io::Error::other)?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(io::Error::other)?
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der().clone()],
+        PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
+    )
+    .map_err(io::Error::other)?;
+    Ok((tokio_rustls::TlsAcceptor::from(Arc::new(config)), ca.pem()))
+}
+
+async fn serve(
+    listener: TcpListener,
+    state: Arc<State>,
+    mut stopped: oneshot::Receiver<()>,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+) {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
     loop {
@@ -825,23 +977,39 @@ async fn serve(listener: TcpListener, state: Arc<State>, mut stopped: oneshot::R
                 let Ok((stream, _)) = accepted else { break; };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue; };
                 let state = state.clone();
+                let tls = tls.clone();
                 connections.spawn(async move {
                     let _permit = permit;
-                    let service = hyper::service::service_fn(move |request| handle(request, state.clone()));
-                    // Pure HTTP/1.1 L7 termination: `with_upgrades()` is intentionally absent so
-                    // CONNECT / protocol-upgrade tunnels can never be established.
-                    let connection = hyper::server::conn::http1::Builder::new()
-                        .max_buf_size(64 * 1024)
-                        .max_headers(64)
-                        .keep_alive(false)
-                        .serve_connection(TokioIo::new(stream), service);
-                    let _ = tokio::time::timeout(CONNECTION_WALL_TIMEOUT, connection).await;
+                    let operation = async {
+                        if let Some(tls) = tls {
+                            if let Ok(stream) = tls.accept(stream).await {
+                                serve_connection(stream, state).await;
+                            }
+                        } else {
+                            serve_connection(stream, state).await;
+                        }
+                    };
+                    let _ = tokio::time::timeout(CONNECTION_WALL_TIMEOUT, operation).await;
                 });
             }
         }
     }
     connections.abort_all();
     while connections.join_next().await.is_some() {}
+}
+
+async fn serve_connection(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    state: Arc<State>,
+) {
+    let service = hyper::service::service_fn(move |request| handle(request, state.clone()));
+    // No HTTP upgrades or CONNECT tunnels on either listener.
+    let _ = hyper::server::conn::http1::Builder::new()
+        .max_buf_size(64 * 1024)
+        .max_headers(64)
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), service)
+        .await;
 }
 
 fn response(status: StatusCode, message: &'static str) -> Response<Body> {
@@ -953,31 +1121,91 @@ async fn handle(
     if is_mcp_route(request.uri(), state.endpoint.address) {
         return Ok(mcp(request, &state.mcp).await);
     }
-    if !verify_provider_token(request.headers(), &state.endpoint.provider_token) {
-        return Ok(response(
-            StatusCode::UNAUTHORIZED,
-            "Invalid proxy bearer token",
-        ));
-    }
-    if !matches!(request.method(), &Method::POST | &Method::GET) {
-        let mut refused = response(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "Provider L7 gateway accepts GET and POST only",
-        );
-        refused
-            .headers_mut()
-            .insert("allow", HeaderValue::from_static("GET, POST"));
-        return Ok(refused);
-    }
-    let upstream_url = match state.config.destination.resolve_request_uri(request.uri()) {
-        Ok(url) => url,
-        Err(_) => {
-            return Ok(response(
-                StatusCode::FORBIDDEN,
-                "Invalid or unauthorized provider destination",
-            ))
-        }
-    };
+    let (destination, upstream_url, account_bearer) =
+        if matches!(state.config.auth, ProviderAuth::CodexAccount) {
+            let bearer = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .filter(|value| !value.is_empty() && value.len() <= 16 * 1024)
+                .map(|value| blake3::hash(value.as_bytes()));
+            if let Some(route) = codex_account_route(
+                request.method(),
+                request.uri(),
+                &state.endpoint.provider_token,
+            ) {
+                if route.2 {
+                    let Some(bearer) = bearer else {
+                        return Ok(response(
+                            StatusCode::UNAUTHORIZED,
+                            "Missing Codex account bearer",
+                        ));
+                    };
+                    if route.1.path() == "/backend-api/wham/accounts/check" {
+                        *state.account_bearer.lock().expect("account binding lock") = Some(bearer);
+                    }
+                }
+                route
+            } else if request.uri().authority().is_none()
+                && request.method() == Method::POST
+                && request.uri().query().is_none()
+                && matches!(
+                    request.uri().path(),
+                    "/backend-api/codex/responses" | "/backend-api/codex/responses/compact"
+                )
+                && bearer.is_some_and(|bearer| {
+                    state
+                        .account_bearer
+                        .lock()
+                        .expect("account binding lock")
+                        .as_ref()
+                        .is_some_and(|saved| {
+                            constant_time_eq::constant_time_eq_32(
+                                saved.as_bytes(),
+                                bearer.as_bytes(),
+                            )
+                        })
+                })
+            {
+                let destination = codex_destination("chatgpt.com");
+                let target = Url::parse(&format!("https://chatgpt.com{}", request.uri().path()))
+                    .expect("fixed ChatGPT response route");
+                (destination, target, true)
+            } else {
+                return Ok(response(
+                    StatusCode::FORBIDDEN,
+                    "Invalid Codex account route",
+                ));
+            }
+        } else {
+            if !verify_provider_token(request.headers(), &state.endpoint.provider_token) {
+                return Ok(response(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid proxy bearer token",
+                ));
+            }
+            if !matches!(request.method(), &Method::POST | &Method::GET) {
+                let mut refused = response(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Provider L7 gateway accepts GET and POST only",
+                );
+                refused
+                    .headers_mut()
+                    .insert("allow", HeaderValue::from_static("GET, POST"));
+                return Ok(refused);
+            }
+            let upstream_url = match state.config.destination.resolve_request_uri(request.uri()) {
+                Ok(url) => url,
+                Err(_) => {
+                    return Ok(response(
+                        StatusCode::FORBIDDEN,
+                        "Invalid or unauthorized provider destination",
+                    ))
+                }
+            };
+            (state.config.destination.clone(), upstream_url, false)
+        };
     if let Some(raw_len) = request.headers().get("content-length") {
         let valid_len = raw_len
             .to_str()
@@ -1002,9 +1230,9 @@ async fn handle(
         method: request.method().as_str().to_owned(),
         sanitized_target: format!(
             "{}://{}:{}{}",
-            state.config.destination.scheme(),
-            state.config.destination.host,
-            state.config.destination.port,
+            destination.scheme(),
+            destination.host,
+            destination.port,
             upstream_url.path()
         ),
     };
@@ -1025,6 +1253,7 @@ async fn handle(
                     state_for_step.config.destination.locality,
                     &state_for_step.config.auth,
                 ) {
+                    (ProviderLocality::PublicHttps, ProviderAuth::CodexAccount) => None,
                     (ProviderLocality::PublicHttps, ProviderAuth::HostSecret(credentials)) => {
                         let cred = match credentials
                             .resolve_credential(&state_for_step.config.destination.provider_id)
@@ -1089,7 +1318,7 @@ async fn handle(
                     upstream_url,
                     credential,
                     state_for_step.config.dialer,
-                    &state_for_step.config.destination,
+                    (&destination, account_bearer),
                     &state_for_step.metrics,
                     &mut resp_guard,
                     &mut local_eof,
@@ -1168,13 +1397,60 @@ fn build_client_builder() -> reqwest::ClientBuilder {
         .read_timeout(READ_TIMEOUT)
 }
 
+fn codex_token_form(uri: &hyper::Uri, body: &[u8]) -> Result<String, String> {
+    let params: Vec<_> = url::form_urlencoded::parse(body).collect();
+    let grants: Vec<_> = params
+        .iter()
+        .filter(|(key, _)| key == "grant_type")
+        .collect();
+    let callbacks: Vec<_> = params
+        .iter()
+        .filter(|(key, _)| key == "redirect_uri")
+        .collect();
+    match (grants.as_slice(), callbacks.as_slice()) {
+        ([(_, grant)], []) if grant == "refresh_token" => {
+            String::from_utf8(body.to_vec()).map_err(|_| "invalid OAuth refresh form".into())
+        }
+        ([(_, grant)], [(_, redirect)]) if grant == "authorization_code" => {
+            let callback = Url::parse(redirect).map_err(|_| "invalid device callback")?;
+            let issuer_path = uri
+                .path()
+                .strip_suffix("/oauth/token")
+                .ok_or("invalid issuer route")?;
+            if callback.scheme() != "https"
+                || callback.host_str() != Some("127.0.0.1")
+                || callback.query().is_some()
+                || callback.fragment().is_some()
+                || !callback.username().is_empty()
+                || callback.password().is_some()
+                || callback.path() != format!("{issuer_path}/deviceauth/callback")
+            {
+                return Err("invalid device callback".into());
+            }
+            Ok(url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(params.iter().map(|(key, value)| {
+                    (
+                        key.as_ref(),
+                        if key == "redirect_uri" {
+                            "https://auth.openai.com/deviceauth/callback"
+                        } else {
+                            value.as_ref()
+                        },
+                    )
+                }))
+                .finish())
+        }
+        _ => Err("invalid Codex OAuth token form".into()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn forward_l7(
     request: Request<Incoming>,
     verified_url: Url,
     credential: Option<credentials::HostCredential>,
     dialer: UpstreamDialer,
-    destination: &ValidatedDestination,
+    (destination, account_bearer): (&ValidatedDestination, bool),
     metrics: &GatewayMetrics,
     resp_tx: &mut Option<oneshot::Sender<Response<Body>>>,
     eof_hold: &mut Option<ChunkSender>,
@@ -1263,8 +1539,21 @@ async fn forward_l7(
     };
 
     let (parts, body) = request.into_parts();
+    let account_headers = account_bearer.then(|| {
+        // Only the fixed ChatGPT routes may receive the agent's account bearer.
+        ["authorization", "chatgpt-account-id"].map(|name| (name, parts.headers.get(name).cloned()))
+    });
     let mut headers = parts.headers;
     strip_headers(&mut headers);
+    headers.remove("chatgpt-account-id");
+    if let Some(account_headers) = account_headers {
+        for (name, value) in account_headers {
+            if let Some(mut value) = value {
+                value.set_sensitive(true);
+                headers.insert(name, value);
+            }
+        }
+    }
     if let Some(credential) = credential {
         let mut header_val = HeaderValue::from_str(&credential.header_value)
             .map_err(|_| "invalid credential header")?;
@@ -1272,12 +1561,28 @@ async fn forward_l7(
         headers.insert(credential.header_name.clone(), header_val);
     }
 
-    let limited_body = Limited::new(body, MAX_PROVIDER_REQUEST_BYTES).into_data_stream();
+    let request_body =
+        if destination.host == "auth.openai.com" && verified_url.path() == "/oauth/token" {
+            // The adapter derives the OAuth callback from the loopback issuer. OpenAI
+            // expects its registered device callback when it exchanges the auth code.
+            let original = Limited::new(body, 16 * 1024)
+                .collect()
+                .await
+                .map_err(|_| "invalid OAuth exchange body")?
+                .to_bytes();
+            let body = codex_token_form(&parts.uri, &original)?;
+            headers.remove("content-length");
+            reqwest::Body::from(body)
+        } else {
+            reqwest::Body::wrap_stream(
+                Limited::new(body, MAX_PROVIDER_REQUEST_BYTES).into_data_stream(),
+            )
+        };
     metrics.attempted.fetch_add(1, Ordering::Relaxed);
     let upstream = match client
         .request(parts.method.clone(), wire_url)
         .headers(headers)
-        .body(reqwest::Body::wrap_stream(limited_body))
+        .body(request_body)
         .send()
         .await
     {
@@ -1587,6 +1892,64 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "POST https://api.openai.com:443/v1/responses");
         assert!(entries[0].1.succeeded);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn codex_account_requires_session_tls_and_binds_the_responses_bearer() {
+        let gate: EgressBrokerGate =
+            Arc::new(|_, _| Err(EgressDenial::BrokerFailure("fixture denied".into())));
+        let gateway = AgentGateway::start(L7ProviderConfig::codex_account(gate)).unwrap();
+        let base = gateway.endpoint().codex_account_base_url();
+        let responses = format!(
+            "https://{}/backend-api/codex/responses",
+            gateway.endpoint().address
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert!(client.post(&responses).send().await.is_err());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .add_root_certificate(
+                reqwest::Certificate::from_pem(gateway.account_certificate().unwrap().as_bytes())
+                    .unwrap(),
+            )
+            .build()
+            .unwrap();
+        let send = |builder: reqwest::RequestBuilder| async move {
+            builder.send().await.unwrap().status()
+        };
+        assert_eq!(
+            send(client.post(&responses).bearer_auth("fixture")).await,
+            StatusCode::FORBIDDEN,
+        );
+        let check = format!("{base}/backend/backend-api/wham/accounts/check");
+        assert_eq!(send(client.get(&check)).await, StatusCode::UNAUTHORIZED,);
+        let denied_by_broker = send(client.get(&check).bearer_auth("fixture")).await;
+        assert_eq!(denied_by_broker, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            send(client.post(&responses).bearer_auth("other")).await,
+            StatusCode::FORBIDDEN,
+        );
+        assert_eq!(
+            send(client.post(responses).bearer_auth("fixture")).await,
+            denied_by_broker,
+        );
+    }
+
+    #[test]
+    fn codex_device_exchange_uses_the_registered_callback() {
+        let uri = "/codex-account/session/auth/oauth/token".parse().unwrap();
+        let form = |callback: &str| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("grant_type", "authorization_code")
+                .append_pair("redirect_uri", callback)
+                .append_pair("code", "fixture")
+                .finish()
+        };
+        let local = form("https://127.0.0.1:1234/codex-account/session/auth/deviceauth/callback");
+        let canonical = form("https://auth.openai.com/deviceauth/callback");
+        assert_eq!(codex_token_form(&uri, local.as_bytes()).unwrap(), canonical);
+        let other = form("https://other.invalid/codex-account/session/auth/deviceauth/callback");
+        assert!(codex_token_form(&uri, other.as_bytes()).is_err());
     }
 
     #[test]

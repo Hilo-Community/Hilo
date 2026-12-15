@@ -80,6 +80,7 @@ export interface InlineCompletionHost {
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
+const LLAMA_SERVER_ID = "llama.cpp/server";
 const DEFAULT_ENDPOINT = "http://127.0.0.1:11434";
 
 interface PullState {
@@ -318,13 +319,21 @@ export class InlineCompletionPanel {
     onChoose: (modelId: string | null) => void,
   ): Picker<string> {
     const recommended = models.find((m) => m.id === activeId);
-    const automatic = recommended
-      ? `Automatic (${recommended.name})`
-      : "Automatic (no local model fits in memory)";
+    const automatic = selectedId
+      ? "Automatic"
+      : recommended
+        ? `Automatic (${recommended.name})`
+        : "Automatic (no local model fits in memory)";
     const choices = new Map<string, string | null>([[automatic, null]]);
     for (const entry of models) {
       const notes = [
-        entry.installed ? (entry.sizeBytes ? formatBytes(entry.sizeBytes) : "") : "not installed",
+        entry.id === LLAMA_SERVER_ID
+          ? "externally managed"
+          : entry.installed
+            ? entry.sizeBytes
+              ? formatBytes(entry.sizeBytes)
+              : ""
+            : "not installed",
         entry.fitsInMemory ? "" : "needs more free memory",
       ].filter(Boolean);
       choices.set(notes.length ? `${entry.name} — ${notes.join(", ")}` : entry.name, entry.id);
@@ -362,7 +371,10 @@ export class InlineCompletionPanel {
     let progressBar: HTMLProgressElement | null = null;
     let showCommand = false;
 
-    if (!ollamaRunning) {
+    if (targetId === LLAMA_SERVER_ID) {
+      summary =
+        "Start llama-server on 127.0.0.1:8080 with a single model. Inline suggestions require FIM support.";
+    } else if (!ollamaRunning) {
       summary = "Ollama is not running.";
     } else if (pulling && targetId) {
       const pullState = this.activePulls.get(targetId) ?? {
@@ -509,7 +521,7 @@ export class InlineCompletionPanel {
         doc,
         "completion",
         "Show suggestions while typing",
-        "Suggests the rest of the line with a model on this computer through Ollama. Your code never leaves the machine and no account is needed. Tab accepts, Escape dismisses.",
+        "Suggests the rest of the line with a model on this computer through Ollama or llama.cpp. Your code never leaves the machine and no account is needed. Tab accepts, Escape dismisses.",
         toggle(doc, status.settings.enabled, "hilo-general-completion-label", (enabled) =>
           save({ enabled }),
         ),

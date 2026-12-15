@@ -3,9 +3,8 @@
 //! `mod.rs` owns the row types, the engine struct and its public lifecycle; the submodules add
 //! `impl SqliteWalContextEngine` blocks per concern and pull the shared imports in with `use super::*`.
 
+use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,7 +39,6 @@ pub use overlay::{UnsavedBufferEntry, UnsavedBufferOverlay};
 pub use search::tokenize_for_fts5;
 
 use indexing::{build_chunks_for_parsed_file, collect_workspace_files_recursively};
-use persistence::WalMutationFrame;
 
 /// Default debounce window (`300 ms`) before indexing modified files on the background pool (`LOT-008`).
 pub const DEFAULT_INDEX_DEBOUNCE_MS: u64 = 300;
@@ -56,49 +54,16 @@ PRAGMA mmap_size = 268435456;
 PRAGMA temp_store = MEMORY;
 PRAGMA foreign_keys = ON;
 
-CREATE TABLE IF NOT EXISTS files (
-    file_path TEXT PRIMARY KEY,
-    document_revision INTEGER NOT NULL,
-    content_blake3_hash TEXT NOT NULL,
-    language TEXT NOT NULL,
-    is_test_file INTEGER NOT NULL,
-    byte_len INTEGER NOT NULL,
-    line_count INTEGER NOT NULL,
-    git_branch TEXT NOT NULL
-);
-
+CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), branch TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS files (file_path TEXT PRIMARY KEY, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ast_chunks (
-    chunk_id TEXT PRIMARY KEY,
-    file_path TEXT NOT NULL REFERENCES files(file_path) ON DELETE CASCADE,
-    document_revision INTEGER NOT NULL,
-    content_blake3_hash TEXT NOT NULL,
-    symbol_name TEXT,
-    symbol_kind TEXT,
-    exported INTEGER NOT NULL,
-    start_byte INTEGER NOT NULL,
-    end_byte INTEGER NOT NULL,
-    start_line INTEGER NOT NULL,
-    start_col_utf16 INTEGER NOT NULL,
-    end_line INTEGER NOT NULL,
-    end_col_utf16 INTEGER NOT NULL,
-    node_blake3_hash TEXT NOT NULL,
-    sanitized_content TEXT NOT NULL
+ chunk_id TEXT PRIMARY KEY,
+ file_path TEXT NOT NULL REFERENCES files(file_path) ON DELETE CASCADE,
+ payload BLOB NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS symbol_edges (
-    importer_file TEXT NOT NULL,
-    target_file TEXT NOT NULL,
-    imported_symbols_json TEXT NOT NULL,
-    confidence TEXT NOT NULL,
-    PRIMARY KEY (importer_file, target_file)
-);
-
+CREATE INDEX IF NOT EXISTS chunks_by_file ON ast_chunks(file_path);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_chunks USING fts5(
-    chunk_id UNINDEXED,
-    file_path,
-    symbol_name,
-    tokenized_content,
-    tokenize = 'unicode61'
+ chunk_id UNINDEXED, file_path UNINDEXED, tokenized_content, tokenize = 'unicode61'
 );
 "#;
 
@@ -180,6 +145,10 @@ pub struct SqliteFtsChunkRow {
 /// Errors returned by `SqliteWalContextEngine` (`LOT-008`).
 #[derive(Debug, Error)]
 pub enum ContextStorageError {
+    #[error("SQLite context index: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("Context row codec: {0}")]
+    Codec(#[from] bincode::Error),
     #[error("ACL policy blocked file '{file_path}': {reason:?}")]
     AclBlocked {
         file_path: String,
@@ -212,6 +181,7 @@ pub struct ContextSearchHit {
 #[derive(Debug)]
 pub struct SqliteWalContextEngine {
     pub(crate) vector_changes: crate::changes::ChangeJournal,
+    database: std::sync::Mutex<Connection>,
     db_path: PathBuf,
     wal_path: PathBuf,
     pragmas: SqlitePragmaConfig,
@@ -243,6 +213,7 @@ impl SqliteWalContextEngine {
 
         let mut engine = Self {
             vector_changes: Default::default(),
+            database: std::sync::Mutex::new(persistence::connect(&db_path)?),
             db_path,
             wal_path,
             pragmas: SqlitePragmaConfig::default(),
@@ -259,25 +230,7 @@ impl SqliteWalContextEngine {
             total_fts_terms: 0,
         };
 
-        if engine.db_path.exists() {
-            match engine.load_snapshot_and_wal() {
-                Ok(loaded_branch) => {
-                    if loaded_branch != engine.active_git_branch {
-                        // Branch changed: invalidate stale index and persist clean snapshot for new branch
-                        engine.clear_all_tables();
-                        engine.persist_full_snapshot()?;
-                    }
-                }
-                Err(_) => {
-                    // Corrupted or incompatible image: reset deterministically
-                    engine.clear_all_tables();
-                    engine.persist_full_snapshot()?;
-                }
-            }
-        } else {
-            engine.persist_full_snapshot()?;
-        }
-
+        engine.restore_index()?;
         Ok(engine)
     }
 
@@ -395,9 +348,9 @@ impl SqliteWalContextEngine {
         if self.active_git_branch == new_branch {
             return Ok(false);
         }
-        self.active_git_branch = new_branch.clone();
+        self.active_git_branch = new_branch;
         self.clear_all_tables();
-        self.append_wal_frame(&WalMutationFrame::BranchSwitched { new_branch })?;
+
         self.persist_full_snapshot()?;
         Ok(true)
     }
@@ -458,16 +411,12 @@ impl SqliteWalContextEngine {
         self.remove_chunks_for_file(&norm_path);
         self.rebuild_impact_analyzer_from_chunks();
 
-        let edges = self.symbol_edges.clone();
-        self.append_wal_frame(&WalMutationFrame::FileRemoved {
-            file_path: norm_path,
-            edges,
-        })?;
+        self.persist_file(&norm_path)?;
         Ok(true)
     }
 
     /// Checkpoint the `.sqlite-wal` log into the primary `.sqlite` file and truncate the WAL.
     pub fn checkpoint_wal(&mut self) -> Result<(), ContextStorageError> {
-        self.persist_full_snapshot()
+        self.truncate_wal()
     }
 }

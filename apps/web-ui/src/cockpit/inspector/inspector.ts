@@ -1,7 +1,4 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
-import type { FileChange } from "../../agent/changes-view.js";
-import { diffView } from "../../agent/tool-card-view.js";
-import { baseName } from "../../agent/tool-presentation.js";
 import type { JudgeReviewPanel } from "../../judge/review-panel.js";
 import { UiPreferences, browserStorage } from "../../state/ui-preferences.js";
 import type { CockpitFileTreeNode, CockpitStoreBundle } from "../../stores/index.js";
@@ -67,7 +64,6 @@ export class Inspector {
   private readonly changesTree: FileTreePanel;
   private readonly emptyChanges: HTMLElement;
   private reviewActive = false;
-  private turnReview: HTMLElement | null = null;
   private readonly empty: HTMLElement;
   private readonly tabs: HeaderTabs;
   private readonly addTab: HTMLButtonElement;
@@ -371,14 +367,12 @@ export class Inspector {
     this.element.dataset.unsavedChanges = String(!noFile && z4.hasUnsavedChanges);
     this.element.dataset.recoveredFromWal = String(z4.recoveredFromWal);
     const pending = this.review?.fileChanges.size ?? 0;
-    this.body.dataset.changesEmpty = String(
-      this.reviewActive && (pending === 0 || !!this.turnReview),
-    );
+    this.body.dataset.changesEmpty = String(this.reviewActive && pending === 0);
     this.body.dataset.launcherOpen = String(launching);
     this.tree.element.hidden = this.reviewActive || launching;
     this.launcher.element.hidden = !launching;
     this.filesEmpty.hidden = !filesEmpty;
-    this.changesTree.element.hidden = !this.reviewActive || pending === 0 || !!this.turnReview;
+    this.changesTree.element.hidden = !this.reviewActive || pending === 0;
     this.renderTabs(noFile ? null : z4.activeDocumentId);
     this.applyTreeHidden();
 
@@ -389,10 +383,9 @@ export class Inspector {
     const showEditor =
       !noFile && !reviewing && !launching && !filesEmpty && (!this.filesDocument || !!filesTab);
     this.editorHost.style.display = showEditor ? "block" : "none";
-    if (this.review) this.review.element.hidden = !!this.turnReview;
-    this.reviewHost.hidden = !reviewing || (pending === 0 && !this.turnReview);
+    this.reviewHost.hidden = !reviewing || pending === 0;
     this.reviewViewport.hidden = this.reviewHost.hidden;
-    this.emptyChanges.hidden = !reviewing || pending > 0 || !!this.turnReview;
+    this.emptyChanges.hidden = !reviewing || pending > 0;
     this.empty.hidden = !noFile || reviewing || !!this.toolTab;
     if (showEditor && wasHidden) {
       this.options.editorView.getEditorView().requestMeasure();
@@ -449,7 +442,6 @@ export class Inspector {
 
   private selectLauncher(key: string): void {
     this.openRequest += 1;
-    this.clearTurnReview();
     this.reviewActive = false;
     this.toolTab = key;
     this.update();
@@ -459,7 +451,6 @@ export class Inspector {
   private selectFiles(key: string): void {
     this.setCanAddTabs(true);
     this.openRequest += 1;
-    this.clearTurnReview();
     this.reviewActive = false;
     this.toolTab = key;
     this.setTreeHidden(false);
@@ -524,37 +515,10 @@ export class Inspector {
     this.update();
   }
 
-  /** Shows the recorded turn diff when there is no corresponding pending Judge proposal. */
-  showTurnReview(changes: readonly FileChange[], chatTitle?: string): void {
-    this.clearTurnReview();
-    const doc = this.element.ownerDocument;
-    const content = doc.createElement("div");
-    content.className = "hilo-zone-4-turn-review";
-    for (const { path, preview } of changes) {
-      const section = doc.createElement("section");
-      const heading = doc.createElement("h3");
-      heading.textContent = chatTitle ? `${baseName(path)} · ${chatTitle}` : baseName(path);
-      heading.title = path;
-      section.append(heading);
-      if (preview) section.append(diffView(doc, preview.lines, path, preview, true));
-      content.append(section);
-    }
-    this.turnReview = content;
-    this.reviewHost.append(content);
-    this.openChanges(true);
-    this.reviewHost.scrollTop = 0;
-  }
-
-  private clearTurnReview(): void {
-    this.turnReview?.remove();
-    this.turnReview = null;
-  }
-
-  private openChanges(keepTurnReview = false): void {
+  private openChanges(): void {
     this.setCanAddTabs(true);
     this.openRequest += 1;
     this.toolTab = null;
-    if (!keepTurnReview) this.clearTurnReview();
     this.ensureTab(CHANGES_TAB);
     this.reviewActive = true;
     this.options.stores.toggleInspector(true);
@@ -564,7 +528,6 @@ export class Inspector {
   /** Opens a file in the editor and switches to its tab. */
   revealFile(path: string, onError?: (message: string) => void): Promise<boolean> {
     if (this.reviewActive) {
-      this.clearTurnReview();
       this.reviewActive = false;
     }
     this.toolTab = null;
@@ -574,7 +537,6 @@ export class Inspector {
 
   dismissReview(): void {
     if (!this.reviewActive) return;
-    this.clearTurnReview();
     this.reviewActive = false;
     this.restoreEditor();
   }
@@ -670,7 +632,6 @@ export class Inspector {
       this.unsavedByProject.set(this.projectPath, unsaved);
     }
 
-    this.clearTurnReview();
     this.projectPath = projectPath;
     this.groupId = groupId;
     this.openRequest += 1;
@@ -736,6 +697,30 @@ export class Inspector {
       if (!(await this.openFile(path))) continue;
       await this.options.saveActiveDocument();
     }
+  }
+
+  /** Reloads cached buffers from disk when a terminal agent edit was rolled back on disk. */
+  async reloadFromDisk(paths: readonly string[]): Promise<void> {
+    const { stores, readWorkspaceFile } = this.options;
+    if (!readWorkspaceFile) return;
+    const active =
+      this.closedDocId === null ? stores.inspectorStore.getState().activeDocumentId : null;
+    for (const path of paths) {
+      if (stores.isDocumentUnsaved(path)) continue;
+      this.loadedPaths.delete(path);
+      try {
+        const content = await readWorkspaceFile(path);
+        stores.updateInMemoryDocumentContent(path, content, false);
+        this.loadedPaths.add(path);
+        if (active === path) {
+          stores.selectFileFromTree(path, content);
+          this.options.onFileShown(path);
+        }
+      } catch {
+        // File was deleted on rollback; drop it from loadedPaths so a future open handles it cleanly.
+      }
+    }
+    this.update();
   }
 
   /**
@@ -812,11 +797,10 @@ export class Inspector {
     this.tabs.update(
       this.tabOrder.map((key): HeaderTabSpec => {
         if (key === CHANGES_TAB) {
+          const label = UI_STRINGS.editor.changesTab;
           return {
             key,
-            label: pending
-              ? `${UI_STRINGS.editor.changesTab} ${pending}`
-              : UI_STRINGS.editor.changesTab,
+            label: pending ? `${label} ${pending}` : label,
             title: uiText.changesTabTitle(pending),
             icon: { svg: CHANGES_ICON },
             selected: this.reviewActive,
@@ -897,7 +881,6 @@ export class Inspector {
         : currentDocument;
     this.tabOrder.splice(index, 1);
     this.filesTabs.delete(key);
-    if (key === CHANGES_TAB) this.clearTurnReview();
     if (currentDocument) this.closedDocId = activeId;
     if (this.lastFile === key) {
       this.lastFile = this.lastDocumentTab();

@@ -129,6 +129,9 @@ pub(super) enum Record {
         generation: u64,
         at: Millis,
     },
+    ProviderTransfersInterrupted {
+        keys: Vec<String>,
+    },
 }
 
 /// What is known about a task, as of its last journal record.
@@ -358,6 +361,29 @@ pub(super) fn apply(snapshot: &mut TaskSnapshot, record: Record) {
         Record::LeaseReleased { generation, .. } => {
             if snapshot.generation == generation {
                 snapshot.lease = None;
+            }
+        }
+        Record::ProviderTransfersInterrupted { keys } => {
+            for key in keys {
+                if let Some(entry) = snapshot.durable_intents.get_mut(&key) {
+                    // The provider may already have accepted the request. Count the call
+                    // locally without asserting that it succeeded or that it was billed.
+                    snapshot.budget_spent = snapshot.budget_spent.add(entry.reserved_budget);
+                    entry.state = DurableIntentState::Settled;
+                    entry.reserved_budget = BudgetUsage::default();
+                }
+                snapshot.pending_intents.remove(&key);
+                snapshot.resolved_intents.insert(
+                    key,
+                    IntentOutcome {
+                        succeeded: false,
+                        summary: "Provider transfer interrupted; upstream outcome unknown".into(),
+                    },
+                );
+            }
+            if snapshot.pending_intents.is_empty() {
+                snapshot.state = TaskState::Cancelled;
+                snapshot.paused_from = None;
             }
         }
     }

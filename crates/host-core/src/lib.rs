@@ -8,6 +8,7 @@ pub mod lazy_boot;
 pub mod lsp;
 pub mod migration;
 pub mod offsets;
+pub mod patch;
 pub mod preview;
 pub mod process;
 pub mod publish;
