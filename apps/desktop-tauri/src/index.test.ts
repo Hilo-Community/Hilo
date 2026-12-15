@@ -26,8 +26,8 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
 
   it("restores native chat text without trusting cached markup or streaming state", () => {
     const first = lazyBootDesktopCockpit();
-    const chatId = first.stores.zone3.getState().activeChatId;
-    first.stores.zone3.setState((state) => ({
+    const chatId = first.stores.sessionsStore.getState().activeChatId;
+    first.stores.sessionsStore.setState((state) => ({
       ...state,
       messagesByChatId: {
         [chatId]: [
@@ -45,7 +45,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
     const bytes = first.exportSessionCacheBinary();
     first.destroy();
     const restored = lazyBootDesktopCockpit({ cachedSessionBytes: bytes });
-    const messages = restored.stores.zone3.getState().messagesByChatId[chatId];
+    const messages = restored.stores.sessionsStore.getState().messagesByChatId[chatId];
     expect(messages?.[0]).toMatchObject({ content: "**Hello**", streaming: false });
     expect(messages?.[0]?.renderedHtmlBlocks.join("")).toContain("<strong>Hello</strong>");
     expect(messages?.[0]?.renderedHtmlBlocks.join("")).not.toContain("onerror");
@@ -54,7 +54,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
 
   it("migrates native history to per-thread files and removes it with the thread", async () => {
     const first = lazyBootDesktopCockpit();
-    const id = first.stores.zone3.getState().activeChatId;
+    const id = first.stores.sessionsStore.getState().activeChatId;
     const messages = [{ messageId: "m1", role: "assistant" as const, content: "saved text" }];
     const files = new Map<string, string>();
     const history = new NativeThreadHistory({
@@ -66,7 +66,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
         files.delete(id);
       },
     });
-    const state = first.stores.zone3.getState();
+    const state = first.stores.sessionsStore.getState();
     expect(await history.load(state.chats, { [id]: messages })).toEqual({ [id]: messages });
     const migrated = {
       ...state,
@@ -94,7 +94,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
     const first = lazyBootDesktopCockpit();
     // Any number of panels, split both ways, then resized by hand (sizes are not the automatic ones).
     first.stores.setPanelArea({ widthPx: 1600, heightPx: 900 });
-    const base = first.stores.zone3.getState().activeChatId;
+    const base = first.stores.sessionsStore.getState().activeChatId;
     const right = first.stores.createChat({ from: base, direction: "row" }) as string;
     const below = first.stores.createChat({ from: right, direction: "column" }) as string;
     const group = first.stores.navigation.getState().groups[0];
@@ -120,7 +120,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
   it("restores the session shown alone in a tab, and drops it if that session is gone", () => {
     const first = lazyBootDesktopCockpit();
     first.stores.setPanelArea({ widthPx: 1600, heightPx: 900 });
-    const base = first.stores.zone3.getState().activeChatId;
+    const base = first.stores.sessionsStore.getState().activeChatId;
     const other = first.stores.createChat({ from: base, direction: "row" }) as string;
     first.stores.toggleMaximizeChat(other);
     const bytes = first.exportSessionCacheBinary();
@@ -130,7 +130,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
     const group = restored.stores.navigation.getState().groups[0];
     if (!group) throw new Error("Missing group");
     expect(resolveGroupMaximized(group)).toBe(other);
-    expect(restored.stores.zone3.getState().activeChatId).toBe(other);
+    expect(restored.stores.sessionsStore.getState().activeChatId).toBe(other);
     // A saved id that is no longer a session of the tab is ignored, never shown.
     expect(resolveGroupMaximized({ ...group, chatIds: [base] })).toBeNull();
     restored.destroy();
@@ -186,14 +186,14 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
       expanded: false,
       lastActiveChatId: "b",
     });
-    expect(restored.stores.zone3.getState().chats.find((chat) => chat.chatId === "b")?.title).toBe(
-      "Security review",
-    );
+    expect(
+      restored.stores.sessionsStore.getState().chats.find((chat) => chat.chatId === "b")?.title,
+    ).toBe("Security review");
     restored.stores.selectWorkGroup("initial-group");
-    expect(restored.stores.zone3.getState().activeChatId).toBe("b");
+    expect(restored.stores.sessionsStore.getState().activeChatId).toBe("b");
     restored.stores.selectWorkGroup("group-1");
     restored.stores.selectWorkGroup("initial-group");
-    expect(restored.stores.zone3.getState().activeChatId).toBe("b");
+    expect(restored.stores.sessionsStore.getState().activeChatId).toBe("b");
     restored.destroy();
   });
 
@@ -301,7 +301,7 @@ describe("@hilo/desktop-tauri — LOT-005 Lazy Boot & Inspector Sync", () => {
       ".hilo-zone-4-header .hilo-header-tab-add",
     );
     handle.stores.selectChat("chat-2");
-    expect(handle.stores.zone4.getState().activeDocumentId).toBe("src/restored.ts");
+    expect(handle.stores.inspectorStore.getState().activeDocumentId).toBe("src/restored.ts");
     expect(tabs()).toEqual([]);
     rootContainer.querySelector<HTMLButtonElement>(".hilo-inspector-toggle")?.click();
     expect(tabs()).toEqual(["New tab"]);

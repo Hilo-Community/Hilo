@@ -72,7 +72,7 @@ describe("@hilo/web-ui — LOT-003..LOT-008 integration", () => {
     );
     expect(billingRow).not.toBeNull();
     billingRow?.click();
-    expect(stores.zone4.getState().activeDocumentId).toBe("src/billing.ts");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("src/billing.ts");
     expect(editorView.getDocumentText()).toContain("chargeInvoice");
     expect(editorView.getStoreSnapshot().mountCount).toBe(1);
 

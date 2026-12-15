@@ -3,7 +3,7 @@ import { promptInputOf } from "@hilo/editor-cm6";
 import { describe, expect, it, vi } from "vitest";
 import { AgentPanel } from "./panel.js";
 import { type AcpEvent, type AgentHost, type AgentState, AgentStore } from "./store.js";
-import { parseTranscript, serializeTranscript } from "./transcript.js";
+import { type AgentTranscripts, parseTranscript, serializeTranscript } from "./transcript.js";
 
 const event = (update: Record<string, unknown>) => ({ type: "update" as const, update });
 const chunk = (text: string) =>
@@ -170,22 +170,25 @@ describe("a panel and its saved conversation", () => {
   it("loads the conversation of a restored panel and keeps it when connecting", async () => {
     const json = serializeTranscript(conversation().getState(), "codex") as string;
     const { host, transcripts } = setup(json);
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      false,
-      new AgentStore((c) => c()),
-      { chatId: "chat-1", restore: true },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: new AgentStore((c) => c()),
+      history: { chatId: "chat-1", restore: true },
+    });
     await settle();
     expect(transcripts.load).toHaveBeenCalledWith("chat-1");
     expect(panel.store.getState().messages).toHaveLength(3);
     expect(panel.element.textContent).toContain("gets a summary of it");
+    const status = panel.element.querySelector(".hilo-agent-status");
+    expect(status?.textContent).toContain("The agent’s response was interrupted");
+    expect(status?.querySelector("button")?.hidden).toBe(true);
     panel.activate();
     await settle();
     expect(panel.store.getState().messages).toHaveLength(3);
+    expect(status?.textContent).toContain("The agent’s response was interrupted");
     panel.destroy();
   });
   it("restores Copilot's session ID from disk before starting the connection", async () => {
@@ -205,15 +208,14 @@ describe("a panel and its saved conversation", () => {
     });
     const json = serializeTranscript(original.getState(), "github-copilot-cli");
     const { host } = setup(json);
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "github-copilot-cli", name: "Copilot" },
-      true,
-      new AgentStore((callback) => callback()),
-      { chatId: "copilot-chat", restore: true, cwd: "/projects/copilot" },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "github-copilot-cli", name: "Copilot" },
+      autoStart: true,
+      store: new AgentStore((callback) => callback()),
+      history: { chatId: "copilot-chat", restore: true, cwd: "/projects/copilot" },
+    });
     await settle();
     expect(panel.store.getState().messages).toHaveLength(3);
     expect(panel.element.textContent).not.toContain("gets a summary of it");
@@ -235,15 +237,14 @@ describe("a panel and its saved conversation", () => {
     original.enqueue({ type: "ready", sessionId: "old-session" });
     const { host } = setup(serializeTranscript(original.getState(), "codex"));
     const store = new AgentStore((callback) => callback());
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      false,
-      store,
-      { chatId: "chat-1", restore: true },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: store,
+      history: { chatId: "chat-1", restore: true },
+    });
     await settle();
     expect(store.getState().messages).toHaveLength(3);
     expect(host.start).not.toHaveBeenCalled();
@@ -283,15 +284,14 @@ describe("a panel and its saved conversation", () => {
       return { prompt, cancel: vi.fn(), stop: vi.fn(async () => undefined), answer: vi.fn() };
     });
     const store = new AgentStore((callback) => callback());
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      false,
-      store,
-      { chatId: "chat-1", restore: true, cwd: "/projects/app" },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: store,
+      history: { chatId: "chat-1", restore: true, cwd: "/projects/app" },
+    });
     const send = (text: string) => {
       promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"))?.setText(text);
       panel.element.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
@@ -367,15 +367,14 @@ describe("a panel and its saved conversation", () => {
   it("flushes assistant chunks waiting for the next animation frame before exit", async () => {
     const { host, transcripts } = setup(null);
     const store = new AgentStore(() => {});
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      false,
-      store,
-      { chatId: "chat-1", restore: false },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: store,
+      history: { chatId: "chat-1", restore: false },
+    });
     store.enqueue(chunk("chunk received just before exit"));
     expect(store.getState().messages).toHaveLength(0);
     await panel.flushTranscript();
@@ -389,15 +388,14 @@ describe("a panel and its saved conversation", () => {
   it("restores an unsent draft in an empty chat without starting ACP", async () => {
     const { host, transcripts } = setup(null);
     const create = (restore: boolean) =>
-      new AgentPanel(
-        document,
-        host,
-        async () => undefined,
-        { agentId: "codex", name: "Codex" },
-        false,
-        new AgentStore((callback) => callback()),
-        { chatId: "chat-1", restore },
-      );
+      new AgentPanel(document, {
+        host: host,
+        openLocation: async () => undefined,
+        identity: { agentId: "codex", name: "Codex" },
+        autoStart: false,
+        store: new AgentStore((callback) => callback()),
+        history: { chatId: "chat-1", restore },
+      });
     const input = (panel: AgentPanel) =>
       promptInputOf(panel.element.querySelector(".hilo-agent-composer .cm-editor"));
     const first = create(false);
@@ -419,15 +417,14 @@ describe("a panel and its saved conversation", () => {
     vi.useFakeTimers();
     const { host, transcripts } = setup("{}");
     const store = new AgentStore((c) => c());
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      false,
-      store,
-      { chatId: "chat-2", restore: false },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: store,
+      history: { chatId: "chat-2", restore: false },
+    });
     expect(transcripts.load).not.toHaveBeenCalled();
     store.enqueue(chunk("hello"));
     expect(transcripts.save).not.toHaveBeenCalled();
@@ -444,17 +441,48 @@ describe("a panel and its saved conversation", () => {
   });
   it("ignores a saved file that is not valid, and one of another agent", async () => {
     const { host } = setup("garbage");
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      false,
-      new AgentStore((c) => c()),
-      { chatId: "chat-3", restore: true },
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: new AgentStore((c) => c()),
+      history: { chatId: "chat-3", restore: true },
+    });
     await settle();
     expect(panel.store.getState().restored).toBe(false);
     panel.destroy();
   });
+});
+
+it("shows a discreet save failure notice, retries and clears it without changing connection state", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const store = new AgentStore(() => undefined);
+  const transcripts: AgentTranscripts = {
+    load: vi.fn(async () => null),
+    save: vi.fn().mockRejectedValueOnce(new Error("secret")).mockResolvedValue(undefined),
+    remove: vi.fn(async () => {}),
+  };
+  const panel = new AgentPanel(document, {
+    host: { start: vi.fn(), transcripts },
+    openLocation: async () => {},
+    identity: { agentId: "test", name: "Test" },
+    autoStart: false,
+    store,
+    history: { chatId: "chat", restore: false },
+  });
+  const input = promptInputOf(panel.element.querySelector(".cm-editor"));
+  input?.setText("my draft");
+  await panel.flushTranscript();
+  const notice = panel.element.querySelector<HTMLElement>(".hilo-agent-save-notice");
+  expect(notice?.hidden).toBe(false);
+  expect(notice?.textContent).toContain("could not be saved");
+  expect(store.getState().error).toBe("");
+  notice?.querySelector("button")?.click();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  expect(notice?.hidden).toBe(true);
+  expect(input?.getText()).toBe("my draft");
+  expect(transcripts.save).toHaveBeenCalledTimes(2);
+  panel.destroy();
+  warn.mockRestore();
 });

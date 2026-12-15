@@ -37,7 +37,7 @@ import type {
   CockpitPersonaMode,
   CockpitSearchResultItem,
   CockpitStoreBundle,
-  Zone4InspectorState,
+  InspectorState,
 } from "./stores/index.js";
 import type { NativeChatHost } from "./ui/chat-composer.js";
 import { celebrate } from "./ui/confetti.js";
@@ -194,11 +194,11 @@ export class CockpitDomController {
     // workspace's current mode so Settings shows what is really in use.
     // Re-applying the mode in use is skipped, since it would reopen a sidebar the user closed.
     const applyMode = (mode: CockpitPersonaMode): void => {
-      if (stores.zone1.getState().activePersona !== mode) stores.setPersona(mode);
+      if (stores.activityStore.getState().activePersona !== mode) stores.setPersona(mode);
     };
     const savedMode = readWorkMode(doc);
     if (savedMode) applyMode(savedMode);
-    else saveWorkMode(doc, stores.zone1.getState().activePersona, false);
+    else saveWorkMode(doc, stores.activityStore.getState().activePersona, false);
     this.unsubscribers.push(watchWorkMode(doc, applyMode));
     rootContainer.replaceChildren();
     this.titleBar = new TitleBar(doc, rootContainer, stores, () => this.inspector.openNewTab(true));
@@ -293,7 +293,7 @@ export class CockpitDomController {
           }
         : baseAgentHost;
     const chatTitle = (chatId: string) =>
-      stores.zone3.getState().chats.find((chat) => chat.chatId === chatId)?.title;
+      stores.sessionsStore.getState().chats.find((chat) => chat.chatId === chatId)?.title;
     this.chatGrid = new ChatGrid(
       doc,
       stores,
@@ -400,7 +400,7 @@ export class CockpitDomController {
           openFile: async (path) => {
             await this.inspector.openFile(path);
           },
-          activeFile: () => stores.zone4.getState().activeDocumentId,
+          activeFile: () => stores.inspectorStore.getState().activeDocumentId,
           workspaceRoot: () => stores.navigation.getState().projectPath,
         })
       : null;
@@ -411,7 +411,7 @@ export class CockpitDomController {
     this.sidebar.update();
     this.chatGrid.update();
     this.inspector.update();
-    this.titleBar.recordChatVisit(stores.zone3.getState().activeChatId);
+    this.titleBar.recordChatVisit(stores.sessionsStore.getState().activeChatId);
     this.inspector.mountEditor();
     void this.judge?.start();
 
@@ -427,7 +427,7 @@ export class CockpitDomController {
     if (options.onAgentFinished) {
       this.unsubscribers.push(
         watchAgentCompletions(stores, options.onAgentFinished, (chatId) => {
-          return doc.hasFocus() && stores.zone3.getState().activeChatId === chatId;
+          return doc.hasFocus() && stores.sessionsStore.getState().activeChatId === chatId;
         }),
       );
     }
@@ -473,16 +473,16 @@ export class CockpitDomController {
         () => this.chatGrid.update(),
         (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3] && a[4] === b[4],
       ),
-      stores.zone1.subscribe(() => {
+      stores.activityStore.subscribe(() => {
         this.renderLayout();
         this.sidebar.update();
-        if (stores.zone1.getState().activeSection === "debug") this.debugPanel?.refresh();
+        if (stores.activityStore.getState().activeSection === "debug") this.debugPanel?.refresh();
       }),
-      stores.zone2.subscribe(() => {
+      stores.sidebarStore.subscribe(() => {
         this.sidebar.update();
         this.inspector.updateTree();
       }),
-      stores.zone3.subscribe((next, prev) => {
+      stores.sessionsStore.subscribe((next, prev) => {
         this.chatGrid.update();
         if (next.activeChatId !== prev.activeChatId) {
           this.showWorkspace();
@@ -491,7 +491,7 @@ export class CockpitDomController {
           this.titleBar.refreshHistory();
         }
       }),
-      stores.zone4.subscribe((next, prev) => {
+      stores.inspectorStore.subscribe((next, prev) => {
         this.zone4RenderCount += 1;
         this.inspector.update();
         // Document ids are paths relative to the project, so the same id in another project is
@@ -529,7 +529,7 @@ export class CockpitDomController {
         this.debugPanel?.breakpointsChanged(documentId, lines);
       }),
       this.onboardingController.store.subscribe(() => {
-        if (stores.zone1.getState().activeSection === "mcp") this.sidebar.update();
+        if (stores.activityStore.getState().activeSection === "mcp") this.sidebar.update();
       }),
     );
   }
@@ -697,7 +697,7 @@ export class CockpitDomController {
   }
 
   private renderLayout(): void {
-    const z1 = this.stores.zone1.getState();
+    const z1 = this.stores.activityStore.getState();
     const columns = this.layout.update(z1);
     this.shell.dataset.settingsActive = String(this.settingsActive);
     this.titleBar.element.dataset.settingsActive = String(this.settingsActive);
@@ -713,16 +713,16 @@ export class CockpitDomController {
   }
 
   private storeFileTreeScroll(scrollTopPx: number, viewportHeightPx: number): void {
-    this.stores.zone2.setState((prev) => ({
+    this.stores.sidebarStore.setState((prev) => ({
       ...prev,
       fileTreeScrollTop: scrollTopPx,
       fileTreeViewportHeight: viewportHeightPx,
     }));
   }
 
-  private syncEditorDocument(z4: Zone4InspectorState): void {
+  private syncEditorDocument(z4: InspectorState): void {
     const storedContent = this.stores.getDocumentContent(z4.activeDocumentId);
-    const targetChat = this.stores.zone3
+    const targetChat = this.stores.sessionsStore
       .getState()
       .chats.find((chat) => chat.chatId === z4.syncedChatId);
     const content =
@@ -805,7 +805,9 @@ export class CockpitDomController {
 
   /** Shows the shell panel, creating it the first time (Ctrl+` / Ctrl+J). */
   openTerminal(): void {
-    const existing = this.stores.zone3.getState().chats.find((chat) => chat.kind === "terminal");
+    const existing = this.stores.sessionsStore
+      .getState()
+      .chats.find((chat) => chat.kind === "terminal");
     if (existing) this.stores.selectChat(existing.chatId);
     else this.stores.createChat({ kind: "terminal", nextToActive: true });
   }

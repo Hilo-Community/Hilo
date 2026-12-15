@@ -1,6 +1,6 @@
 import { PANEL_DIMENSIONS } from "../../layout/panel-geometry.js";
 import type { UiPreferences } from "../../state/ui-preferences.js";
-import type { Zone1ActivityState } from "../../stores/index.js";
+import type { ActivityState } from "../../stores/index.js";
 import { PanelResizeHandle } from "../panels/panel-resize.js";
 
 /** Grid columns shared by the title bar and the shell, so headers stay above their zone. */
@@ -8,7 +8,7 @@ const DEFAULT_SIDEBAR_WIDTH = PANEL_DIMENSIONS.sidebar.defaultWidth;
 const DEFAULT_INSPECTOR_WIDTH = PANEL_DIMENSIONS.inspector.defaultWidth;
 
 function cockpitGridColumns(
-  z1: Zone1ActivityState,
+  z1: ActivityState,
   sidebarWidthPx: number | null,
   inspectorWidthPx: number | null,
 ): string {
@@ -40,7 +40,7 @@ export class ShellLayout {
     this.inspectorHandle = handle("inspector", inspector);
     shell.append(this.sidebarHandle.element, this.inspectorHandle.element);
   }
-  update(state: Zone1ActivityState): string {
+  update(state: ActivityState): string {
     const { sidebarWidthPx, inspectorWidthPx } = this.preferences.getState();
     this.shell.style.setProperty(
       "--hilo-sidebar-width",

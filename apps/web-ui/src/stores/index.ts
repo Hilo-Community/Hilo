@@ -23,27 +23,28 @@ export { resolveGroupLayout, resolveGroupMaximized } from "../state/workspace-na
 export type * from "./types.js";
 
 /**
- * The cockpit state: one atomic store per zone plus the actions that change them, grouped by
+ * The cockpit state: one atomic store per responsibility plus the actions that change them, grouped by
  * concern (activity bar, sessions, documents, explorer, search, agent queue, navigation).
  */
 export function createCockpitStoreBundle(options?: CockpitStoreOptions): CockpitStoreBundle {
-  const { zone1, zone2, zone3, zone4, documents, initialChats } = createInitialStores(options);
+  const { activityStore, sidebarStore, sessionsStore, inspectorStore, documents, initialChats } =
+    createInitialStores(options);
 
   const navigationActions = createWorkspaceNavigation(
     options?.initialNavigation,
     initialChats.map((chat) => chat.chatId),
     () =>
-      zone3
+      sessionsStore
         .getState()
         .chats.flatMap((chat) => (chat.kind === "agent" && chat.panelHidden ? [] : [chat.chatId])),
     (chatId) => bundle.selectChat(chatId),
   );
 
   const ctx: StoreContext = {
-    zone1,
-    zone2,
-    zone3,
-    zone4,
+    activityStore,
+    sidebarStore,
+    sessionsStore,
+    inspectorStore,
     navigation: navigationActions.navigation,
     documents,
     bundle: () => bundle,
@@ -51,10 +52,14 @@ export function createCockpitStoreBundle(options?: CockpitStoreOptions): Cockpit
 
   const bundle: CockpitStoreBundle = {
     ...navigationActions,
-    zone1,
-    zone2,
-    zone3,
-    zone4,
+    zone1: activityStore,
+    zone2: sidebarStore,
+    zone3: sessionsStore,
+    zone4: inspectorStore,
+    activityStore,
+    sidebarStore,
+    sessionsStore,
+    inspectorStore,
     ...createActivityActions(ctx),
     ...createChatActions(ctx, options?.followChatDocuments ?? true),
     ...createDocumentActions(ctx),

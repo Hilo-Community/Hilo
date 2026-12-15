@@ -758,21 +758,21 @@ describe("settings tab in the cockpit", () => {
     const { root, stores, cleanup } = mount();
     expect(root.querySelector(".hilo-zone-1-activity-bar select")).toBeNull();
     // With nothing saved, Settings starts from the mode the workspace already uses.
-    expect(readWorkMode(document)).toBe(stores.zone1.getState().activePersona);
+    expect(readWorkMode(document)).toBe(stores.activityStore.getState().activePersona);
 
     saveWorkMode(document, "Data");
-    expect(stores.zone1.getState().activePersona).toBe("Data");
+    expect(stores.activityStore.getState().activePersona).toBe("Data");
     // Another window (the desktop Settings window) reaches it through a storage event.
     window.dispatchEvent(new StorageEvent("storage", { key: WORK_MODE_KEY, newValue: "Learn" }));
-    expect(stores.zone1.getState().activePersona).toBe("Learn");
+    expect(stores.activityStore.getState().activePersona).toBe("Learn");
     cleanup();
 
     saveWorkMode(document, "Infrastructure", false);
     const next = mount();
-    expect(next.stores.zone1.getState().activePersona).toBe("Infrastructure");
+    expect(next.stores.activityStore.getState().activePersona).toBe("Infrastructure");
     next.cleanup();
     saveWorkMode(document, "Create");
-    expect(next.stores.zone1.getState().activePersona).toBe("Infrastructure");
+    expect(next.stores.activityStore.getState().activePersona).toBe("Infrastructure");
     localStorage.clear();
   });
 
@@ -807,11 +807,11 @@ describe("settings tab in the cockpit", () => {
     const { root, stores, editor, cleanup } = mount(host);
     const instance = editor.getEditorView();
     const parent = instance.dom.parentElement;
-    const updates = stores.zone4.getUpdateCount();
+    const updates = stores.inspectorStore.getUpdateCount();
     const open = () => (root.querySelector(".hilo-settings-btn") as HTMLButtonElement).click();
     open();
     open();
-    expect(stores.zone4.getUpdateCount()).toBe(updates);
+    expect(stores.inspectorStore.getUpdateCount()).toBe(updates);
     const page = root.querySelector<HTMLElement>(".hilo-settings-page") as HTMLElement;
     expect(page.hidden).toBe(false);
     expect(root.querySelectorAll('[data-view="settings"]')).toHaveLength(1);

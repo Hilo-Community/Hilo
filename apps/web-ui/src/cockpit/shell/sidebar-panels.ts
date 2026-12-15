@@ -132,8 +132,8 @@ export class SidebarPanels {
 
   update(): void {
     const { stores } = this.options;
-    const z1 = stores.zone1.getState();
-    const z2 = stores.zone2.getState();
+    const z1 = stores.activityStore.getState();
+    const z2 = stores.sidebarStore.getState();
     this.element.dataset.sidebarOpen = String(z1.sidebarOpen);
     this.element.dataset.fileTreeAccessible = String(z1.fileTreeAccessible);
     this.element.dataset.activeSection = z1.activeSection;

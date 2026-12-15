@@ -1,8 +1,4 @@
-import type {
-  ActivityBarSection,
-  CockpitStoreBundle,
-  Zone1ActivityState,
-} from "../../stores/index.js";
+import type { ActivityBarSection, ActivityState, CockpitStoreBundle } from "../../stores/index.js";
 import {
   ACTIVITY_BAR_SVG_ICONS,
   SETTINGS_ICON,
@@ -87,7 +83,7 @@ export class ActivityBar {
     }
   }
 
-  update(z1: Zone1ActivityState): void {
+  update(z1: ActivityState): void {
     for (const item of ACTIVITY_ITEMS) {
       const button = this.buttons.get(item.section);
       if (!button) continue;

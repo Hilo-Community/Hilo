@@ -74,10 +74,13 @@ describe("LOT-014 agent panel", () => {
     });
     await settle();
     expect(fake.host.start).toHaveBeenCalledWith(
-      { installedAgentId: "claude-acp", conversationId: stores.zone3.getState().activeChatId },
+      {
+        installedAgentId: "claude-acp",
+        conversationId: stores.sessionsStore.getState().activeChatId,
+      },
       expect.any(Function),
     );
-    expect(stores.zone3.getState().chats.at(-1)).toMatchObject({
+    expect(stores.sessionsStore.getState().chats.at(-1)).toMatchObject({
       agentId: "claude-acp",
       agentName: "Claude Agent",
       title: "Claude Agent",
@@ -86,11 +89,13 @@ describe("LOT-014 agent panel", () => {
       tab.textContent?.includes("Claude Agent"),
     );
     expect(tab?.querySelector(".hilo-registry-mark svg")).not.toBeNull();
-    const chatId = stores.zone3.getState().activeChatId;
+    const chatId = stores.sessionsStore.getState().activeChatId;
     const agentPanel = root.querySelector(".hilo-agent-panel");
     tab?.querySelector<HTMLButtonElement>(".hilo-header-tab-close")?.click();
     expect(root.querySelector(".hilo-agent-panel")).toBeNull();
-    expect(stores.zone3.getState().chats.find((chat) => chat.chatId === chatId)).toMatchObject({
+    expect(
+      stores.sessionsStore.getState().chats.find((chat) => chat.chatId === chatId),
+    ).toMatchObject({
       panelHidden: true,
     });
     stores.selectChat(chatId);
@@ -109,9 +114,13 @@ describe("LOT-014 agent panel", () => {
     async (reason) => {
       const fake = host();
       vi.mocked(fake.host.start).mockRejectedValueOnce(new Error(reason));
-      const panel = new AgentPanel(document, fake.host, async () => {}, {
-        agentId: "codex",
-        name: "Codex",
+      const panel = new AgentPanel(document, {
+        host: fake.host,
+        openLocation: async () => {},
+        identity: {
+          agentId: "codex",
+          name: "Codex",
+        },
       });
       expect(panel.element.textContent).not.toContain("Connecting…");
       await settle();
@@ -129,22 +138,15 @@ describe("LOT-014 agent panel", () => {
   );
   it("queues a message typed while the agent works, and sends it when the turn ends", async () => {
     const fake = host();
-    let finish = () => {};
-    vi.mocked(fake.handle.prompt).mockImplementationOnce(
-      () =>
-        new Promise<undefined>((resolve) => {
-          finish = () => resolve(undefined);
-        }),
-    );
+    // Host acceptance resolves immediately; the busy turn ends via the store below.
     const store = new AgentStore(() => undefined);
-    const panel = new AgentPanel(
-      document,
-      fake.host,
-      async () => {},
-      { agentId: "codex", name: "Codex" },
-      true,
-      store,
-    );
+    const panel = new AgentPanel(document, {
+      host: fake.host,
+      openLocation: async () => {},
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: true,
+      store: store,
+    });
     document.body.replaceChildren(panel.element);
     await settle();
     fake.emit({ type: "ready", sessionId: "s" });
@@ -184,7 +186,6 @@ describe("LOT-014 agent panel", () => {
     button(panel.element, "Send now").click();
     await settle();
     expect(fake.handle.cancel).toHaveBeenCalledOnce();
-    finish();
     store.setState((state) => ({ ...state, busy: false }));
     await settle();
     expect(fake.handle.prompt).toHaveBeenLastCalledWith("second");
@@ -201,9 +202,13 @@ describe("LOT-014 agent panel", () => {
       order.push("start");
       return fake.handle;
     });
-    const panel = new AgentPanel(document, fake.host, async () => {}, {
-      agentId: "codex",
-      name: "Codex",
+    const panel = new AgentPanel(document, {
+      host: fake.host,
+      openLocation: async () => {},
+      identity: {
+        agentId: "codex",
+        name: "Codex",
+      },
     });
     await settle();
     expect(panel.canSignOut()).toBe(true);
@@ -220,24 +225,22 @@ describe("LOT-014 agent panel", () => {
     await settle();
     expect(order).toEqual(["start"]);
     expect(
-      new AgentPanel(
-        document,
-        host().host,
-        async () => {},
-        { agentId: "x", name: "X" },
-        false,
-      ).canSignOut(),
+      new AgentPanel(document, {
+        host: host().host,
+        openLocation: async () => {},
+        identity: { agentId: "x", name: "X" },
+        autoStart: false,
+      }).canSignOut(),
     ).toBe(false);
   });
   it("restores a panel dormant until the user uses it", async () => {
     const fake = host();
-    const panel = new AgentPanel(
-      document,
-      fake.host,
-      async () => {},
-      { agentId: "codex", name: "Codex" },
-      false,
-    );
+    const panel = new AgentPanel(document, {
+      host: fake.host,
+      openLocation: async () => {},
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+    });
     await settle();
     expect(fake.host.start).not.toHaveBeenCalled();
     panel.activate();
@@ -321,14 +324,13 @@ describe("LOT-014 agent panel", () => {
   it("sends attached notes ahead of the next message and shows them as cards until then", async () => {
     const fake = host();
     const store = new AgentStore(() => undefined);
-    const panel = new AgentPanel(
-      document,
-      fake.host,
-      vi.fn(async () => undefined),
-      { agentId: "codex", name: "Codex" },
-      true,
-      store,
-    );
+    const panel = new AgentPanel(document, {
+      host: fake.host,
+      openLocation: vi.fn(async () => undefined),
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: true,
+      store: store,
+    });
     document.body.append(panel.element);
     await settle();
     fake.emit({ type: "ready", sessionId: "s" });
@@ -393,14 +395,13 @@ describe("LOT-014 agent panel", () => {
     const fake = host();
     const open = vi.fn(async () => undefined);
     const store = new AgentStore(() => undefined);
-    const panel = new AgentPanel(
-      document,
-      fake.host,
-      open,
-      { agentId: "codex", name: "Codex" },
-      true,
-      store,
-    );
+    const panel = new AgentPanel(document, {
+      host: fake.host,
+      openLocation: open,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: true,
+      store: store,
+    });
     document.body.append(panel.element);
     expect(panel.element.querySelector("details")).toBeNull();
     await settle();
@@ -504,7 +505,7 @@ describe("LOT-014 agent panel", () => {
     });
     const instance = editor.getEditorView();
     const parent = instance.dom.parentElement;
-    const zone4Updates = stores.zone4.getUpdateCount();
+    const zone4Updates = stores.inspectorStore.getUpdateCount();
     // A restored chat has no Connect step: getting ready to type connects it.
     expect(button(root, "Connect")).toBeUndefined();
     root
@@ -518,7 +519,7 @@ describe("LOT-014 agent panel", () => {
     expect(editor.getEditorView()).toBe(instance);
     expect(instance.dom.parentElement).toBe(parent);
     expect(editor.getStoreSnapshot().mountCount).toBe(1);
-    expect(stores.zone4.getUpdateCount()).toBe(zone4Updates);
+    expect(stores.inspectorStore.getUpdateCount()).toBe(zone4Updates);
     cockpit.destroy();
     editor.destroy();
     root.remove();
@@ -629,7 +630,7 @@ describe("LOT-014 agent panel", () => {
     });
     const cmInstance = editor.getEditorView();
     const cmParent = cmInstance.dom.parentElement;
-    const zone4Updates = stores.zone4.getUpdateCount();
+    const zone4Updates = stores.inspectorStore.getUpdateCount();
 
     await settle();
     // Invariant #1: while an interrupted intent requires reconciliation, nothing auto-starts.
@@ -681,7 +682,7 @@ describe("LOT-014 agent panel", () => {
     expect(editor.getEditorView()).toBe(cmInstance);
     expect(cmInstance.dom.parentElement).toBe(cmParent);
     expect(editor.getStoreSnapshot().mountCount).toBe(1);
-    expect(stores.zone4.getUpdateCount()).toBe(zone4Updates);
+    expect(stores.inspectorStore.getUpdateCount()).toBe(zone4Updates);
 
     cockpit.destroy();
     editor.destroy();

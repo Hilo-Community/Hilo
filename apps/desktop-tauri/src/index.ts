@@ -196,7 +196,7 @@ export function lazyBootDesktopCockpit(
 
   stores.setProjectPath(workspaceRoot === "/workspace/hilo" ? "" : workspaceRoot);
 
-  const streamRenderer = new FrameBatchedStreamRenderer(stores.zone3);
+  const streamRenderer = new FrameBatchedStreamRenderer(stores.sessionsStore);
 
   let domController: CockpitDomController | null = null;
   if (options?.rootContainer) {
@@ -268,10 +268,10 @@ export function lazyBootDesktopCockpit(
       stores.setProjectPath(nextWorkspaceRoot);
     },
     exportSessionCacheBinary(includeChatMessages = true): Uint8Array {
-      const z1 = stores.zone1.getState();
-      const z2 = stores.zone2.getState();
-      const z3 = stores.zone3.getState();
-      const z4 = stores.zone4.getState();
+      const z1 = stores.activityStore.getState();
+      const z2 = stores.sidebarStore.getState();
+      const z3 = stores.sessionsStore.getState();
+      const z4 = stores.inspectorStore.getState();
       return encodeWorkspaceSessionCacheBinary({
         navigation: stores.navigation.getState(),
         chats: z3.chats,

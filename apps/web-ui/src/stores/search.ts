@@ -56,11 +56,11 @@ export function searchDocumentBuffers(
 type SearchActions = Pick<CockpitStoreBundle, "runGlobalSearch" | "setGlobalSearchResults">;
 
 export function createSearchActions(ctx: StoreContext): SearchActions {
-  const { zone2, documents } = ctx;
+  const { sidebarStore, documents } = ctx;
   return {
     runGlobalSearch(query: string): readonly CockpitSearchResultItem[] {
       const results = searchDocumentBuffers(documents, query);
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         searchQuery: query.trim() ? query : "",
         searchResults: results,
@@ -69,7 +69,7 @@ export function createSearchActions(ctx: StoreContext): SearchActions {
     },
 
     setGlobalSearchResults(query: string, results: readonly CockpitSearchResultItem[]): void {
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         searchQuery: query,
         searchResults: results,

@@ -265,6 +265,11 @@ export const UI_STRINGS = {
     plain: "text",
   },
   agent: {
+    unsentMessage: "Not sent",
+    restoreDraft: "Restore draft",
+    retrySave: "Retry save",
+    transcriptSaveFailed: "Conversation could not be saved. Keep this chat open and try again.",
+    interruptedResponse: "The agent’s response was interrupted. You can resend your message.",
     removeAttachment: (label: string) => `Remove ${label} from the message`,
     openAttachment: (label: string) => `Show the note on ${label}`,
     connect: "Connect",

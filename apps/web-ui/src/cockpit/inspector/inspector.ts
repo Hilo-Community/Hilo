@@ -129,7 +129,7 @@ export class Inspector {
     this.groupId = navigation.activeGroupId;
     if (options.startWithEmptyInspector) {
       // Keep the restored buffer available without publishing a tab until the user opens a file.
-      this.closedDocId = stores.zone4.getState().activeDocumentId;
+      this.closedDocId = stores.inspectorStore.getState().activeDocumentId;
       this.loadedPaths.add(this.closedDocId);
     }
 
@@ -345,7 +345,7 @@ export class Inspector {
 
   /** Syncs tabs and visibility with Zone 4 state. */
   update(): void {
-    const z4 = this.options.stores.zone4.getState();
+    const z4 = this.options.stores.inspectorStore.getState();
     if (z4.activeDocumentId !== this.closedDocId) {
       this.setCanAddTabs(true);
       if (this.filesDocument && this.filesDocument !== z4.activeDocumentId) {
@@ -477,7 +477,7 @@ export class Inspector {
   }
 
   private openRandomFile(key: string): void {
-    const candidates = this.options.stores.zone2
+    const candidates = this.options.stores.sidebarStore
       .getState()
       .fileTree.filter((node) => !node.isDirectory);
     const tryNext = (error?: string) => {
@@ -505,7 +505,7 @@ export class Inspector {
         void this.openFile(path);
         return;
       }
-      this.closedDocId = this.options.stores.zone4.getState().activeDocumentId;
+      this.closedDocId = this.options.stores.inspectorStore.getState().activeDocumentId;
     }
     this.update();
   }
@@ -613,16 +613,18 @@ export class Inspector {
     const active =
       this.closedDocId === null &&
       (!filesTab || this.filesTabs.get(filesTab) === this.filesDocument)
-        ? stores.zone4.getState().activeDocumentId
+        ? stores.inspectorStore.getState().activeDocumentId
         : "";
-    this.tree.update(stores.zone2.getState().fileTree, active);
+    this.tree.update(stores.sidebarStore.getState().fileTree, active);
   }
 
   /** Called after every edit/save: refreshes the unsaved dot of the tabs. */
   setUnsaved(hasUnsavedChanges: boolean): void {
     this.element.dataset.unsavedChanges = String(hasUnsavedChanges && this.closedDocId === null);
     this.renderTabs(
-      this.closedDocId !== null ? null : this.options.stores.zone4.getState().activeDocumentId,
+      this.closedDocId !== null
+        ? null
+        : this.options.stores.inspectorStore.getState().activeDocumentId,
     );
   }
 
@@ -646,7 +648,7 @@ export class Inspector {
   changeScope(projectPath: string, groupId: string): void {
     if (projectPath === this.projectPath && groupId === this.groupId) return;
     const { stores } = this.options;
-    const activeId = stores.zone4.getState().activeDocumentId;
+    const activeId = stores.inspectorStore.getState().activeDocumentId;
     this.tabsByScope.set(this.scopeKey(), {
       tabs: this.tabOrder,
       active: this.closedDocId === null ? activeId : null,
@@ -863,7 +865,10 @@ export class Inspector {
       if (choice === "save") {
         try {
           // Only the shown document can be saved: bring the tab forward, and wait until it is.
-          if (stores.zone4.getState().activeDocumentId !== path || this.closedDocId !== null) {
+          if (
+            stores.inspectorStore.getState().activeDocumentId !== path ||
+            this.closedDocId !== null
+          ) {
             if (!(await this.openFile(path))) return;
           }
           await this.options.saveActiveDocument();
@@ -883,7 +888,7 @@ export class Inspector {
   private closeTab(key: string): void {
     const index = this.tabOrder.indexOf(key);
     if (index < 0) return;
-    const activeId = this.options.stores.zone4.getState().activeDocumentId;
+    const activeId = this.options.stores.inspectorStore.getState().activeDocumentId;
     const currentDocument = key === activeId && this.closedDocId === null && !this.filesDocument;
     const wasSelected = this.reviewActive
       ? key === CHANGES_TAB

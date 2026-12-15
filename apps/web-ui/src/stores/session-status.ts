@@ -45,13 +45,13 @@ type SessionStatusActions = Pick<
  * still render them.
  */
 export function createSessionStatusActions(ctx: StoreContext): SessionStatusActions {
-  const { zone3 } = ctx;
+  const { sessionsStore } = ctx;
   return {
     setChatStatusBadge(
       chatId: string,
       badge: "running" | "waiting" | "done" | "error" | undefined,
     ): void {
-      zone3.setState((prev) => {
+      sessionsStore.setState((prev) => {
         const target = prev.chats.find((c) => c.chatId === chatId);
         if (!target || target.kind !== "agent" || target.statusBadge === badge) return prev;
         return {
@@ -67,7 +67,7 @@ export function createSessionStatusActions(ctx: StoreContext): SessionStatusActi
     },
 
     clearChatStatusBadge(chatId: string): void {
-      zone3.setState((prev) => {
+      sessionsStore.setState((prev) => {
         const target = prev.chats.find((c) => c.chatId === chatId);
         if (!target) return prev;
         if (
@@ -87,7 +87,7 @@ export function createSessionStatusActions(ctx: StoreContext): SessionStatusActi
     },
 
     setTerminalRunning(chatId: string, running: boolean): void {
-      zone3.setState((prev) => {
+      sessionsStore.setState((prev) => {
         const target = prev.chats.find((c) => c.chatId === chatId);
         if (!target || target.kind !== "terminal" || target.running === running) return prev;
         return {
@@ -105,7 +105,7 @@ export function createSessionStatusActions(ctx: StoreContext): SessionStatusActi
       busy: boolean,
       title?: string | null,
     ): void {
-      zone3.setState((prev) => {
+      sessionsStore.setState((prev) => {
         const target = prev.chats.find((c) => c.chatId === chatId);
         if (!target || target.kind !== "terminal") return prev;
         const sameAgent = (target.detectedAgentId ?? null) === agentId;

@@ -205,6 +205,7 @@ export interface AgentState {
   ready: boolean;
   sessionId?: string | undefined;
   busy: boolean;
+  interruptedResponse: boolean;
   /** The title the agent gave its session (ACP `session_info_update`), if any. */
   sessionTitle?: string;
   /** Loaded from a previous run without an ACP session to resume: the agent gets a summary. */
@@ -314,6 +315,7 @@ export class AgentStore extends AtomicStore<AgentState> {
     super({
       ready: false,
       busy: false,
+      interruptedResponse: false,
       restored: false,
       options: [],
       turn: null,
@@ -688,6 +690,7 @@ export class AgentStore extends AtomicStore<AgentState> {
     this.setState((s) => ({
       ...s,
       restored: !snapshot.sessionId,
+      interruptedResponse: snapshot.interruptedResponse === true,
       sessionId: snapshot.sessionId,
       savedOptions: snapshot.savedOptions ?? [],
       messages,
@@ -798,6 +801,7 @@ export class AgentStore extends AtomicStore<AgentState> {
     this.setState(() => ({
       ready: false,
       busy: false,
+      interruptedResponse: false,
       restored: false,
       options: [],
       turn: null,

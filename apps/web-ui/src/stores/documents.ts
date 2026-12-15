@@ -28,14 +28,14 @@ type DocumentActions = Pick<
 
 /** Document buffers, and showing a file of the tree in Zone 4. */
 export function createDocumentActions(ctx: StoreContext): DocumentActions {
-  const { zone2, zone4, documents } = ctx;
+  const { sidebarStore, inspectorStore, documents } = ctx;
   return {
     /**
      * Open a file clicked in the Zone 2 File Tree inside the Zone 4 CodeMirror 6 Inspector in `< 10 ms`.
      */
     selectFileFromTree(filePath: string, contentOverride?: string): number {
       const t0 = performance.now();
-      const z2 = zone2.getState();
+      const z2 = sidebarStore.getState();
       const fileIdx = z2.fileTree.findIndex((n) => n.path === filePath);
       const treeNode = fileIdx >= 0 ? z2.fileTree[fileIdx] : undefined;
       const existing = documents.get(filePath);
@@ -54,7 +54,7 @@ export function createDocumentActions(ctx: StoreContext): DocumentActions {
       const astSymbols = extractSymbolsHeuristically(content);
       const impactedTests = inferImpactedTestsHeuristically(filePath, astSymbols, z2.fileTree);
 
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         focusedFileIndex: fileIdx >= 0 ? fileIdx : prev.focusedFileIndex,
         astSymbols,
@@ -62,7 +62,7 @@ export function createDocumentActions(ctx: StoreContext): DocumentActions {
       }));
 
       const syncDurationMs = Math.max(0, performance.now() - t0);
-      zone4.setState((prev) => ({
+      inspectorStore.setState((prev) => ({
         ...prev,
         activeDocumentId: filePath,
         activeValidationState: validationState,
@@ -83,7 +83,8 @@ export function createDocumentActions(ctx: StoreContext): DocumentActions {
       hasUnsavedChanges = true,
     ): void {
       const existing = documents.get(filePath);
-      const prevValidation = existing?.validationState ?? zone4.getState().activeValidationState;
+      const prevValidation =
+        existing?.validationState ?? inspectorStore.getState().activeValidationState;
       // Editing a ValidatedGreen range downgrades it synchronously (AGENTS.md rule 4).
       const nextValidation: HiloValidationState =
         hasUnsavedChanges && prevValidation === "ValidatedGreen" ? "StaleOrange" : prevValidation;
@@ -115,8 +116,8 @@ export function createDocumentActions(ctx: StoreContext): DocumentActions {
           unsaved: false,
         });
       }
-      if (zone4.getState().activeDocumentId === filePath) {
-        zone4.setState((prev) => ({
+      if (inspectorStore.getState().activeDocumentId === filePath) {
+        inspectorStore.setState((prev) => ({
           ...prev,
           hasUnsavedChanges: false,
         }));

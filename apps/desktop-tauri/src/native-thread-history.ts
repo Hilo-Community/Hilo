@@ -1,11 +1,6 @@
-import type {
-  AgentHost,
-  CockpitChatTab,
-  SavedChatMessages,
-  Zone3MultiChatState,
-} from "@hilo/web-ui";
+import type { AgentHost, CockpitChatTab, SavedChatMessages, SessionsState } from "@hilo/web-ui";
 
-export function collectNativeThreadMessages(state: Zone3MultiChatState): SavedChatMessages {
+export function collectNativeThreadMessages(state: SessionsState): SavedChatMessages {
   return Object.fromEntries(
     state.chats.flatMap((chat) => {
       const messages = state.messagesByChatId[chat.chatId];
@@ -63,7 +58,7 @@ export class NativeThreadHistory {
     return Object.fromEntries(found.flat());
   }
 
-  async save(state: Zone3MultiChatState): Promise<void> {
+  async save(state: SessionsState): Promise<void> {
     const histories = collectNativeThreadMessages(state);
     for (const [id, messages] of Object.entries(histories)) {
       const json = JSON.stringify({ providerType: "native-llm", messages });
