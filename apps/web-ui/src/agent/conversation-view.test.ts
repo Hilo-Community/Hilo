@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { activityEntries } from "./activity-view.js";
 import { ConversationView, conversationElements, planList } from "./conversation-view.js";
 import { diffLines } from "./diff.js";
 import { AgentStore, type ToolCard } from "./store.js";
 import { ToolCardView, diffView } from "./tool-card-view.js";
-import { toolPresentation, toolVariant } from "./tool-presentation.js";
+import { isProposalEcho, toolPresentation, toolVariant } from "./tool-presentation.js";
 
 const makeTool = (patch: Partial<ToolCard> = {}): ToolCard => ({
   id: "tool",
@@ -129,6 +130,176 @@ describe("tool card presentation", () => {
     expect(removed?.querySelector(".hilo-agent-line-number")?.textContent).toBe("12");
     expect(element.querySelector("[contenteditable]")).toBeNull();
     expect(diffView(document, diffLines("same", "same"), "a").textContent).toBe("No changes");
+  });
+
+  it("normalizes Claude Code, Codex, MCP, and custom fallback tools into a unified view-model", () => {
+    // Claude Code Read with file_path + offset argument when ACP locations are absent
+    const claudeRead = makeTool({
+      kind: "other",
+      title: "Read",
+      status: "done",
+      arguments: [
+        ["file_path", "./src/ui/chat-scroll.ts"],
+        ["offset", "42"],
+      ],
+    });
+    expect(toolPresentation(claudeRead)).toMatchObject({
+      kind: "read",
+      category: "read",
+      status: "completed",
+      variant: "simple",
+      verb: "Read",
+      target: "src/ui/chat-scroll.ts",
+      locations: [{ path: "src/ui/chat-scroll.ts", line: 42 }],
+    });
+    const openLocation = vi.fn();
+    const readView = new ToolCardView(document);
+    const readEl = readView.update(claudeRead, openLocation);
+    expect(readEl.dataset.category).toBe("read");
+    expect(readEl.dataset.unifiedStatus).toBe("completed");
+    readView.card.header.click();
+    expect(openLocation).toHaveBeenCalledWith("src/ui/chat-scroll.ts", 42);
+
+    // Claude Code Bash preparing -> running
+    const claudeBashPending = makeTool({
+      kind: "other",
+      title: "Bash",
+      status: "running",
+    });
+    expect(toolPresentation(claudeBashPending)).toMatchObject({
+      kind: "execute",
+      category: "command",
+      status: "running",
+      variant: "command",
+      verb: "Preparing command…",
+      target: "",
+    });
+
+    // Codex shell / apply_patch / web_search
+    const codexShell = makeTool({
+      kind: "other",
+      title: "exec_command",
+      status: "done",
+      command: "cargo clippy --workspace",
+      description: "Check lints",
+    });
+    expect(toolPresentation(codexShell)).toMatchObject({
+      kind: "execute",
+      category: "command",
+      status: "completed",
+      variant: "command",
+      verb: "Ran",
+      target: "cargo clippy --workspace",
+      detail: ["Check lints"],
+    });
+
+    const codexPatch = makeTool({
+      kind: "other",
+      title: "apply_patch",
+      status: "done",
+      diffs: [
+        { path: "src/a.ts", oldText: "a", newText: "b" },
+        { path: "src/b.ts", oldText: "c", newText: "d" },
+      ],
+      arguments: [["patch", "*** Begin Patch..."]],
+    });
+    expect(toolPresentation(codexPatch)).toMatchObject({
+      kind: "edit",
+      category: "edit",
+      variant: "diff",
+      verb: "Edited 2 files",
+      target: "",
+      arguments: [],
+    });
+
+    const codexWeb = makeTool({
+      kind: "other",
+      title: "web_search",
+      status: "running",
+      arguments: [
+        ["query", "ResizeObserver overflow-anchor"],
+        ["domains", "developer.mozilla.org"],
+      ],
+    });
+    const webView = new ToolCardView(document);
+    const webEl = webView.update(codexWeb, vi.fn());
+    expect(webEl.dataset.category).toBe("web");
+    expect(toolPresentation(codexWeb)).toMatchObject({
+      kind: "fetch",
+      category: "web",
+      verb: "Fetching",
+      target: "ResizeObserver overflow-anchor",
+      arguments: [["domains", "developer.mozilla.org"]],
+    });
+    expect(webEl.querySelector("dt")?.textContent).toBe("domains");
+
+    // MCP tools across naming conventions
+    const mcpClaude = makeTool({
+      kind: "other",
+      title: "mcp__github__get_issue",
+      status: "done",
+      arguments: [["issue_number", "80"]],
+    });
+    const mcpCard = new ToolCardView(document);
+    const mcpEl = mcpCard.update(mcpClaude, vi.fn());
+    expect(mcpEl.dataset.category).toBe("mcp");
+    expect(mcpEl.dataset.mcpServer).toBe("github");
+    expect(toolPresentation(mcpClaude)).toMatchObject({
+      category: "mcp",
+      mcpServer: "github",
+      verb: "Called",
+      target: "github / get_issue",
+    });
+    expect(
+      toolPresentation(makeTool({ kind: "mcp:linear", title: "list_issues", status: "running" })),
+    ).toMatchObject({
+      category: "mcp",
+      mcpServer: "linear",
+      verb: "Calling",
+      target: "linear / list_issues",
+    });
+    expect(
+      toolPresentation(makeTool({ kind: "other", title: "sentry/get_event", status: "done" })),
+    ).toMatchObject({
+      category: "mcp",
+      mcpServer: "sentry",
+      target: "sentry / get_event",
+    });
+    // Workspace relative paths must not be misclassified as MCP server/tool pairs
+    expect(
+      toolPresentation(makeTool({ kind: "other", title: "src/index.ts", status: "done" })).category,
+    ).toBe("other");
+
+    // Proposal echo suppression across MCP separator conventions
+    const echo = makeTool({ kind: "other", title: "mcp__hilo__propose_edit", status: "done" });
+    expect(isProposalEcho(echo)).toBe(true);
+    expect(
+      activityEntries([{ type: "tool", id: echo.id }], new Map([[echo.id, echo]])),
+    ).toHaveLength(0);
+
+    // Unknown custom ACP tool fallback
+    const custom = makeTool({
+      kind: "schema_validator",
+      title: "Tool call",
+      status: "failed",
+      arguments: [["schema", "v2"]],
+      output: "Validation failed on field `id`",
+    });
+    const fallbackView = new ToolCardView(document);
+    const fallbackEl = fallbackView.update(custom, vi.fn());
+    expect(fallbackEl.dataset.category).toBe("other");
+    expect(fallbackEl.dataset.unifiedStatus).toBe("failed");
+    expect(toolPresentation(custom)).toMatchObject({
+      kind: "other",
+      category: "other",
+      status: "failed",
+      verb: "Call",
+      target: "schema_validator",
+    });
+    expect(fallbackEl.querySelector("dt")?.textContent).toBe("schema");
+    expect(fallbackEl.querySelector(".hilo-agent-list")?.textContent).toContain(
+      "Validation failed",
+    );
   });
 });
 

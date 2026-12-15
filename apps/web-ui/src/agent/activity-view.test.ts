@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { activityEntries, workDuration, workSummary } from "./activity-view.js";
+import { WorkGroupView, activityEntries, workDuration, workSummary } from "./activity-view.js";
 import { fileChanges } from "./changes-view.js";
 import { ConversationView } from "./conversation-view.js";
 import { type AgentState, AgentStore, type ToolCard } from "./store.js";
@@ -348,6 +348,16 @@ describe("a command that ends", () => {
     view.update({ ...running, status: "done" }, vi.fn());
     expect(view.card.element.dataset.open).toBe("false");
     expect(view.card.element.dataset.instant).toBeUndefined();
+  });
+  it("folds an active work group at once when assistant text closes it mid-turn", () => {
+    const group = new WorkGroupView(document);
+    const step = document.createElement("article");
+    const runningTool = tool("a", "read", "done");
+    group.update([runningTool], [step], true, undefined);
+    expect(group.card.element.dataset.open).toBe("true");
+    group.update([runningTool], [step], false, 1200);
+    expect(group.card.element.dataset.open).toBe("false");
+    expect(group.card.element.dataset.instant).toBe("");
   });
 });
 

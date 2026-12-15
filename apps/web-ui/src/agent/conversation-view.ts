@@ -569,8 +569,12 @@ export class ConversationView {
     button: ButtonFactory,
     actions: Actions,
   ): HTMLElement | undefined {
+    root.toggleAttribute("data-busy", state.busy);
+    const scroller = root.parentElement;
+    const topBefore = scroller ? scroller.scrollTop : 0;
     const children = this.elements(root.ownerDocument, state, button, actions);
     reconcileElements(root, children);
+    if (scroller && scroller.scrollTop < topBefore) root.dataset.clamped = "true";
     for (let index = children.length - 1; index >= 0; index--) {
       const child = children[index];
       if (child?.dataset.role === "user") return child;

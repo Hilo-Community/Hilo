@@ -148,12 +148,28 @@ export class ToolCardView {
     const density = this.doc.documentElement.dataset.toolDensity;
     if (tool === this.previous && density === this.density) return this.card.element;
     this.density = density;
-    const { kind, variant, verb, target, detail, command, locations, diffs } =
-      toolPresentation(tool);
+    const {
+      kind,
+      category,
+      status: unifiedStatus,
+      variant,
+      verb,
+      target,
+      mcpServer,
+      detail,
+      command,
+      locations,
+      diffs,
+      arguments: presentedArgs,
+    } = toolPresentation(tool);
     const thinking = kind === "think";
     this.card.element.classList.toggle("hilo-agent-thinking", thinking);
     this.card.element.dataset.variant = variant;
     this.card.element.dataset.kind = kind;
+    this.card.element.dataset.category = category;
+    this.card.element.dataset.unifiedStatus = unifiedStatus;
+    if (mcpServer) this.card.element.dataset.mcpServer = mcpServer;
+    else delete this.card.element.dataset.mcpServer;
     const changes = diffs.map((file) => {
       const lines = diffLines(file.oldText, file.newText);
       return {
@@ -204,13 +220,9 @@ export class ToolCardView {
       }
     }
     if (tool.reason) body.push(el(this.doc, "p", "hilo-agent-card-note", tool.reason));
-    if (
-      tool.arguments?.length &&
-      variant === "simple" &&
-      !["read", "fetch", "move", "think"].includes(kind)
-    ) {
+    if (presentedArgs.length && variant === "simple" && !["read", "move", "think"].includes(kind)) {
       const args = el(this.doc, "dl", "hilo-agent-arguments");
-      for (const [key, value] of tool.arguments)
+      for (const [key, value] of presentedArgs)
         args.append(el(this.doc, "dt", "", key), el(this.doc, "dd", "", value));
       body.push(args);
     }
