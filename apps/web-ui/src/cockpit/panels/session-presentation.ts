@@ -7,18 +7,34 @@ import { CODEX_ICON, TERMINAL_ICON } from "./panel-icons.js";
  * name the Rust side detects running inside a plain terminal. Extend alongside
  * `host-core`'s `known_agent_binary`.
  */
-const DETECTED_AGENT_REGISTRY_ID: Readonly<Record<string, string>> = {
-  codex: "codex-acp",
-  claude: "claude-acp",
-};
+const DETECTED_AGENTS = new Map([
+  ["codex", { registryId: "codex-acp", name: "Codex" }],
+  ["claude", { registryId: "claude-acp", name: "Claude Code" }],
+]);
+
+/** A terminal's automatic label follows the foreground agent until the shell returns. */
+export function sessionTitle(session: CockpitChatTab): string {
+  if (
+    session.kind === "terminal" &&
+    session.detectedAgentId &&
+    /^Terminal(?: \d+)?$/.test(session.title)
+  ) {
+    return (
+      session.detectedAgentTitle ??
+      DETECTED_AGENTS.get(session.detectedAgentId)?.name ??
+      session.title
+    );
+  }
+  return session.title;
+}
 
 /** Session identity is independent of a shell name or an agent's display title. */
 export function sessionIcon(session: CockpitChatTab): string | null {
   if (session.kind === "terminal") {
-    const registryId = session.detectedAgentId
-      ? DETECTED_AGENT_REGISTRY_ID[session.detectedAgentId]
+    const agent = session.detectedAgentId
+      ? DETECTED_AGENTS.get(session.detectedAgentId)
       : undefined;
-    return registryId ? agentMark(document, registryId, registryId).outerHTML : TERMINAL_ICON;
+    return agent ? agentMark(document, agent.registryId, agent.name).outerHTML : TERMINAL_ICON;
   }
   if (session.agentId)
     return agentMark(document, session.agentId, session.agentName ?? session.title).outerHTML;

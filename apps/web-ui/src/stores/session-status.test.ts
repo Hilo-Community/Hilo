@@ -17,7 +17,7 @@ function setup() {
     ],
   });
   const terminal = () =>
-    stores.zone3.getState().chats.find((c) => c.chatId === "t") as CockpitTerminalSession;
+    stores.sessionsStore.getState().chats.find((c) => c.chatId === "t") as CockpitTerminalSession;
   return { stores, terminal };
 }
 
@@ -62,7 +62,7 @@ describe("a detected agent's finished turn in a terminal", () => {
 
 describe("an agent panel's badge when its session is selected", () => {
   const badge = (stores: ReturnType<typeof setup>["stores"]) => {
-    const chat = stores.zone3.getState().chats.find((c) => c.chatId === "a");
+    const chat = stores.sessionsStore.getState().chats.find((c) => c.chatId === "a");
     return chat?.kind === "agent" ? chat.statusBadge : undefined;
   };
 

@@ -884,10 +884,34 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
         while !stop_http_worker.load(std::sync::atomic::Ordering::Relaxed) {
             match gateway_listener.accept() {
                 Ok((mut stream, _)) => {
+                    // On Windows, accepted sockets inherit the listener's non-blocking mode.
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut reader = BufReader::new(&mut stream);
                     let mut req = String::new();
-                    if BufReader::new(&mut stream).read_line(&mut req).is_err() {
+                    if reader.read_line(&mut req).is_err() || req.is_empty() {
                         continue;
+                    }
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut header = String::new();
+                        match reader.read_line(&mut header) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if header == "\r\n" || header == "\n" {
+                                    break;
+                                }
+                                if let Some((name, value)) = header.split_once(':') {
+                                    if name.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if content_length > 0 {
+                        let mut body_buf = vec![0u8; content_length.min(4096)];
+                        let _ = std::io::Read::read_exact(&mut reader, &mut body_buf);
                     }
                     let body = if req.starts_with("POST /hilo-mcp ") {
                         r#"{"jsonrpc":"2.0","id":1,"result":"MCP-OK"}"#
@@ -901,6 +925,7 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
                         body.len()
                     );
                     let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -934,7 +959,7 @@ fn provider_only_with_live_hilo_netguard_reaches_gateway_and_mcp_and_blocks_othe
         "curl.exe --silent --fail --max-time 3 http://127.0.0.1:{gw}/provider/openai/v1/models && echo. && \
          curl.exe --silent --fail --max-time 3 -X POST -d \"{{}}\" http://127.0.0.1:{gw}/hilo-mcp && echo. && \
          (curl.exe --silent --max-time 2 http://127.0.0.1:{bad}/ && exit 31 || echo OTHER-PORT-BLOCKED) && \
-         nslookup.exe -timeout=1 -retry=1 example.com 1.1.1.1 & \
+         (nslookup.exe -timeout=1 -retry=1 example.com 1.1.1.1 || ver >NUL) && \
          (curl.exe --silent --max-time 2 http://example.com/ && exit 33 || echo DNS-HTTP-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://1.1.1.1:80/ && exit 34 || echo WAN-BLOCKED) && \
          (curl.exe --silent --max-time 2 http://[::1]:{gw}/ && exit 35 || echo IPV6-BLOCKED)",

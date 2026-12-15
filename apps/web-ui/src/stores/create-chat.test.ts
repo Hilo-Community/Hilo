@@ -25,18 +25,20 @@ describe("store.createChat", () => {
     const id = stores.createChat();
     expect(id).toBe("chat-3");
     expect(layout()).toEqual(["a", "b", "chat-3"]);
-    const created = stores.zone3.getState().chats.find((c) => c.chatId === id);
+    const created = stores.sessionsStore.getState().chats.find((c) => c.chatId === id);
     expect(created).toMatchObject({ title: "#3 New session", validationState: "UnchangedBlue" });
-    expect(stores.zone3.getState().activeChatId).toBe(id);
-    expect(stores.zone3.getState().messagesByChatId[id as string]).toEqual([]);
-    expect(stores.zone2.getState().sessions.some((s) => s.chatId === id)).toBe(true);
+    expect(stores.sessionsStore.getState().activeChatId).toBe(id);
+    expect(stores.sessionsStore.getState().messagesByChatId[id as string]).toEqual([]);
+    expect(stores.sidebarStore.getState().sessions.some((s) => s.chatId === id)).toBe(true);
     expect(stores.navigation.getState().groups[0]?.lastActiveChatId).toBe(id);
   });
 
   it("splits a chosen panel in a chosen direction and copies its model", () => {
     const { stores } = setup();
     const id = stores.createChat({ from: "a", direction: "column", position: "before" });
-    expect(stores.zone3.getState().chats.find((c) => c.chatId === id)?.modelName).toBe("Claude");
+    expect(stores.sessionsStore.getState().chats.find((c) => c.chatId === id)?.modelName).toBe(
+      "Claude",
+    );
     const group = stores.navigation.getState().groups[0];
     const root = resolveGroupLayout(group as never);
     // a, b side by side; the new panel went above a: a's column is [new, a].
@@ -77,8 +79,8 @@ describe("store.createChat", () => {
     stores.closeChat("a");
     const second = stores.createChat();
     expect(second).not.toBe(first);
-    expect(new Set(stores.zone3.getState().chats.map((c) => c.chatId)).size).toBe(
-      stores.zone3.getState().chats.length,
+    expect(new Set(stores.sessionsStore.getState().chats.map((c) => c.chatId)).size).toBe(
+      stores.sessionsStore.getState().chats.length,
     );
   });
 });
@@ -91,7 +93,7 @@ describe("store.toggleMaximizeChat", () => {
     const { stores } = setup();
     stores.toggleMaximizeChat("b");
     expect(maximized(stores)).toBe("b");
-    expect(stores.zone3.getState().activeChatId).toBe("b");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("b");
     stores.toggleMaximizeChat("b");
     expect(maximized(stores)).toBeNull();
   });
@@ -102,7 +104,7 @@ describe("store.toggleMaximizeChat", () => {
     stores.toggleMaximizeChat("a");
     stores.showGroupTiled(groupId);
     expect(maximized(stores)).toBeNull();
-    expect(stores.zone3.getState().activeChatId).toBe("a");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("a");
     // Already tiled or an unknown tab: nothing changes.
     stores.showGroupTiled(groupId);
     stores.showGroupTiled("nope");
@@ -125,7 +127,7 @@ describe("store.toggleMaximizeChat", () => {
     stores.toggleMaximizeChat("a");
     const id = stores.createChat({ from: "a", direction: "row" });
     expect(maximized(stores)).toBeNull();
-    expect(stores.zone3.getState().activeChatId).toBe(id);
+    expect(stores.sessionsStore.getState().activeChatId).toBe(id);
   });
 
   it("restores the tab when the maximized session is closed, and keeps it when another one is", () => {

@@ -91,7 +91,7 @@ describe("Workspace sidebar", () => {
       expect(notice?.querySelector("button")).toBeNull();
       expect(root.contains(notice)).toBe(false);
       expect(root.querySelector<HTMLElement>(".sidebar-error")?.hidden).toBe(true);
-      expect(stores.zone3.getState().chats).toHaveLength(2);
+      expect(stores.sessionsStore.getState().chats).toHaveLength(2);
       expect(document.activeElement).toBe(add);
 
       vi.advanceTimersByTime(4000);
@@ -138,7 +138,7 @@ describe("Workspace sidebar", () => {
     const alone = () => stores.navigation.getState().groups[0]?.maximizedChatId ?? null;
     get('button[data-chat-id="b"]').click();
     expect(alone()).toBe("b");
-    expect(stores.zone3.getState().activeChatId).toBe("b");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("b");
     get('button[data-chat-id="a"]').click();
     expect(alone()).toBe("a");
     // Picking the session shown alone again goes back to the group.
@@ -148,7 +148,7 @@ describe("Workspace sidebar", () => {
     expect(alone()).toBe("a");
     get(".sidebar-row--group .sidebar-row-select").click();
     expect(alone()).toBeNull();
-    expect(stores.zone3.getState().activeChatId).toBe("a");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("a");
   });
 
   it("preserves row nodes and focus through selection, collapse, rename and adding another group", () => {
@@ -161,7 +161,7 @@ describe("Workspace sidebar", () => {
     stores.renameChat("a", "New implementation title");
     stores.createWorkGroup("Other task");
     stores.selectWorkGroup("initial-group");
-    expect(stores.zone3.getState().activeChatId).toBe("b");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("b");
     expect(get('button[data-chat-id="b"]')).toBe(session);
     expect(document.activeElement).toBe(session);
     toggle.focus();
@@ -180,7 +180,7 @@ describe("Workspace sidebar", () => {
       attributes: true,
       characterData: true,
     });
-    const stream = new FrameBatchedStreamRenderer(stores.zone3, () => {});
+    const stream = new FrameBatchedStreamRenderer(stores.sessionsStore, () => {});
     for (let i = 0; i < 30; i++) {
       stream.enqueueToken("a", "reply", "word ");
       stream.enqueueTerminalLog("a", "test log");
@@ -233,13 +233,13 @@ describe("Workspace sidebar", () => {
     const { stores, get, root } = setup();
     const session = get('.sidebar-row--session[data-chat-id="b"] .sidebar-more');
     session.click();
-    expect(stores.zone3.getState().activeChatId).toBe("a");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("a");
     get('[role="menuitem"]').click();
     const input = root.querySelector<HTMLInputElement>("input");
     if (!input) throw new Error("Missing session rename input");
     input.value = "Security review";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    expect(stores.zone3.getState().chats.find((chat) => chat.chatId === "b")?.title).toBe(
+    expect(stores.sessionsStore.getState().chats.find((chat) => chat.chatId === "b")?.title).toBe(
       "Security review",
     );
     session.click();
@@ -247,7 +247,7 @@ describe("Workspace sidebar", () => {
       (item) => item.textContent === "Close session",
     );
     close?.click();
-    expect(stores.zone3.getState().chats.map((chat) => chat.chatId)).toEqual(["a"]);
+    expect(stores.sessionsStore.getState().chats.map((chat) => chat.chatId)).toEqual(["a"]);
     expect(stores.navigation.getState().groups[0]?.chatIds).toEqual(["a"]);
     expect(root.querySelector('[data-chat-id="b"]')).toBeNull();
   });
@@ -272,7 +272,7 @@ describe("Workspace sidebar", () => {
     expect(stores.navigation.getState().groups.every((group) => group.expanded === false)).toBe(
       true,
     );
-    expect(stores.zone3.getState().activeChatId).toBe("a");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("a");
     get(".sidebar-row--folder .sidebar-row-select").click();
     expect(stores.navigation.getState().expanded).toBe(false);
   });
@@ -287,7 +287,7 @@ describe("Workspace sidebar", () => {
     );
     const { stores, get, root } = setup(open);
     const add = get('[aria-label="Open project"]');
-    const initialTree = stores.zone2.getState().fileTree;
+    const initialTree = stores.sidebarStore.getState().fileTree;
     add.click();
     add.click();
     expect(open).toHaveBeenCalledTimes(1);
@@ -298,7 +298,7 @@ describe("Workspace sidebar", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(add.disabled).toBe(false);
-    expect(stores.zone2.getState().fileTree).toBe(initialTree);
+    expect(stores.sidebarStore.getState().fileTree).toBe(initialTree);
     open.mockRejectedValueOnce(new Error("Folder unavailable"));
     add.click();
     await Promise.resolve();
@@ -762,14 +762,14 @@ describe("Zone 2 option menus", () => {
       "Close other sessions",
     ]);
     menuItem(root, "Close other sessions").click();
-    expect(stores.zone3.getState().chats.map((chat) => chat.chatId)).toEqual(["a"]);
+    expect(stores.sessionsStore.getState().chats.map((chat) => chat.chatId)).toEqual(["a"]);
   });
 
   it("duplicates a session next to it and maximizes then restores it", () => {
     const { root, get, stores } = setup();
     get('.sidebar-row--session[data-chat-id="b"] .sidebar-more').click();
     menuItem(root, "Duplicate session").click();
-    const chats = stores.zone3.getState().chats;
+    const chats = stores.sessionsStore.getState().chats;
     expect(chats).toHaveLength(3);
     expect(chats.at(-1)?.modelName).toBe("Claude");
     get('.sidebar-row--session[data-chat-id="b"] .sidebar-more').click();
@@ -788,7 +788,7 @@ describe("Zone 2 option menus", () => {
     root
       .querySelector('[role="menu"]')
       ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    stores.zone3.setState((prev) => ({ ...prev, activeRunningAgentChatId: "a" }));
+    stores.sessionsStore.setState((prev) => ({ ...prev, activeRunningAgentChatId: "a" }));
     get(".sidebar-row--session .sidebar-more").click();
     const close = menuItem(root, "Close session");
     expect(close.disabled).toBe(true);

@@ -26,13 +26,13 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     const shell = rootContainer.querySelector<HTMLElement>(".hilo-cockpit-shell");
     const header = document.querySelector<HTMLElement>(".hilo-zone-4-header");
     // The right panel starts closed (the editor stays mounted, only hidden).
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
     expect(shell?.style.gridTemplateColumns.endsWith(" 0px")).toBe(true);
     expect(header?.hidden).toBe(true);
     expect(toggle?.getAttribute("aria-label")).toBe("Show right panel");
     expect(editorDom.isConnected).toBe(true);
     toggle?.click();
-    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(true);
     expect(header?.hidden).toBe(false);
     const selectedTab = () => header?.querySelector<HTMLElement>('[aria-selected="true"]');
     expect(selectedTab()?.textContent).toBe("New tab");
@@ -42,7 +42,7 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     expect(toggle?.querySelector("svg")).toBe(inspectorIcon);
     expect(editorView.getEditorView().dom).toBe(editorDom);
     toggle?.click();
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
     expect(editorView.getEditorView().dom).toBe(editorDom);
     toggle?.click();
     expect(selectedTab()).toBe(launcherTab);
@@ -52,7 +52,7 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     expect(sidebarIcon?.querySelector('path[d="M16 8L16 16"]')).not.toBeNull();
     expect(sidebarToggle?.getAttribute("aria-label")).toBe("Hide sidebar");
     sidebarToggle?.click();
-    expect(stores.zone1.getState().sidebarOpen).toBe(false);
+    expect(stores.activityStore.getState().sidebarOpen).toBe(false);
     expect(sidebarToggle?.getAttribute("aria-label")).toBe("Show sidebar");
     expect(sidebarToggle?.querySelector("svg")).toBe(sidebarIcon);
     expect(editorView.getEditorView().dom).toBe(editorDom);
@@ -87,13 +87,13 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     // Start agent on chat-1 -> Running; start on chat-2 -> QueuedSequential (MVP invariant)
     expect(stores.startAgentTaskOnChat("chat-1")).toBe("Running");
     expect(stores.startAgentTaskOnChat("chat-2")).toBe("QueuedSequential");
-    expect(stores.zone3.getState().activeRunningAgentChatId).toBe("chat-1");
-    expect(stores.zone3.getState().sequentialAgentQueue).toEqual(["chat-2"]);
+    expect(stores.sessionsStore.getState().activeRunningAgentChatId).toBe("chat-1");
+    expect(stores.sessionsStore.getState().sequentialAgentQueue).toEqual(["chat-2"]);
 
     // Switching persona across all 5 modes during an active task never hides the sidebar or file tree
     for (const persona of ["Create", "Learn", "Develop", "Infrastructure", "Data"] as const) {
       stores.setPersona(persona, true);
-      const z1 = stores.zone1.getState();
+      const z1 = stores.activityStore.getState();
       expect(z1.activePersona).toBe(persona);
       expect(z1.sidebarOpen).toBe(true);
       expect(z1.fileTreeAccessible).toBe(true);
@@ -102,9 +102,9 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
 
     // Completing chat-1 automatically promotes chat-2 from the sequential queue
     stores.completeAgentTaskOnChat("chat-1");
-    expect(stores.zone3.getState().activeRunningAgentChatId).toBe("chat-2");
+    expect(stores.sessionsStore.getState().activeRunningAgentChatId).toBe("chat-2");
     stores.completeAgentTaskOnChat("chat-2");
-    expect(stores.zone3.getState().activeRunningAgentChatId).toBeNull();
+    expect(stores.sessionsStore.getState().activeRunningAgentChatId).toBeNull();
   });
   it("supports full keyboard navigation (Cmd/Ctrl+1..5, Alt+Arrow) and UI zoom (50%..200%) without truncating the 4 zones", () => {
     const rootContainer = document.createElement("div");
@@ -163,7 +163,7 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
         expect(search?.open).toBe(true);
         search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       }
-      expect(stores.zone1.getState().activeSection).toBe(expectedSections[i]);
+      expect(stores.activityStore.getState().activeSection).toBe(expectedSections[i]);
       const sessionsPanel = zone2.querySelector<HTMLElement>(".sidebar-navigation");
       expect(sessionsPanel?.hidden).toBe(expectedSections[i] !== "sessions");
     }
@@ -176,9 +176,9 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
         bubbles: true,
       }),
     );
-    expect(stores.zone3.getState().activeChatId).toBe("chat-2");
-    expect(stores.zone4.getState().syncedChatId).toBe("chat-2");
-    expect(stores.zone4.getState().activeDocumentId).toBe("src/stripe.ts");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("chat-2");
+    expect(stores.inspectorStore.getState().syncedChatId).toBe("chat-2");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("src/stripe.ts");
     // The < 10 ms sync budget is asserted on a p95 in apps/desktop-tauri (Lazy Boot scenario);
     // one sample here would only measure CI scheduler noise.
     expect(editorView.getStoreSnapshot().mountCount).toBe(1);
@@ -220,23 +220,23 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     const press = (key: string, init: KeyboardEventInit = { metaKey: true }) =>
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
     press("3");
-    expect(stores.zone1.getState().activeSection).toBe("debug");
+    expect(stores.activityStore.getState().activeSection).toBe("debug");
     press("2");
     const search = rootContainer.querySelector<HTMLDialogElement>(".hilo-search-dialog");
     expect(search?.open).toBe(true);
-    expect(stores.zone1.getState().activeSection).toBe("debug");
+    expect(stores.activityStore.getState().activeSection).toBe("debug");
     search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(search?.open).toBe(false);
     press("1", { ctrlKey: true });
-    expect(stores.zone1.getState().activeSection).toBe("sessions");
+    expect(stores.activityStore.getState().activeSection).toBe("sessions");
     // Plain digits are not shortcuts.
     press("4", {});
-    expect(stores.zone1.getState().activeSection).toBe("sessions");
+    expect(stores.activityStore.getState().activeSection).toBe("sessions");
 
     controller.destroy();
     // After destroy the shortcuts are gone: no listener may outlive the controller.
     press("3");
-    expect(stores.zone1.getState().activeSection).toBe("sessions");
+    expect(stores.activityStore.getState().activeSection).toBe("sessions");
     rootContainer.remove();
   });
   it("lets the window be dragged from the empty part of the Zone 3 and Zone 4 headers", () => {
@@ -299,14 +299,14 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
       );
     // In the editor (word movement) and in a text field: no session change.
     altRight(editorView.getEditorView().contentDOM);
-    expect(stores.zone3.getState().activeChatId).toBe("chat-1");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("chat-1");
     const field = document.createElement("input");
     rootContainer.append(field);
     altRight(field);
-    expect(stores.zone3.getState().activeChatId).toBe("chat-1");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("chat-1");
     // Outside any text: it still switches.
     altRight(document.body);
-    expect(stores.zone3.getState().activeChatId).toBe("chat-2");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("chat-2");
     controller.destroy();
     rootContainer.remove();
   });
@@ -332,10 +332,10 @@ describe("@hilo/web-ui — cockpit layout, panels and keyboard", () => {
     stores.updateInMemoryDocumentContent("src/found.ts", "export const needleValue = 1;", false);
     stores.setActivitySection("search");
     stores.runGlobalSearch("needleValue");
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
     rootContainer.querySelector<HTMLElement>(".hilo-search-result-item")?.click();
-    expect(stores.zone1.getState().inspectorOpen).toBe(true);
-    expect(stores.zone4.getState().activeDocumentId).toBe("src/found.ts");
+    expect(stores.activityStore.getState().inspectorOpen).toBe(true);
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("src/found.ts");
     expect(controller.getZoneElements().zone4EditorHost.style.display).toBe("block");
     expect(
       rootContainer.querySelector('.hilo-zone-4-header [aria-selected="true"]')?.textContent,

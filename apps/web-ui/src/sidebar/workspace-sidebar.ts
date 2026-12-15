@@ -1,5 +1,9 @@
 import { NewPanelMenu } from "../cockpit/panels/new-panel-menu.js";
-import { sessionIcon, sessionStatusDot } from "../cockpit/panels/session-presentation.js";
+import {
+  sessionIcon,
+  sessionStatusDot,
+  sessionTitle,
+} from "../cockpit/panels/session-presentation.js";
 import type { AgentRegistryHost } from "../settings/agent-registry.js";
 import { type WorkGroup, listProjects } from "../state/workspace-navigation.js";
 import type {
@@ -163,7 +167,7 @@ export class WorkspaceSidebar {
     this.update();
     this.unsubscribers.push(
       stores.navigation.subscribe(() => this.update()),
-      stores.zone3.subscribe((next, prev) => {
+      stores.sessionsStore.subscribe((next, prev) => {
         if (next.activeChatId !== prev.activeChatId || next.chats !== prev.chats) this.update();
       }),
     );
@@ -175,7 +179,7 @@ export class WorkspaceSidebar {
 
   /** A session can be closed unless an agent is running in it or waiting its turn. */
   private canClose(chatId: string): boolean {
-    const state = this.options.stores.zone3.getState();
+    const state = this.options.stores.sessionsStore.getState();
     return (
       state.activeRunningAgentChatId !== chatId && !state.sequentialAgentQueue.includes(chatId)
     );
@@ -185,7 +189,7 @@ export class WorkspaceSidebar {
   private closeSessions(chatIds: readonly string[]): void {
     const { stores } = this.options;
     for (const id of chatIds) {
-      const chat = stores.zone3.getState().chats.find((item) => item.chatId === id);
+      const chat = stores.sessionsStore.getState().chats.find((item) => item.chatId === id);
       if (chat?.kind === "agent" && chat.agentId) stores.hideChatPanel(id);
       else stores.closeChat(id);
     }
@@ -431,7 +435,7 @@ export class WorkspaceSidebar {
         this.withProject(projectPath, () => stores.toggleMaximizeChat(chat.chatId));
       },
       onMore: (anchor) => {
-        const state = stores.zone3.getState();
+        const state = stores.sessionsStore.getState();
         const latest = state.chats.find((item) => item.chatId === chat.chatId);
         if (!latest) return;
         const group = stores.navigation.getState().groups.find((item) => item.id === groupId);
@@ -698,7 +702,7 @@ export class WorkspaceSidebar {
     const focused = this.options.treeHost.ownerDocument.activeElement as HTMLElement | null;
     const hadFocus = focused !== null && this.options.treeHost.contains(focused);
     const navigation = stores.navigation.getState();
-    const chatState = stores.zone3.getState();
+    const chatState = stores.sessionsStore.getState();
     const chats = new Map(chatState.chats.map((chat) => [chat.chatId, chat]));
     // With no project open there is nothing to list: `listProjects` still returns the empty
     // workspace so the navigation state has an active entry, but an empty one is not shown.
@@ -768,7 +772,7 @@ export class WorkspaceSidebar {
           }
           row.setIcon(sessionIcon(chat));
           row.setStatusDot(sessionStatusDot(chat));
-          row.update(chat.title, groupActive && chatState.activeChatId === id);
+          row.update(sessionTitle(chat), groupActive && chatState.activeChatId === id);
           row.setSubtitle(
             chat.lastActiveAt === undefined ? null : relativeTime(chat.lastActiveAt, now),
           );

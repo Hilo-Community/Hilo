@@ -28,8 +28,8 @@ Thumbs.db
 /model-cache/
 coverage/
 
-# Local notes
-docs/
+# Local documentation and design notes stay private.
+/docs/
 
 # Downloaded developer tools (scripts/fetch-js-debug.mjs), verified by pinned SHA-256
 /tools/

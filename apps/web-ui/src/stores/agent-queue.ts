@@ -12,14 +12,18 @@ type AgentQueueActions = Pick<
  * PolicyEngine and sandbox-runner; their health checks currently report unavailable.
  */
 export function createAgentQueueActions(ctx: StoreContext): AgentQueueActions {
-  const { zone3 } = ctx;
+  const { sessionsStore } = ctx;
   return {
     startAgentTaskOnChat(chatId: string): "Running" | "QueuedSequential" {
-      if (!zone3.getState().chats.some((chat) => chat.chatId === chatId && chat.kind === "agent")) {
+      if (
+        !sessionsStore
+          .getState()
+          .chats.some((chat) => chat.chatId === chatId && chat.kind === "agent")
+      ) {
         throw new Error("Only agent sessions can enter the agent queue");
       }
       let assignedStatus: "Running" | "QueuedSequential" = "Running";
-      zone3.setState((prev) => {
+      sessionsStore.setState((prev) => {
         if (prev.activeRunningAgentChatId === null || prev.activeRunningAgentChatId === chatId) {
           assignedStatus = "Running";
           return {
@@ -50,7 +54,7 @@ export function createAgentQueueActions(ctx: StoreContext): AgentQueueActions {
     },
 
     completeAgentTaskOnChat(chatId: string): void {
-      zone3.setState((prev) => {
+      sessionsStore.setState((prev) => {
         if (prev.activeRunningAgentChatId !== chatId) {
           return prev;
         }

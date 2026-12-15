@@ -193,19 +193,16 @@ impl ServerShared {
                 Response::ok(session_id)
             }
             Request::CloseSession { session_id } => {
-                let removed = {
-                    let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                    match sessions.get(&session_id) {
-                        Some(entry) if entry.owner_pid != verified.pid => {
-                            return Response::err(Status::UnauthorizedClient, 5);
-                        }
-                        Some(_) => sessions.remove(&session_id),
-                        None => None,
-                    }
-                };
-                let Some(active) = removed else {
+                let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(entry) = sessions.get(&session_id) else {
                     return Response::err(Status::SessionNotFound, 0);
                 };
+                if entry.owner_pid != verified.pid {
+                    return Response::err(Status::UnauthorizedClient, 5);
+                }
+                let active = sessions
+                    .remove(&session_id)
+                    .expect("session existence verified under lock");
                 match self.backend.revoke(&active.lease) {
                     Ok(()) => Response::ok(0),
                     Err(BackendError::Wfp(err)) => Response::err(Status::WfpError, err),
@@ -248,27 +245,21 @@ impl ServerShared {
     }
 
     fn revoke_all_for_pid(&self, pid: u32) {
-        let drained: Vec<ActiveSession> = {
-            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            let ids: Vec<u64> = sessions
-                .iter()
-                .filter_map(|(&id, s)| (s.owner_pid == pid).then_some(id))
-                .collect();
-            ids.into_iter()
-                .filter_map(|id| sessions.remove(&id))
-                .collect()
-        };
-        for session in drained {
-            let _ = self.backend.revoke(&session.lease);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<u64> = sessions
+            .iter()
+            .filter_map(|(&id, s)| (s.owner_pid == pid).then_some(id))
+            .collect();
+        for id in ids {
+            if let Some(session) = sessions.remove(&id) {
+                let _ = self.backend.revoke(&session.lease);
+            }
         }
     }
 
     fn revoke_all(&self) {
-        let drained: Vec<ActiveSession> = {
-            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *sessions).into_values().collect()
-        };
-        for session in drained {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, session) in std::mem::take(&mut *sessions) {
             let _ = self.backend.revoke(&session.lease);
         }
     }

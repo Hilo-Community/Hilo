@@ -47,6 +47,8 @@ export class ChatComposer {
   private readonly submit: HTMLButtonElement;
   private readonly cancel: HTMLButtonElement;
   private busy = false;
+  private pending = false;
+  private draftRevision = 0;
   /** Takes a message sent while the agent works; without it such a send does nothing. */
   onBusySend: ((text: string) => void) | null = null;
 
@@ -70,7 +72,10 @@ export class ChatComposer {
       maxLength: 24 * 1024,
       maxHeight: 220,
       ...(mentionPaths ? { mentionPaths } : {}),
-      ...(onDraftChange ? { onChange: onDraftChange } : {}),
+      onChange: (text) => {
+        this.draftRevision += 1;
+        onDraftChange?.(text);
+      },
       onSubmit: () => form.requestSubmit(),
       submitWithModEnter: () => readAgentPreferences(doc).submitWithModEnter,
       onMultilineChange: (multiline) => form.classList.toggle("is-multiline", multiline),
@@ -89,6 +94,7 @@ export class ChatComposer {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const text = this.input.getText().trim();
+      if (this.pending) return;
       if (this.busy) {
         if (text) this.onBusySend?.(text);
       } else if ((text || this.attached.size > 0) && !this.submit.disabled) onSend(text);
@@ -106,6 +112,7 @@ export class ChatComposer {
     pendingLabel: string;
   }): void {
     this.busy = state.busy;
+    this.pending = Boolean(state.pendingLabel);
     this.submit.disabled = Boolean(state.pendingLabel) || state.busy;
     this.submit.setAttribute("aria-label", state.pendingLabel || UI_STRINGS.agent.send);
     this.submit.title = state.pendingLabel;
@@ -182,6 +189,23 @@ export class ChatComposer {
 
   restoreDraft(text: string): void {
     this.input.setText(text);
+  }
+
+  get draftText(): string {
+    return this.input.getText();
+  }
+
+  /** Acknowledge only the draft submitted, even if a later edit has identical text. */
+  sentDraft(text: string): () => void {
+    const revision = this.draftRevision;
+    return () => {
+      if (revision === this.draftRevision) this.clearSent(text);
+    };
+  }
+
+  prependDraft(text: string): void {
+    const current = this.input.getText();
+    this.input.setText(current ? `${text}\n\n${current}` : text);
   }
 
   clearSent(text: string): void {

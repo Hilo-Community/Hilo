@@ -1,36 +1,64 @@
 import { SPINNER_ICON } from "../settings/agent-marks.js";
-import { readAgentPreferences } from "../state/agent-preferences.js";
 import { ChatComposer } from "../ui/chat-composer.js";
-
-/** A note attached to the next message from outside the chat (a line of a reviewed change). */
-export interface ChatNote {
-  readonly id: string;
-  readonly label: string;
-  /** What the user wrote, shown on the card. */
-  readonly text: string;
-  /** What the agent receives for it, ahead of the message. */
-  readonly prompt: string;
-  /** The note went out with a message. */
-  readonly onSent?: () => void;
-  /** The user removed the card from the message. */
-  readonly onRemoved?: () => void;
-  /** The user clicked the card: show where the note was left. */
-  readonly onOpen?: () => void;
-}
 import { ChatScroll } from "../ui/chat-scroll.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import { authChoiceCard, authenticationCards } from "./auth-panel.js";
 import type { FileChange } from "./changes-view.js";
 import { ConversationView } from "./conversation-view.js";
 import { formatDuration } from "./duration.js";
+import { AgentMessageQueue, type ChatNote } from "./message-queue.js";
 import { OptionBar } from "./option-bar.js";
 import { RecoveryView } from "./recovery-view.js";
-import { type AgentHandle, type AgentHost, type AgentState, AgentStore } from "./store.js";
+import { AgentSessionConnection } from "./session-connection.js";
+import { type AgentHost, type AgentState, AgentStore } from "./store.js";
 import { TerminalLoginView } from "./terminal-login-view.js";
 import { isWorktreePath } from "./tool-details.js";
 import { TranscriptKeeper } from "./transcript-keeper.js";
 
-const QUEUED_ID = "queued-message";
+export type { ChatNote } from "./message-queue.js";
+
+export interface AgentPanelOptions {
+  host: AgentHost;
+  openLocation: (path: string, line: number) => Promise<void>;
+  identity: { agentId: string; name: string };
+  autoStart?: boolean;
+  store?: AgentStore;
+  /** The panel comes from a previous run when restore is true. */
+  history?: { chatId: string; restore: boolean; cwd?: string };
+  mentionPaths?: (query: string) => readonly string[];
+  openReview?: (changes: readonly FileChange[]) => boolean;
+}
+
+type LegacyPanelArguments = [
+  openLocation?: AgentPanelOptions["openLocation"],
+  identity?: AgentPanelOptions["identity"],
+  autoStart?: boolean,
+  store?: AgentStore,
+  history?: AgentPanelOptions["history"],
+  mentionPaths?: AgentPanelOptions["mentionPaths"],
+  openReview?: AgentPanelOptions["openReview"],
+];
+
+// Keep the exported positional API working for existing package consumers.
+function panelOptions(
+  options: AgentPanelOptions | AgentHost,
+  legacy: LegacyPanelArguments,
+): AgentPanelOptions {
+  if ("host" in options) return options;
+  const [openLocation, identity, autoStart, store, history, mentionPaths, openReview] = legacy;
+  if (!openLocation || !identity)
+    throw new TypeError("AgentPanel requires openLocation and identity");
+  return {
+    host: options,
+    openLocation,
+    identity,
+    ...(autoStart !== undefined ? { autoStart } : {}),
+    ...(store ? { store } : {}),
+    ...(history ? { history } : {}),
+    ...(mentionPaths ? { mentionPaths } : {}),
+    ...(openReview ? { openReview } : {}),
+  };
+}
 
 const SVG =
   'xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
@@ -39,68 +67,102 @@ const SANDBOX_ICON = `<svg ${SVG}><rect x="4" y="11" width="16" height="10" rx="
 export class AgentPanel {
   readonly element: HTMLElement;
   readonly store: AgentStore;
-  private handle: AgentHandle | null = null;
-  private generation = 0;
+  private readonly connection: AgentSessionConnection;
   private disposed = false;
-  private starting = false;
-  /**
-   * The agent process of `handle` ended without a failure (it exited between turns, its lease
-   * ran out). The chat keeps looking connected; the next message or focus starts it again and
-   * picks the same ACP session back up.
-   */
-  private lost = false;
-  private pendingPrompt: string | null = null;
-  private priorSessionId: string | undefined;
-  private priorMessages: AgentState["messages"] = [];
   private restoring: Promise<void> | undefined;
   /** Sign-in requests already opened, so each page opens once per session. */
   private readonly signInOpened = new Set<string>();
   private readonly unsubscribe: () => void;
   private readonly keeper: TranscriptKeeper | null;
   private readonly composer: ChatComposer;
-  /** A message typed while the agent was working; it goes when the turn ends. */
-  private queued: string | null = null;
+  private readonly messageQueue: AgentMessageQueue;
   private stopDensityWatch: (() => void) | undefined;
-  /** Notes that go out with the next message, in the order they were added. */
-  private readonly notes = new Map<string, ChatNote>();
   private readonly start: HTMLButtonElement;
   private readonly recoveryView: RecoveryView;
   private readonly scroll: ChatScroll;
   private readonly conversation = new ConversationView();
   private readonly error: HTMLElement;
   private readonly status: HTMLElement;
+  private transcriptSaveFailed = false;
+  private readonly transcriptNotice: HTMLElement;
   private readonly busyMark: HTMLElement;
   private readonly busyTime: HTMLElement;
   private readonly options: OptionBar;
   private tick: ReturnType<typeof setInterval> | undefined;
   private readonly login: TerminalLoginView;
   private readonly signInBar: HTMLElement;
+  private readonly host: AgentHost;
+  private readonly openLocation: AgentPanelOptions["openLocation"];
+  private readonly identity: AgentPanelOptions["identity"];
+  private readonly history: AgentPanelOptions["history"];
+  private readonly openReview: AgentPanelOptions["openReview"];
+  constructor(doc: Document, options: AgentPanelOptions);
+  /** @deprecated Pass named AgentPanelOptions instead. */
   constructor(
     doc: Document,
-    private readonly host: AgentHost,
-    private readonly openLocation: (path: string, line: number) => Promise<void>,
-    private readonly identity: { agentId: string; name: string },
-    autoStart = true,
-    store = new AgentStore(),
-    /** `restore`: the panel comes from a previous run, so its saved conversation is shown. */
-    private readonly history?: { chatId: string; restore: boolean; cwd?: string },
-    mentionPaths?: (query: string) => readonly string[],
-    private readonly openReview?: (changes: readonly FileChange[]) => boolean,
+    host: AgentHost,
+    openLocation: AgentPanelOptions["openLocation"],
+    identity: AgentPanelOptions["identity"],
+    autoStart?: boolean,
+    store?: AgentStore,
+    history?: AgentPanelOptions["history"],
+    mentionPaths?: AgentPanelOptions["mentionPaths"],
+    openReview?: AgentPanelOptions["openReview"],
+  );
+  constructor(
+    doc: Document,
+    options: AgentPanelOptions | AgentHost,
+    ...legacy: LegacyPanelArguments
   ) {
+    const {
+      host,
+      openLocation,
+      identity,
+      autoStart = true,
+      store = new AgentStore(),
+      history,
+      mentionPaths,
+      openReview,
+    } = panelOptions(options, legacy);
+    this.host = host;
+    this.openLocation = openLocation;
+    this.identity = identity;
+    this.history = history;
+    this.openReview = openReview;
     this.store = store;
     this.keeper =
       history && host.transcripts
-        ? new TranscriptKeeper(store, host.transcripts, history.chatId, identity.agentId)
+        ? new TranscriptKeeper(
+            store,
+            host.transcripts,
+            history.chatId,
+            identity.agentId,
+            (failed) => {
+              this.transcriptSaveFailed = failed;
+              if (!this.disposed) this.renderControls(this.store.getState());
+            },
+          )
         : null;
+    this.connection = new AgentSessionConnection(store, host, identity, history, {
+      restoring: () => this.restoring,
+      connecting: () => this.signInOpened.clear(),
+      changed: () => {
+        this.render();
+        this.messageQueue.onTurnStateChanged();
+      },
+      terminalOutput: (data) => this.login.write(data),
+      sent: () => {},
+      run: (action) => this.run(action),
+    });
     this.login = new TerminalLoginView(
       doc,
-      () => this.handle,
+      () => this.connection.handle,
       (action) => this.run(action),
     );
     this.element = doc.createElement("section");
     this.element.className = "hilo-agent-panel";
     this.element.setAttribute("aria-label", identity.name);
-    this.start = this.button(UI_STRINGS.agent.retry, () => void this.begin());
+    this.start = this.button(UI_STRINGS.agent.retry, () => void this.connection.begin());
     this.start.className = "hilo-agent-connect";
     this.scroll = new ChatScroll(doc);
     const output = this.scroll.viewport;
@@ -134,13 +196,20 @@ export class AgentPanel {
     this.status = doc.createElement("div");
     this.status.className = "hilo-agent-status";
     this.status.append(this.error, this.start);
+    this.transcriptNotice = doc.createElement("p");
+    this.transcriptNotice.className = "hilo-agent-save-notice";
+    this.transcriptNotice.setAttribute("role", "status");
+    this.transcriptNotice.append(
+      UI_STRINGS.agent.transcriptSaveFailed,
+      this.button(UI_STRINGS.agent.retrySave, () => void this.flushTranscript()),
+    );
     this.composer = new ChatComposer(
       doc,
-      (text) => this.submitWithNotes(text),
+      (text) => this.messageQueue.submitWithNotes(text),
       () => {
         // Stopping gives a waiting message back instead of sending it.
-        this.unqueue();
-        this.run(() => this.handle?.cancel());
+        this.messageQueue.restoreQueuedDraft();
+        this.connection.cancel();
       },
       mentionPaths,
       (text) => this.keeper?.changeDraft(text),
@@ -160,9 +229,7 @@ export class AgentPanel {
     this.busyTime = doc.createElement("span");
     this.busyTime.className = "hilo-agent-busy-time";
     this.options = new OptionBar(doc, this.element, (optionId, value) =>
-      this.run(async () => {
-        await this.handle?.setOption?.(optionId, value);
-      }),
+      this.connection.runCurrent((handle) => handle.setOption?.(optionId, value)),
     );
     const end = doc.createElement("span");
     end.className = "hilo-agent-meta-end";
@@ -176,26 +243,27 @@ export class AgentPanel {
       this.scroll.element,
       this.signInBar,
       this.status,
+      this.transcriptNotice,
       this.composer.element,
       meta,
     );
     // Getting ready to type is the user's signal: connect in the background meanwhile, so a
     // restored chat answers its first message as fast as a live one.
     this.composer.element.addEventListener("focusin", () => this.activate());
-    this.composer.onBusySend = (text) => this.queueMessage(text);
-    this.composer.onAttachmentRemoved = (id) => {
-      if (id === QUEUED_ID) this.queued = null;
-      const note = this.notes.get(id);
-      this.notes.delete(id);
-      note?.onRemoved?.();
-    };
+    this.messageQueue = new AgentMessageQueue(
+      this.composer,
+      this.store,
+      this.connection,
+      () => this.scroll.goToEnd(),
+      () => this.activate(),
+      (text, delivered) => this.submit(text, delivered),
+      () => this.connection.cancel(),
+    );
     this.unsubscribe = store.subscribe(() => {
       this.keeper?.changed();
-      this.sendPending();
+      this.connection.sendPending();
       this.render();
-      // After this notification is over, so sending does not run inside it.
-      if (this.queued !== null && !this.store.getState().busy)
-        queueMicrotask(() => this.flushQueued());
+      this.messageQueue.onTurnStateChanged();
     });
     this.render();
     const transcriptRestore = history?.restore
@@ -229,84 +297,21 @@ export class AgentPanel {
   private async beginAfterRecovery(): Promise<void> {
     await this.restoring;
     if (this.disposed || this.store.getState().reconcilableIntents.length > 0) return;
-    await this.begin();
+    await this.connection.begin();
   }
   /**
    * Attaches a note to the next message, as a card above the text. Returns how to take it back
    * (null once the chat is closed).
    */
   attachNote(note: ChatNote): (() => void) | null {
-    if (this.disposed) return null;
-    this.notes.set(note.id, note);
-    this.composer.addAttachment({
-      id: note.id,
-      label: note.label,
-      text: note.text,
-      ...(note.onOpen ? { onOpen: note.onOpen } : {}),
-    });
-    this.activate();
-    return () => {
-      if (!this.notes.delete(note.id)) return;
-      this.composer.removeAttachment(note.id);
-    };
+    return this.messageQueue.attachNote(note);
   }
 
-  private queueMessage(text: string): void {
-    this.scroll.goToEnd();
-    this.queued = this.queued === null ? text : `${this.queued}\n\n${text}`;
-    this.composer.clearText();
-    const interrupt = () => this.run(() => this.handle?.cancel());
-    this.composer.addAttachment({
-      id: QUEUED_ID,
-      label: "Queued",
-      text: this.queued,
-      // Sent by hand from the queue: the running turn stops, then the message goes.
-      action: { label: "Send now", run: interrupt },
-    });
-    if (readAgentPreferences(this.element.ownerDocument).newMessages === "Interrupt") interrupt();
-  }
-  /** Puts a waiting message back in the field. */
-  private unqueue(): void {
-    if (this.queued === null) return;
-    const text = this.queued;
-    this.queued = null;
-    this.composer.removeAttachment(QUEUED_ID);
-    this.composer.restoreDraft(text);
-  }
-  private flushQueued(): void {
-    const state = this.store.getState();
-    if (this.disposed || this.queued === null || state.busy || this.pendingPrompt) return;
-    if (state.error) {
-      this.unqueue();
-      return;
-    }
-    const text = this.queued;
-    this.queued = null;
-    this.composer.removeAttachment(QUEUED_ID);
-    this.submit(text);
-  }
-  /** The user's message, with the attached notes ahead of it. */
-  private submitWithNotes(text: string): void {
-    if (this.notes.size === 0) {
-      this.submit(text);
-      return;
-    }
-    if (this.pendingPrompt || this.store.getState().busy) return;
-    const notes = [...this.notes.values()];
-    this.notes.clear();
-    for (const note of notes) this.composer.removeAttachment(note.id);
-    this.composer.clearText();
-    this.submit([...notes.map((note) => note.prompt), text].filter(Boolean).join("\n\n"));
-    for (const note of notes) note.onSent?.();
-  }
   /** Sends `text` as the next prompt, connecting (or reconnecting) first when needed. */
-  private submit(text: string): void {
-    if (this.pendingPrompt || this.store.getState().busy) return;
+  private submit(text: string, delivered?: (accepted: boolean) => void): void {
+    if (!this.connection.canSubmit) return;
     this.scroll.startTurn();
-    this.pendingPrompt = text;
-    if (this.store.getState().error || this.lost) void this.begin();
-    else this.activate();
-    this.sendPending();
+    this.connection.submit(text, delivered);
     this.renderControls(this.store.getState());
   }
   /** Sends the user's last request again, as a new turn: the answer below it stays readable. */
@@ -321,8 +326,7 @@ export class AgentPanel {
    * chat itself always looks like a normal, connected one.
    */
   activate(): void {
-    if (this.store.getState().reconcilableIntents.length > 0) return;
-    if ((!this.handle || this.lost) && !this.store.getState().error) void this.begin();
+    this.connection.activate();
   }
   /** Whether the Host can sign this agent out (the panel's menu offers it only then). */
   canSignOut(): boolean {
@@ -330,7 +334,7 @@ export class AgentPanel {
   }
   /** Stops the session and starts the agent again. */
   reload(): void {
-    void this.begin();
+    void this.connection.begin();
   }
   /** Signs the agent out; the next message reconnects, which asks how to sign in. */
   logOut(): void {
@@ -342,7 +346,7 @@ export class AgentPanel {
   reauthenticate(): void {
     this.run(async () => {
       await this.host.signOut?.(this.identity.agentId);
-      await this.begin();
+      await this.connection.begin();
     });
   }
   private button(label: string, click: () => void, className = ""): HTMLButtonElement {
@@ -355,84 +359,15 @@ export class AgentPanel {
   }
   private run(action: () => Promise<void> | undefined): void {
     void Promise.resolve()
-      .then(action)
-      .catch((error: unknown) =>
-        this.store.setState((s) => ({ ...s, busy: false, error: String(error) })),
-      );
-  }
-  private async begin(): Promise<void> {
-    if (this.starting) return;
-    const generation = ++this.generation;
-    this.signInOpened.clear();
-    this.starting = true;
-    this.render();
-    try {
-      await this.restoring;
-      await this.handle?.stop();
-      if (generation !== this.generation) return;
-      this.handle = null;
-      this.lost = false;
-      // A new connection starts a new agent session; the conversation on screen stays.
-      this.store.reconnect();
-      const { sessionId: resumeSessionId, messages, savedOptions } = this.store.getState();
-      this.priorSessionId = resumeSessionId;
-      this.priorMessages = this.history ? messages.slice(-8) : [];
-      const config = {
-        installedAgentId: this.identity.agentId,
-        ...(this.history
-          ? {
-              conversationId: this.history.chatId,
-              ...(this.history.cwd ? { expectedWorkspace: this.history.cwd } : {}),
-              ...(resumeSessionId ? { resumeSessionId } : {}),
-              ...(savedOptions?.length ? { preferredOptions: savedOptions } : {}),
-            }
-          : {}),
-      };
-      const handle = await this.host.start(config, (event) => {
-        if (generation === this.generation) {
-          if (event.type === "stopped") this.lost = true;
-          if (event.type === "terminalAuthOutput") this.login.write(event.data);
-          else this.store.enqueue(event);
-        }
+      .then(() => {
+        if (!this.disposed) return action();
+      })
+      .catch((error: unknown) => {
+        if (!this.disposed)
+          this.store.setState((s) => ({ ...s, busy: false, error: String(error) }));
       });
-      if (generation !== this.generation) await handle.stop();
-      else this.handle = handle;
-    } catch (error) {
-      if (generation === this.generation)
-        this.store.setState((s) => ({ ...s, error: String(error) }));
-    } finally {
-      this.starting = false;
-      if (generation === this.generation) {
-        this.sendPending();
-        this.render();
-      }
-    }
   }
-  private sendPending(): void {
-    const state = this.store.getState();
-    if (state.error && !this.starting) {
-      this.pendingPrompt = null;
-      return;
-    }
-    const text = this.pendingPrompt;
-    const handle = this.handle;
-    if (this.starting || !text || !handle || !state.ready || state.busy) return;
-    this.pendingPrompt = null;
-    this.store.setState((current) => ({ ...current, busy: true }));
-    this.run(async () => {
-      const previous = this.priorMessages;
-      if (previous.length && state.sessionId !== this.priorSessionId) {
-        const context = JSON.stringify(
-          previous.map(({ role, text }) => ({ role, text: text.slice(-400) })),
-        );
-        await handle.prompt(text, context);
-      } else {
-        await handle.prompt(text);
-      }
-      if (this.handle === handle) this.priorMessages = [];
-      if (this.handle === handle) this.composer.clearSent(text);
-    });
-  }
+
   private render(): void {
     const s = this.store.getState();
     this.renderControls(s);
@@ -477,30 +412,36 @@ export class AgentPanel {
       {
         openLocation: (path, line) => this.run(() => this.openLocation(path, line)),
         answer: (id, allow) =>
-          this.run(async () => {
-            await this.handle?.answer(id, allow);
-            this.store.answered(id);
-          }),
+          this.connection.runCurrent(
+            (handle) => handle.answer(id, allow),
+            () => this.store.answered(id),
+          ),
         retry: () => this.retry(),
         ...(this.openReview ? { openReview: this.openReview } : {}),
       },
     );
     // History can be restored while a prompt is still waiting for the agent to connect.
-    this.scroll.rendered(prompt, this.pendingPrompt === null);
+    this.scroll.rendered(prompt, this.connection.pendingPrompt === null);
     this.renderSignIn(s);
     this.login.fit();
     this.openSignInPages();
   }
   /** The status line, the connect button, the composer and the busy mark. */
   private renderControls(s: AgentState): void {
+    this.transcriptNotice.hidden = !this.transcriptSaveFailed;
     // No Connect step: a dormant chat reconnects by itself. Only a failure offers Retry.
-    this.error.textContent = s.error || (this.pendingPrompt ? UI_STRINGS.agent.pendingPrompt : "");
+    this.error.textContent =
+      s.error ||
+      (this.connection.pendingPrompt ? UI_STRINGS.agent.pendingPrompt : "") ||
+      (s.interruptedResponse && s.reconcilableIntents.length === 0
+        ? UI_STRINGS.agent.interruptedResponse
+        : "");
     this.start.textContent = UI_STRINGS.agent.retry;
-    this.start.disabled = this.starting;
-    this.start.hidden = this.starting || !s.error;
+    this.start.disabled = this.connection.starting;
+    this.start.hidden = this.connection.starting || !s.error;
     this.status.hidden = !this.error.textContent;
-    this.busyMark.hidden = !s.busy && !this.pendingPrompt;
-    this.options.update(s.options, !s.ready || s.busy || !this.handle?.setOption);
+    this.busyMark.hidden = !s.busy && !this.connection.pendingPrompt;
+    this.options.update(s.options, !s.ready || s.busy || !this.connection.handle?.setOption);
     this.showElapsed(s);
     // Nothing said yet: a roomy composer in the middle; afterwards a compact one at the bottom.
     const started =
@@ -517,7 +458,7 @@ export class AgentPanel {
       started,
       busy: s.busy,
       canCancel: s.ready,
-      pendingLabel: this.pendingPrompt ? UI_STRINGS.agent.pendingPrompt : "",
+      pendingLabel: this.connection.pendingPrompt ? UI_STRINGS.agent.pendingPrompt : "",
     });
   }
   /** While the agent works, how long it has been at it; it ticks once a second. */
@@ -542,14 +483,14 @@ export class AgentPanel {
    */
   private renderSignIn(s: AgentState): void {
     const doc = this.element.ownerDocument;
-    const prompts = authenticationCards(doc, this.store, this.handle, (action) => this.run(action));
+    const prompts = authenticationCards(doc, this.store, this.connection.handle, (action) =>
+      this.run(action),
+    );
     const choice =
       s.authChoice && !s.ready
         ? authChoiceCard(doc, this.identity.name, s.authChoice, (methodId) => {
             this.store.chose();
-            this.run(async () => {
-              await this.handle?.chooseAuth?.(methodId);
-            });
+            this.connection.runCurrent((handle) => handle.chooseAuth?.(methodId));
           })
         : null;
     const bar = [
@@ -574,7 +515,7 @@ export class AgentPanel {
    * card with its button.
    */
   private openSignInPages(): void {
-    const handle = this.handle;
+    const handle = this.connection.handle;
     if (!handle?.elicit) return;
     for (const request of this.store.getState().elicitations) {
       if (request.accepted || this.signInOpened.has(request.id)) continue;
@@ -599,19 +540,19 @@ export class AgentPanel {
   }
   destroy(): void {
     this.disposed = true;
-    void this.flushTranscript();
+    this.messageQueue.dispose();
+    this.store.flush();
+    void this.keeper?.close();
     clearInterval(this.tick);
     this.conversation.dispose();
     this.scroll.destroy();
     this.options.close();
     this.login.dispose();
-    this.generation += 1;
-    this.pendingPrompt = null;
+    this.connection.dispose();
     this.unsubscribe();
     this.stopDensityWatch?.();
     this.composer.destroy();
     this.store.dispose();
-    void this.handle?.stop().catch(() => undefined);
     this.element.remove();
   }
 }

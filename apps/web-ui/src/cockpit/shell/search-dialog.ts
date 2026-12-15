@@ -118,7 +118,7 @@ export class SearchDialog {
     });
 
     this.unsubscribers = [
-      options.stores.zone2.subscribeSelector(
+      options.stores.sidebarStore.subscribeSelector(
         (state) => state.searchResults,
         () => this.refreshResults(),
       ),
@@ -134,7 +134,7 @@ export class SearchDialog {
 
   open(): void {
     if (this.element.open) return;
-    const { searchQuery } = this.options.stores.zone2.getState();
+    const { searchQuery } = this.options.stores.sidebarStore.getState();
     if (this.input.value !== searchQuery) this.input.value = searchQuery;
     this.refreshResults();
     const active = this.element.ownerDocument.activeElement;
@@ -213,7 +213,7 @@ export class SearchDialog {
   }
 
   private refreshResults(): void {
-    const { searchQuery, searchResults } = this.options.stores.zone2.getState();
+    const { searchQuery, searchResults } = this.options.stores.sidebarStore.getState();
     const query = this.element.open ? this.input.value.trim() : searchQuery;
     this.renderResults(query === searchQuery ? searchResults : [], query, query !== searchQuery);
   }
@@ -252,7 +252,7 @@ export class SearchDialog {
   ): HTMLButtonElement[] {
     const doc = this.element.ownerDocument;
     const pathsWithHits = new Set(hits.map((hit) => hit.filePath));
-    const files = this.options.stores.zone2
+    const files = this.options.stores.sidebarStore
       .getState()
       .fileTree.filter(
         (file) =>
@@ -317,7 +317,7 @@ export class SearchDialog {
         for (const chatId of group.chatIds) pathByChat.set(chatId, project.path);
       }
     }
-    return stores.zone3
+    return stores.sessionsStore
       .getState()
       .chats.filter(
         (chat) =>

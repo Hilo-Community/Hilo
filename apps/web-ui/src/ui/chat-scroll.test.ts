@@ -8,7 +8,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function conversation() {
+function conversation(observeEnd = false) {
+  let endChanged: ((entries: { isIntersecting: boolean }[]) => void) | undefined;
+  const disconnectEnd = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    observeEnd
+      ? class {
+          constructor(callback: typeof endChanged) {
+            endChanged = callback;
+          }
+          observe() {}
+          disconnect = disconnectEnd;
+        }
+      : undefined,
+  );
   const viewports = new Map<Element, (() => void)[]>();
   vi.stubGlobal(
     "ResizeObserver",
@@ -34,25 +48,44 @@ function conversation() {
   const pixels = (items: HTMLElement[]) =>
     items.reduce((height, row) => height + (heights.get(row) ?? 0), 0);
   const spacer = viewport.lastElementChild as HTMLElement;
+  let viewportHeight = 400;
   const height = () =>
-    Math.max(400, pixels(entries()) + (Number.parseFloat(spacer.style.height) || 0));
+    Math.max(viewportHeight, pixels(entries()) + 1 + (Number.parseFloat(spacer.style.height) || 0));
   let top = 0;
   Object.defineProperties(viewport, {
-    clientHeight: { value: 400 },
+    clientHeight: { get: () => viewportHeight },
     scrollHeight: { get: height },
     scrollTop: {
-      get: () => top,
+      get: () => {
+        // Browsers also clamp after the turn spacer or content shrinks.
+        top = Math.max(0, Math.min(top, height() - viewportHeight));
+        return top;
+      },
       set: (value: number) => {
-        top = Math.max(0, Math.min(value, height() - 400));
+        top = Math.max(0, Math.min(value, height() - viewportHeight));
       },
     },
   });
   content.getBoundingClientRect = () => new DOMRect(0, -top, 300, pixels(entries()));
   const jump = element.querySelector<HTMLButtonElement>(".hilo-agent-jump-to-bottom");
+  const notifyResize = () => {
+    for (const callback of viewports.get(content) ?? []) callback();
+  };
   return {
     thread,
     viewport,
+    content,
     jump,
+    notifyResize,
+    intersectEnd(visible: boolean) {
+      endChanged?.([{ isIntersecting: visible }]);
+    },
+    disconnectEnd,
+    resizeViewport(size: number) {
+      viewportHeight = size;
+      viewport.scrollTop = top;
+      for (const callback of viewports.get(viewport) ?? []) callback();
+    },
     row(size: number, before?: HTMLElement) {
       const row = document.createElement("article");
       heights.set(row, size);
@@ -67,7 +100,7 @@ function conversation() {
     resize(row: HTMLElement, size: number) {
       heights.set(row, size);
       viewport.scrollTop = top;
-      for (const callback of viewports.get(content) ?? []) callback();
+      notifyResize();
     },
     move(offset: number, dispatch = true) {
       viewport.scrollTop = offset;
@@ -75,6 +108,89 @@ function conversation() {
     },
   };
 }
+
+it("keeps following growth when the end marker leaves view, but respects scrolling up", () => {
+  const view = conversation(true);
+  const reply = view.row(1000);
+  view.thread.rendered(undefined);
+  view.intersectEnd(true);
+  view.intersectEnd(false);
+  view.resize(reply, 1100);
+  expect(view.viewport.scrollTop).toBe(700);
+  view.move(400);
+  // A queued observation must not pull the reader back down.
+  view.intersectEnd(true);
+  view.resize(reply, 1200);
+  expect(view.viewport.scrollTop).toBe(400);
+  view.move(800);
+  view.intersectEnd(true);
+  view.resize(reply, 1300);
+  expect(view.viewport.scrollTop).toBe(900);
+  view.thread.destroy();
+  expect(view.disconnectEnd).toHaveBeenCalled();
+});
+
+it("does not resume following on a stale end observation after a partial downward scroll", () => {
+  const view = conversation(true);
+  const reply = view.row(1000);
+  view.thread.rendered(undefined);
+  view.move(300);
+  view.intersectEnd(false);
+  view.move(400);
+  view.intersectEnd(true);
+  view.resize(reply, 1100);
+  expect(view.viewport.scrollTop).toBe(400);
+});
+
+it.each([false, true])(
+  "resumes at the bottom before its intersection notification (scroll event: %s)",
+  (dispatchScroll) => {
+    const view = conversation(true);
+    const reply = view.row(1000);
+    view.thread.rendered(undefined);
+    view.intersectEnd(true);
+    view.move(300);
+    view.intersectEnd(false);
+    view.move(600, dispatchScroll);
+    // The next words can arrive before IntersectionObserver reports the scroll.
+    view.resize(reply, 1100);
+    view.intersectEnd(true);
+    expect(view.viewport.scrollTop).toBe(700);
+    view.resize(reply, 1200);
+    expect(view.viewport.scrollTop).toBe(800);
+  },
+);
+
+it("keeps following when the composer changes the available conversation height", () => {
+  const view = conversation(true);
+  const reply = view.row(1000);
+  view.thread.rendered(undefined);
+  view.intersectEnd(true);
+  view.resizeViewport(300);
+  expect(view.viewport.scrollTop).toBe(700);
+  view.resizeViewport(400);
+  expect(view.viewport.scrollTop).toBe(600);
+  view.resize(reply, 1100);
+  expect(view.viewport.scrollTop).toBe(700);
+});
+
+it.each([false, true])(
+  "keeps following through bottom rounding, but respects an upward wheel (scroll event: %s)",
+  (dispatchScroll) => {
+    const view = conversation(true);
+    const reply = view.row(1000);
+    view.thread.rendered(undefined);
+    view.intersectEnd(true);
+    // Layout/scrollHeight rounding can report a tiny upward move without user input.
+    view.move(599.4);
+    view.resize(reply, 1100);
+    expect(view.viewport.scrollTop).toBe(700);
+    view.viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    view.move(699.4, dispatchScroll);
+    view.resize(reply, 1200);
+    expect(view.viewport.scrollTop).toBe(699.4);
+  },
+);
 
 it("opens saved history at the end and follows growth while the reader is there", () => {
   const view = conversation();
@@ -86,23 +202,28 @@ it("opens saved history at the end and follows growth while the reader is there"
   expect(view.viewport.scrollTop).toBe(570);
 });
 
-it("anchors only the new prompt and hands off to the bottom as its reply fills the viewport", () => {
-  const view = conversation();
-  const oldPrompt = view.row(1000);
-  view.thread.rendered(oldPrompt);
-  view.thread.startTurn();
-  const prompt = view.row(50);
-  const reply = view.row(20);
-  view.thread.rendered(prompt);
-  expect(view.viewport.scrollTop).toBe(912);
-  expect(prompt.getBoundingClientRect().top).toBe(88);
-  view.resize(reply, 220);
-  expect(view.viewport.scrollTop).toBe(912);
-  view.resize(reply, 420);
-  expect(view.viewport.scrollTop).toBe(1070);
-  view.resize(reply, 470);
-  expect(view.viewport.scrollTop).toBe(1120);
-});
+it.each([false, true])(
+  "hands off from prompt anchoring to live following (end observer: %s)",
+  (observeEnd) => {
+    const view = conversation(observeEnd);
+    const oldPrompt = view.row(1000);
+    view.thread.rendered(oldPrompt);
+    view.thread.startTurn();
+    const prompt = view.row(50);
+    const reply = view.row(20);
+    view.thread.rendered(prompt);
+    expect(view.viewport.scrollTop).toBe(912);
+    expect(prompt.getBoundingClientRect().top).toBe(88);
+    view.resize(reply, 220);
+    expect(view.viewport.scrollTop).toBe(912);
+    view.resize(reply, 420);
+    expect(view.viewport.scrollTop).toBe(1070);
+    // The automatic handoff must survive fractional positioning at the input edge.
+    view.move(1069.4);
+    view.resize(reply, 470);
+    expect(view.viewport.scrollTop).toBe(1120);
+  },
+);
 
 it("preserves the visible row through expansion and prepending after scrolling away", () => {
   const view = conversation();
@@ -113,12 +234,16 @@ it("preserves the visible row through expansion and prepending after scrolling a
   view.move(450);
   expect(reading.getBoundingClientRect().top).toBe(-50);
   expect(view.jump?.hidden).toBe(false);
+  expect(view.jump?.textContent).toBe("");
+  expect(view.jump?.getAttribute("aria-label")).toBe("Jump to bottom");
+  expect(view.jump?.querySelector("svg")).not.toBeNull();
   view.resize(reply, 520);
   expect(view.viewport.scrollTop).toBe(450);
   view.resize(above, 520);
   expect(view.viewport.scrollTop).toBe(570);
   view.row(160, above);
   view.thread.rendered(undefined);
+  view.notifyResize();
   expect(view.viewport.scrollTop).toBe(730);
   expect(reading.getBoundingClientRect().top).toBe(-50);
   view.move(0, false);
@@ -139,6 +264,35 @@ it("honors an upward move before the scroll event and resumes on reaching the en
   expect(view.jump?.hidden).toBe(true);
   view.resize(message, 1180);
   expect(view.viewport.scrollTop).toBe(780);
+});
+
+it("keeps a downward reading move when content resizes before its scroll event", () => {
+  const view = conversation();
+  view.row(400);
+  const reading = view.row(400);
+  const reply = view.row(400);
+  view.thread.rendered(undefined);
+  view.move(450);
+  view.move(520, false);
+  view.resize(reply, 520);
+  expect(view.viewport.scrollTop).toBe(520);
+  expect(reading.getBoundingClientRect().top).toBe(-120);
+  view.viewport.dispatchEvent(new Event("scroll"));
+  view.resize(reply, 600);
+  expect(view.viewport.scrollTop).toBe(520);
+});
+
+it("lets actual height changes drive follow updates instead of every rendered chunk", () => {
+  const view = conversation();
+  const prompt = view.row(500);
+  const reply = view.row(400);
+  view.thread.rendered(prompt);
+  const measure = vi.spyOn(view.content, "getBoundingClientRect");
+  for (let chunk = 0; chunk < 10; chunk++) view.thread.rendered(prompt);
+  expect(measure).not.toHaveBeenCalled();
+  view.resize(reply, 470);
+  expect(view.viewport.scrollTop).toBe(570);
+  expect(measure).toHaveBeenCalled();
 });
 
 it("keeps the reader in place if they move up before the sent prompt is acknowledged", () => {

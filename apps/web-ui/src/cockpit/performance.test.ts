@@ -83,7 +83,7 @@ describe("@hilo/web-ui — LOT-005 virtualization and typing under load", () => 
 
     // Use manual frame queue so we can interleave 16ms rAF flushes with typing and scrolling
     const pendingFrames: Array<() => void> = [];
-    const streamRenderer = new FrameBatchedStreamRenderer(stores.zone3, (cb) => {
+    const streamRenderer = new FrameBatchedStreamRenderer(stores.sessionsStore, (cb) => {
       pendingFrames.push(cb);
     });
 

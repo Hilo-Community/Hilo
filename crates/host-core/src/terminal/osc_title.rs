@@ -34,6 +34,37 @@ pub(super) fn title_activity(title: &str) -> TitleActivity {
     }
 }
 
+/// Extracts the conversation name from the terminal title emitted by a recognized agent.
+pub(super) fn conversation_title<'a>(
+    agent: &str,
+    title: &'a str,
+    project: Option<&str>,
+) -> Option<&'a str> {
+    let title = title.trim().strip_prefix("● ").unwrap_or(title.trim());
+    let title = match agent {
+        "codex" => {
+            let title = match title_activity(title) {
+                TitleActivity::Working => title.get(title.chars().next()?.len_utf8()..)?.trim(),
+                TitleActivity::AwaitingUser => title.split_once(" | ")?.1,
+                TitleActivity::Other => title,
+            };
+            match title.rsplit_once(" | ") {
+                Some((name, suffix)) if Some(suffix) == project => name,
+                _ => title,
+            }
+        }
+        "claude" => title.strip_prefix("✳ ").unwrap_or(title),
+        _ => return None,
+    }
+    .trim();
+    let generic = ["codex", "openai codex", "claude", "claude code"];
+    (!title.is_empty()
+        && !title.chars().any(char::is_control)
+        && Some(title) != project
+        && !generic.iter().any(|name| title.eq_ignore_ascii_case(name)))
+    .then_some(title)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Ground,
@@ -96,8 +127,7 @@ impl TitleTracker {
     /// Forgets the previous program's title, e.g. once it has exited, so the next one starts
     /// from nothing.
     pub(super) fn reset(&mut self) {
-        self.latest = None;
-        self.activity_seen = false;
+        *self = Self::default();
     }
 
     fn step(&mut self, byte: u8) {
@@ -183,6 +213,30 @@ impl TitleTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_the_conversation_title_without_activity_or_project() {
+        let project = Some("Hilo");
+        for title in [
+            "Revisar el editor | Hilo",
+            "⠋ Revisar el editor | Hilo",
+            "[ ! ] Action Required | Revisar el editor | Hilo",
+            "[ . ] Action Required | Revisar el editor | Hilo",
+            "Revisar el editor",
+        ] {
+            assert_eq!(
+                conversation_title("codex", title, project),
+                Some("Revisar el editor")
+            );
+        }
+        assert_eq!(conversation_title("codex", "⠋ Hilo", project), None);
+        assert_eq!(conversation_title("claude", "✳ Claude Code", project), None);
+        assert_eq!(
+            conversation_title("claude", "✳ Revisar el editor", project),
+            Some("Revisar el editor")
+        );
+        assert_eq!(conversation_title("claude", "One\nTwo", project), None);
+    }
 
     #[test]
     fn reads_a_bel_terminated_osc_0_title() {

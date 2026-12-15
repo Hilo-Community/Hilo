@@ -36,14 +36,13 @@ function fake() {
     }),
   };
   const store = new AgentStore(() => undefined);
-  const panel = new AgentPanel(
-    document,
-    host,
-    async () => undefined,
-    { agentId: "codex-acp", name: "Codex" },
-    true,
-    store,
-  );
+  const panel = new AgentPanel(document, {
+    host: host,
+    openLocation: async () => undefined,
+    identity: { agentId: "codex-acp", name: "Codex" },
+    autoStart: true,
+    store: store,
+  });
   document.body.replaceChildren(panel.element);
   return { handle, store, panel, emit: (event: AcpEvent) => receive(event) };
 }

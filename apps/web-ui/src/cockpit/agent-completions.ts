@@ -50,7 +50,7 @@ export function watchAgentCompletions(
   notify: (completion: AgentCompletionAlert) => void,
   isAttended: (chatId: string) => boolean,
 ): () => void {
-  return stores.zone3.subscribe((next, previous) => {
+  return stores.sessionsStore.subscribe((next, previous) => {
     if (next.chats === previous.chats) return;
     for (const completion of finishedAgents(previous.chats, next.chats)) {
       notify({ ...completion, attended: isAttended(completion.chatId) });
