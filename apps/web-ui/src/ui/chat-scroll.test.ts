@@ -234,6 +234,9 @@ it("preserves the visible row through expansion and prepending after scrolling a
   view.move(450);
   expect(reading.getBoundingClientRect().top).toBe(-50);
   expect(view.jump?.hidden).toBe(false);
+  expect(view.jump?.textContent).toBe("");
+  expect(view.jump?.getAttribute("aria-label")).toBe("Jump to bottom");
+  expect(view.jump?.querySelector("svg")).not.toBeNull();
   view.resize(reply, 520);
   expect(view.viewport.scrollTop).toBe(450);
   view.resize(above, 520);
