@@ -93,15 +93,24 @@
   position: absolute;
   inset-inline: 0;
   bottom: 8px;
-  width: max-content;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
   margin: 0 auto;
-  padding: 5px 12px;
+  padding: 0;
   border: 1px solid var(--color-button-border);
   border-radius: 999px;
   background: var(--color-card, var(--color-main));
   color: var(--color-text-primary);
   cursor: pointer;
 }
+.hilo-agent-jump-to-bottom svg {
+  width: 16px;
+  height: 16px;
+}
+.hilo-agent-thread > .hilo-agent-jump-to-bottom[hidden],
 .hilo-agent-jump-to-bottom[hidden] {
   display: none;
 }

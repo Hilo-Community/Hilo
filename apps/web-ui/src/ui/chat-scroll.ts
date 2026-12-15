@@ -6,6 +6,8 @@ const END_THRESHOLD = 8;
 const PROMPT_TOP = 24 + 64; // Top margin plus a glimpse of the preceding turn.
 const UP_KEYS = new Set(["ArrowUp", "Home", "PageUp"]);
 const DOWN_KEYS = new Set(["ArrowDown", "End", "PageDown", " "]);
+const JUMP_TO_BOTTOM_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>';
 
 type ReadingPosition = { row: Element; offset: number };
 
@@ -40,8 +42,9 @@ export class ChatScroll {
     this.content.className = "hilo-agent-thread-content";
     this.spacer = doc.createElement("div");
     this.spacer.setAttribute("aria-hidden", "true");
-    this.jump = button(doc, "hilo-agent-jump-to-bottom");
-    this.jump.textContent = UI_STRINGS.agent.jumpToBottom;
+    this.jump = button(doc, "hilo-agent-jump-to-bottom", UI_STRINGS.agent.jumpToBottom);
+    this.jump.title = UI_STRINGS.agent.jumpToBottom;
+    this.jump.innerHTML = JUMP_TO_BOTTOM_ICON;
     this.jump.hidden = true;
     const sentinel = doc.createElement("div");
     sentinel.setAttribute("aria-hidden", "true");
