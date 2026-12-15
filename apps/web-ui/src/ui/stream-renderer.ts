@@ -14,6 +14,23 @@ export function renderChatMessage(
   article.dataset.role = role;
   article.setAttribute("aria-label", role);
   article.classList.add("hilo-markdown", "prose", "max-w-none");
+  renderMarkdownContent(article, text, html, streaming);
+}
+
+/** Shared streaming DOM/height handling for answers and reasoning cards. */
+export function renderMarkdownContent(
+  article: HTMLElement,
+  text: string,
+  html: readonly string[],
+  streaming = false,
+): void {
+  // Markdown can become shorter as an unfinished paragraph turns into a list/table/fence.
+  // Reserve the visible height before replacing its DOM so the browser cannot clamp the
+  // transcript upwards mid-stream. Release the reserve only after the final DOM is installed.
+  if (streaming) {
+    const height = article.getBoundingClientRect().height;
+    if (height > 0) article.style.minHeight = `${height}px`;
+  }
   if (html.length) {
     patchBlocks(article, html);
     const tail = streaming ? drawnBlocks.get(article)?.nodes.at(-1) : undefined;
@@ -22,6 +39,7 @@ export function renderChatMessage(
     drawnBlocks.delete(article);
     if (article.textContent !== text) article.textContent = text;
   }
+  if (!streaming) article.style.removeProperty("min-height");
 }
 
 /** The Markdown blocks a message shows, and the DOM nodes each one became. */

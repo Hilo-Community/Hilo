@@ -4,6 +4,18 @@ import { setCodeHighlighting } from "./code-blocks.js";
 import { IncrementalMarkdownCache, renderChatMessage } from "./stream-renderer.js";
 
 describe("renderChatMessage", () => {
+  it("reserves the visible answer height through Markdown reflow until streaming ends", () => {
+    const article = document.createElement("article");
+    article.getBoundingClientRect = () =>
+      new DOMRect(0, 0, 300, Math.max(240, Number.parseFloat(article.style.minHeight) || 0));
+    renderChatMessage(article, "assistant", "long explanation", [], true);
+    expect(article.style.minHeight).toBe("240px");
+    renderChatMessage(article, "assistant", "", ["<ul><li>reformatted</li></ul>"], true);
+    expect(article.style.minHeight).toBe("240px");
+    renderChatMessage(article, "assistant", "", ["<ul><li>finished</li></ul>"], false);
+    expect(article.style.minHeight).toBe("");
+    expect(article.textContent).toBe("finished");
+  });
   it("keeps the nodes of blocks that did not change, so a selection in them survives", () => {
     const article = document.createElement("article");
     renderChatMessage(article, "assistant", "", ["<p>one</p>", "<p>tw</p>"]);
