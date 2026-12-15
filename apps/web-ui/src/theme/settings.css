@@ -414,6 +414,45 @@
     color: var(--color-text-secondary);
     font-size: 11px;
   }
+  .hilo-registry-badge {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--color-overlay-soft);
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .hilo-registry-badge[data-status="installed"],
+  .hilo-registry-badge[data-status="update"] {
+    background: color-mix(in srgb, #4ade80 14%, transparent);
+    color: #4ade80;
+  }
+  .hilo-registry-badge[data-status="error"] {
+    background: color-mix(in srgb, #f87171 16%, transparent);
+    color: #fca5a5;
+  }
+  .hilo-registry-badge[data-status="blocked"] {
+    background: color-mix(in srgb, #fb923c 16%, transparent);
+    color: #fdba74;
+  }
+  .hilo-acp-preset-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .hilo-agent-account-readiness {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 8px;
+    font-size: 12px;
+  }
+  .hilo-agent-account-readiness-text {
+    color: var(--color-text-muted);
+  }
   /* Text lines up under the name, past the mark (22px + 10px gap). */
   .hilo-registry-card > p {
     grid-column: 1;

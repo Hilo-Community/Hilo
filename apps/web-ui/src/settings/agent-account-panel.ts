@@ -1,3 +1,4 @@
+import { redactDiagnosticText } from "../agent/diagnostics.js";
 import { textInput } from "../ui/text-input.js";
 import type { InstalledAgent } from "./agent-registry.js";
 import { Picker } from "./controls.js";
@@ -59,8 +60,95 @@ const PROVIDER_HELP = new Map([
 ]);
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return typeof error === "string" && error ? error : String(error);
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string" && error
+        ? error
+        : String(error);
+  return redactDiagnosticText(raw);
+}
+
+interface AccountReadiness {
+  readonly phase:
+    | "ready"
+    | "ready-offline"
+    | "account-signin"
+    | "signin-or-key"
+    | "key-required"
+    | "service-required"
+    | "offline-only"
+    | "action-required";
+  readonly badge: string;
+  readonly detail: string;
+}
+
+function deriveAccountReadiness(
+  status: AgentAccountStatus,
+  activeProvider: { id: string; name: string; keySaved: boolean } | null,
+): AccountReadiness {
+  if (status.netguardCanStart && status.preferences.mode !== "offline") {
+    return {
+      phase: "service-required",
+      badge: "Service required",
+      detail:
+        "Start hilo-netguard or switch to Offline mode before launching an online sandboxed session.",
+    };
+  }
+  if (status.preferences.mode === "offline") {
+    return {
+      phase: "ready-offline",
+      badge: "Ready · Offline",
+      detail: "Runs in a read-only sandbox with network and credentials turned off.",
+    };
+  }
+  if (status.preferences.mode === "account") {
+    if (status.codexAccountAvailable) {
+      return {
+        phase: "account-signin",
+        badge: "Sign in on connect",
+        detail: "Open a new chat below to sign in with a device code.",
+      };
+    }
+    return {
+      phase: "action-required",
+      badge: "Mode unavailable",
+      detail: "Select Automatic or Offline, or paste a provider API key below.",
+    };
+  }
+  if (activeProvider?.keySaved || status.providers.some((provider) => provider.keySaved)) {
+    return {
+      phase: "ready",
+      badge: "Ready",
+      detail: "Credentials saved in OS keyring. Click Open below to start a chat.",
+    };
+  }
+  if (status.codexAccountAvailable || status.authMethods.length > 0) {
+    return {
+      phase: "signin-or-key",
+      badge: "Sign in or API key",
+      detail: "Sign in when connecting in chat, or paste a provider API key below.",
+    };
+  }
+  if (status.providers.length > 0) {
+    return {
+      phase: "key-required",
+      badge: "API key required",
+      detail: "Paste a provider API key below to verify and save it automatically.",
+    };
+  }
+  if (!status.knownProfile) {
+    return {
+      phase: "offline-only",
+      badge: "Offline only",
+      detail: "Switch Connection mode to Offline to run without a Host provider profile.",
+    };
+  }
+  return {
+    phase: "ready",
+    badge: "Ready",
+    detail: "Ready to open a sandboxed chat session.",
+  };
 }
 
 /**
@@ -317,7 +405,20 @@ export class AgentAccountPanel {
     modeRow.className = "hilo-agent-account-row";
     const network = doc.createElement("section");
     network.className = "hilo-agent-account-network";
-    network.append(heading);
+    const readinessInfo = deriveAccountReadiness(status, activeProvider);
+    const readiness = doc.createElement("div");
+    readiness.className = "hilo-agent-account-readiness";
+    readiness.dataset.status = readinessInfo.phase;
+    readiness.setAttribute("aria-live", "polite");
+    const readinessBadge = doc.createElement("span");
+    readinessBadge.className = "hilo-agent-account-badge";
+    readinessBadge.dataset.status = readinessInfo.phase;
+    readinessBadge.textContent = readinessInfo.badge;
+    const readinessDetail = doc.createElement("span");
+    readinessDetail.className = "hilo-agent-account-readiness-text";
+    readinessDetail.textContent = readinessInfo.detail;
+    readiness.append(readinessBadge, readinessDetail);
+    network.append(heading, readiness);
     const children: HTMLElement[] = [network];
     const startNetguard = status.netguardCanStart ? this.host.startNetguard : undefined;
     const appendNetguardWarning = (text: string): void => {
@@ -504,7 +605,7 @@ export class AgentUnlinkPanel {
       const status = await this.host.status(this.agent.agentId);
       if (!this.disposed) this.render(status);
     } catch (error) {
-      if (!this.disposed) this.notices.show(this.notice, String(error));
+      if (!this.disposed) this.notices.show(this.notice, errorMessage(error));
     }
   }
   private render(status: AgentAccountStatus): void {
@@ -554,7 +655,7 @@ export class AgentUnlinkPanel {
       })
       .catch((error: unknown) => {
         if (this.disposed) return;
-        this.notices.show(this.notice, String(error));
+        this.notices.show(this.notice, errorMessage(error));
         for (const button of this.element.querySelectorAll<HTMLButtonElement>("button"))
           button.disabled = false;
       })

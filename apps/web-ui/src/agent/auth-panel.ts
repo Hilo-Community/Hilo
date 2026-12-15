@@ -93,6 +93,8 @@ export function authenticationCards(
 
     const status = doc.createElement("p");
     status.className = "hilo-agent-authentication-status";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
     if (request.accepted) {
       // The spinner is a constant of this app (agent-marks.ts), never agent-supplied markup.
       const spinner = doc.createElement("span");
@@ -131,6 +133,11 @@ export function authenticationCards(
 /** A method that wants an API key: the key lives in Settings, never in an agent's sign-in. */
 const API_KEY_METHOD = /api[\s_-]?key/i;
 
+export interface AuthChoiceCardOptions {
+  readonly openSettings?: () => void;
+  readonly settingsLabel?: string;
+}
+
 /**
  * The agent needs the user to sign in and offers several ways. Each is a button; nothing starts
  * until one is pressed. The agent's own text is only ever shown as text.
@@ -140,18 +147,26 @@ export function authChoiceCard(
   agentName: string,
   methods: readonly { id: string; name: string; type?: string }[],
   choose: (methodId: string) => void,
+  options?: AuthChoiceCardOptions,
 ): HTMLElement | null {
   const offered = methods.filter(
     (m) => m.type === "terminal" || (!API_KEY_METHOD.test(m.id) && !API_KEY_METHOD.test(m.name)),
   );
-  if (offered.length === 0) return null;
+  const hasApiKeyMethod = methods.some(
+    (m) => m.type !== "terminal" && (API_KEY_METHOD.test(m.id) || API_KEY_METHOD.test(m.name)),
+  );
+  const canConfigureKeyInSettings = Boolean(hasApiKeyMethod && options?.openSettings);
+  if (offered.length === 0 && !canConfigureKeyInSettings) return null;
   const card = doc.createElement("section");
   card.className = "hilo-agent-auth-choice";
   card.setAttribute("aria-label", "Agent account sign-in");
   const title = doc.createElement("strong");
   title.textContent = uiText.authenticateTo(agentName);
   const intro = doc.createElement("p");
-  intro.textContent = UI_STRINGS.agent.chooseAuth;
+  intro.textContent =
+    offered.length > 0
+      ? UI_STRINGS.agent.chooseAuth
+      : "Provider API keys are managed securely in Settings and are never entered into chat.";
   const actions = doc.createElement("div");
   actions.className = "hilo-agent-auth-choice-actions";
   for (const method of offered) {
@@ -160,6 +175,15 @@ export function authChoiceCard(
     button.textContent = method.name;
     button.addEventListener("click", () => choose(method.id));
     actions.append(button);
+  }
+  if (canConfigureKeyInSettings && options?.openSettings) {
+    const openSettings = options.openSettings;
+    const settingsButton = doc.createElement("button");
+    settingsButton.type = "button";
+    settingsButton.dataset.action = "open-settings";
+    settingsButton.textContent = options.settingsLabel ?? "Configure API key in Settings";
+    settingsButton.addEventListener("click", () => openSettings());
+    actions.append(settingsButton);
   }
   card.append(title, intro, actions);
   return card;

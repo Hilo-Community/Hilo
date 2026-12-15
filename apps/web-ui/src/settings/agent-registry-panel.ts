@@ -1,3 +1,4 @@
+import { redactDiagnosticText } from "../agent/diagnostics.js";
 import { TOOL_CHEVRON_ICON } from "../theme/icons.js";
 import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
 import { AgentAccountPanel, AgentUnlinkPanel } from "./agent-account-panel.js";
@@ -25,6 +26,7 @@ export class AgentRegistryPanel {
   readonly store: AgentRegistryStore;
   private readonly unsubscribe: () => void;
   private readonly search: HTMLInputElement;
+  private readonly intro: HTMLElement;
   private readonly status: HTMLElement;
   private readonly refresh: HTMLButtonElement;
   private readonly alert: HTMLElement;
@@ -55,6 +57,9 @@ export class AgentRegistryPanel {
 
     const title = doc.createElement("h2");
     title.textContent = "External Agents";
+    this.intro = doc.createElement("p");
+    this.intro.className = "hilo-registry-intro";
+    this.intro.setAttribute("aria-live", "polite");
     const toolbar = doc.createElement("div");
     toolbar.className = "hilo-registry-toolbar";
     const searchField = textField(doc, {
@@ -96,7 +101,7 @@ export class AgentRegistryPanel {
       this.render();
     });
     this.catalog = doc.createElement("div");
-    this.catalog.append(title, box, this.more);
+    this.catalog.append(title, this.intro, box, this.more);
     this.element.append(this.catalog);
     this.element.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || (!this.selectedId && !this.cancelOpening) || event.isComposing)
@@ -170,6 +175,22 @@ export class AgentRegistryPanel {
     card.setAttribute("aria-label", agent.name);
     card.dataset.agent = agent.id;
     card.dataset.installed = String(installed !== null);
+    const failure = state.failures[agent.id];
+    const cardStatus =
+      pending === "installing"
+        ? { key: "installing", label: "Installing" }
+        : pending === "removing"
+          ? { key: "removing", label: "Removing" }
+          : failure
+            ? { key: "error", label: "Error" }
+            : updatable && installed
+              ? { key: "update", label: "Update available" }
+              : installed
+                ? { key: "installed", label: "Installed" }
+                : agent.blocked
+                  ? { key: "blocked", label: "Unavailable" }
+                  : null;
+    card.dataset.status = cardStatus?.key ?? "available";
 
     const heading = doc.createElement("div");
     heading.className = "hilo-registry-title";
@@ -186,6 +207,13 @@ export class AgentRegistryPanel {
     }
     name.append(`${agent.name} `, version);
     heading.append(agentMark(doc, agent.id, agent.name), name);
+    if (cardStatus) {
+      const badge = doc.createElement("span");
+      badge.className = "hilo-registry-badge";
+      badge.dataset.status = cardStatus.key;
+      badge.textContent = cardStatus.label;
+      heading.append(badge);
+    }
     if (agent.license) {
       const license = doc.createElement("span");
       license.className = "hilo-registry-license";
@@ -204,12 +232,11 @@ export class AgentRegistryPanel {
       blocked.textContent = `${text.notInstallable}: ${agent.blocked}`;
       card.append(blocked);
     }
-    const failure = state.failures[agent.id];
     if (failure) {
       const error = doc.createElement("p");
       error.className = "hilo-registry-failure";
       error.setAttribute("role", "alert");
-      error.textContent = failure;
+      error.textContent = redactDiagnosticText(failure);
       card.append(error);
     }
 
@@ -455,8 +482,9 @@ export class AgentRegistryPanel {
         const message = doc.createElement("p");
         message.className = failure ? "hilo-registry-failure" : "hilo-registry-blocked";
         message.setAttribute("role", "alert");
-        message.textContent =
-          failure || `${UI_STRINGS.settings.notInstallable}: ${row.agent.blocked}`;
+        message.textContent = failure
+          ? redactDiagnosticText(failure)
+          : `${UI_STRINGS.settings.notInstallable}: ${row.agent.blocked}`;
         box.append(message);
       }
     }
@@ -472,11 +500,11 @@ export class AgentRegistryPanel {
 
     const alert: Node[] = [];
     if (state.error) {
-      alert.push(doc.createTextNode(state.error), this.retryButton());
+      alert.push(doc.createTextNode(redactDiagnosticText(state.error)), this.retryButton());
     } else if (state.origin === "saved") {
       const note = doc.createElement("span");
       note.textContent = state.refreshError
-        ? `${text.savedCatalog} (${state.refreshError})`
+        ? `${text.savedCatalog} (${redactDiagnosticText(state.refreshError)})`
         : text.savedCatalog;
       alert.push(note, this.retryButton());
     }
@@ -486,6 +514,20 @@ export class AgentRegistryPanel {
     this.refresh.setAttribute("aria-busy", String(state.loading));
 
     const rows = visibleRows(state);
+    const installedCount = state.installed.length;
+    const updateCount = rows.filter((item) => item.installed !== null && item.updatable).length;
+    if (state.loading && state.agents.length === 0 && installedCount === 0) {
+      this.intro.textContent = "Loading ACP agent catalog…";
+    } else if (installedCount > 0) {
+      const updateSuffix =
+        updateCount > 0
+          ? ` · ${updateCount} ${updateCount === 1 ? "update" : "updates"} available`
+          : "";
+      this.intro.textContent = `${installedCount} ${installedCount === 1 ? "agent" : "agents"} installed${updateSuffix} — select an installed agent to configure credentials or launch a sandboxed chat.`;
+    } else {
+      this.intro.textContent =
+        "Install a supported ACP agent below, then open its settings to configure provider credentials or sign in.";
+    }
     if (this.selectedId) {
       const row = rows.find((item) => item.agent.id === this.selectedId);
       if (!row?.installed) this.showCatalog();

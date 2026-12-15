@@ -125,7 +125,8 @@ describe("LOT-014 agent panel", () => {
       expect(panel.element.textContent).not.toContain("Connecting…");
       await settle();
       expect(panel.element.textContent).toContain(reason);
-      expect(panel.element.querySelector("input, details")).toBeNull();
+      expect(panel.element.querySelector("input")).toBeNull();
+      expect(panel.element.querySelector("details pre")?.textContent).toBe(reason);
       button(panel.element, "Retry").click();
       await settle();
       expect(fake.host.start).toHaveBeenCalledTimes(2);
@@ -687,5 +688,95 @@ describe("LOT-014 agent panel", () => {
     cockpit.destroy();
     editor.destroy();
     root.remove();
+  });
+
+  it("announces accessible connection status transitions and renders actionable redacted diagnostics", async () => {
+    const fake = host();
+    fake.host.signOut = vi.fn(async () => undefined);
+    const openSettings = vi.fn();
+    let resolveStart: ((value: AgentHandle) => void) | undefined;
+    vi.mocked(fake.host.start).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+
+    const store = new AgentStore(() => undefined);
+    const panel = new AgentPanel(document, {
+      host: fake.host,
+      openLocation: async () => undefined,
+      identity: { agentId: "claude-acp", name: "Claude Code" },
+      autoStart: false,
+      store,
+      openSettings,
+    });
+    const badge = () => panel.element.querySelector<HTMLElement>(".hilo-agent-connection-status");
+
+    // Dormant idle state hides the status badge (no "Connect" prompt noise).
+    expect(panel.element.dataset.connectionStatus).toBe("idle");
+    expect(badge()?.hidden).toBe(true);
+    expect(badge()?.getAttribute("aria-live")).toBe("polite");
+
+    // Activating enters "connecting".
+    panel.activate();
+    await settle();
+    expect(panel.element.dataset.connectionStatus).toBe("connecting");
+    expect(badge()?.hidden).toBe(false);
+    expect(badge()?.textContent).toBe("Connecting");
+
+    resolveStart?.(fake.handle);
+    await settle();
+
+    // Auth prompt enters "authenticating".
+    store.enqueue({
+      type: "authChoice",
+      methods: [{ id: "api-key", name: "Anthropic API Key" }],
+    });
+    store.flush();
+    expect(panel.element.dataset.connectionStatus).toBe("authenticating");
+    expect(badge()?.textContent).toBe("Authenticating");
+    button(panel.element, "Configure API key in Settings").click();
+    expect(openSettings).toHaveBeenCalledWith("external-agents");
+
+    // Completing session handshake enters "connected".
+    store.chose();
+    store.enqueue({ type: "ready", sessionId: "session-1" });
+    store.flush();
+    expect(panel.element.dataset.connectionStatus).toBe("connected");
+    expect(badge()?.textContent).toBe("Connected");
+
+    // Missing binary failure surfaces "missing-binary" badge + External Agents quick action.
+    store.enqueue({
+      type: "stopped",
+      reason: "spawn claude-code-acp ENOENT",
+      failed: true,
+    });
+    store.flush();
+    expect(panel.element.dataset.connectionStatus).toBe("missing-binary");
+    expect(badge()?.textContent).toBe("Missing binary");
+    expect(panel.element.querySelector(".hilo-agent-diagnostic-title")?.textContent).toBe(
+      "Claude Code binary or runtime not found",
+    );
+    button(panel.element, "Open External Agents").click();
+    expect(openSettings).toHaveBeenCalledTimes(2);
+
+    // Auth failure redacts secrets in <details> and offers "Sign in again".
+    store.enqueue({
+      type: "stopped",
+      reason: "401 Unauthorized: Bearer sk-ant-api03-supersecretvalue123456",
+      failed: true,
+    });
+    store.flush();
+    expect(panel.element.dataset.connectionStatus).toBe("error");
+    expect(badge()?.textContent).toBe("Error");
+    expect(panel.element.textContent).not.toContain("sk-ant-api03-supersecretvalue123456");
+    expect(panel.element.querySelector("details pre")?.textContent).toContain("[REDACTED]");
+    button(panel.element, "Sign in again").click();
+    await settle();
+    expect(fake.host.signOut).toHaveBeenCalledWith("claude-acp");
+    expect(fake.host.start).toHaveBeenCalledTimes(2);
+
+    panel.destroy();
   });
 });

@@ -5,10 +5,11 @@ import { UI_STRINGS } from "../ui/ui-strings.js";
 import { authChoiceCard, authenticationCards } from "./auth-panel.js";
 import type { FileChange } from "./changes-view.js";
 import { ConversationView } from "./conversation-view.js";
+import { classifyAcpError, deriveConnectionStatus } from "./diagnostics.js";
 import { formatDuration } from "./duration.js";
 import { AgentMessageQueue, type ChatNote } from "./message-queue.js";
 import { OptionBar } from "./option-bar.js";
-import { RecoveryView } from "./recovery-view.js";
+import { ConnectionDiagnosticView, RecoveryView } from "./recovery-view.js";
 import { AgentSessionConnection } from "./session-connection.js";
 import { type AgentHost, type AgentState, AgentStore } from "./store.js";
 import { TerminalLoginView } from "./terminal-login-view.js";
@@ -28,6 +29,8 @@ export interface AgentPanelOptions {
   mentionPaths?: (query: string) => readonly string[];
   openReview?: (changes: readonly FileChange[]) => boolean;
   hasPendingReview?: (changes: readonly FileChange[]) => boolean;
+  /** Optional quick-navigation callback to open Agent / External Agents Settings directly. */
+  openSettings?: (section?: "agents" | "external-agents") => void;
 }
 
 type LegacyPanelArguments = [
@@ -91,6 +94,8 @@ export class AgentPanel {
   private stopDensityWatch: (() => void) | undefined;
   private readonly start: HTMLButtonElement;
   private readonly recoveryView: RecoveryView;
+  private readonly connectionDiagnostic: ConnectionDiagnosticView;
+  private readonly connectionBadge: HTMLElement;
   private readonly scroll: ChatScroll;
   private readonly conversation = new ConversationView();
   private readonly error: HTMLElement;
@@ -109,6 +114,7 @@ export class AgentPanel {
   private readonly history: AgentPanelOptions["history"];
   private readonly openReview: AgentPanelOptions["openReview"];
   private readonly hasPendingReview: AgentPanelOptions["hasPendingReview"];
+  private readonly openSettingsOption: AgentPanelOptions["openSettings"];
   constructor(doc: Document, options: AgentPanelOptions);
   /** @deprecated Pass named AgentPanelOptions instead. */
   constructor(
@@ -138,6 +144,7 @@ export class AgentPanel {
       mentionPaths,
       openReview,
       hasPendingReview,
+      openSettings,
     } = panelOptions(options, legacy);
     this.host = host;
     this.openLocation = openLocation;
@@ -145,6 +152,7 @@ export class AgentPanel {
     this.history = history;
     this.openReview = openReview;
     this.hasPendingReview = hasPendingReview;
+    this.openSettingsOption = openSettings;
     this.store = store;
     this.keeper =
       history && host.transcripts
@@ -183,6 +191,7 @@ export class AgentPanel {
     this.scroll = new ChatScroll(doc);
     const output = this.scroll.viewport;
     this.recoveryView = new RecoveryView(doc);
+    this.connectionDiagnostic = new ConnectionDiagnosticView(doc);
     // A file the agent mentions (`[App.jsx](<src/App.jsx:6>)`) opens in the editor at that line.
     const openReference = (event: Event) => {
       // A web address the user clicked opens in their browser, never inside the app.
@@ -247,9 +256,14 @@ export class AgentPanel {
     this.options = new OptionBar(doc, this.element, (optionId, value) =>
       this.connection.runCurrent((handle) => handle.setOption?.(optionId, value)),
     );
+    this.connectionBadge = doc.createElement("span");
+    this.connectionBadge.className = "hilo-agent-connection-status";
+    this.connectionBadge.setAttribute("role", "status");
+    this.connectionBadge.setAttribute("aria-live", "polite");
+    this.connectionBadge.hidden = true;
     const end = doc.createElement("span");
     end.className = "hilo-agent-meta-end";
-    end.append(this.options.element, this.busyTime, this.busyMark);
+    end.append(this.connectionBadge, this.options.element, this.busyTime, this.busyMark);
     meta.append(sandbox, end);
     this.signInBar = doc.createElement("div");
     this.signInBar.className = "hilo-agent-auth-bar";
@@ -258,6 +272,7 @@ export class AgentPanel {
       this.recoveryView.element,
       this.scroll.element,
       this.signInBar,
+      this.connectionDiagnostic.element,
       this.status,
       this.transcriptNotice,
       this.composer.element,
@@ -387,8 +402,35 @@ export class AgentPanel {
     if (this.hasPendingReview) this.conversation.refreshReviewActions(this.hasPendingReview);
   }
 
+  private resolveSettingsAction(): (() => void) | undefined {
+    const targetSection = this.identity.agentId === "hilo-local-acp" ? "agents" : "external-agents";
+    if (this.openSettingsOption) {
+      return () => this.openSettingsOption?.(targetSection);
+    }
+    const doc = this.element.ownerDocument;
+    const settingsButton = doc.querySelector<HTMLButtonElement>(".hilo-settings-btn");
+    const settingsPage = doc.querySelector<HTMLElement>(".hilo-settings-page");
+    if (!settingsButton && !settingsPage) return undefined;
+    return () => {
+      settingsButton?.click();
+      const targetLabel = targetSection === "agents" ? "Agents" : "External Agents";
+      const navButton = [
+        ...(doc.querySelectorAll<HTMLButtonElement>(".hilo-settings-categories button") ?? []),
+      ].find((btn) => btn.textContent === targetLabel);
+      navButton?.click();
+      if (targetSection === "external-agents") {
+        const registrySearch = doc.querySelector<HTMLInputElement>(".hilo-registry-search input");
+        if (registrySearch) {
+          registrySearch.value = this.identity.name;
+          registrySearch.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+    };
+  }
+
   private render(): void {
     const s = this.store.getState();
+    this.renderSignIn(s);
     this.renderControls(s);
     this.recoveryView.render(
       s.restoredProposals,
@@ -442,25 +484,61 @@ export class AgentPanel {
     );
     // History can be restored while a prompt is still waiting for the agent to connect.
     this.scroll.rendered(prompt, this.connection.pendingPrompt === null);
-    this.renderSignIn(s);
     this.login.fit();
     this.openSignInPages();
   }
-  /** The status line, the connect button, the composer and the busy mark. */
+  /** The status line, connection status indicator, diagnostic recovery card, composer and busy mark. */
   private renderControls(s: AgentState): void {
     this.transcriptNotice.hidden = !this.transcriptSaveFailed;
-    // No Connect step: a dormant chat reconnects by itself. Only a failure offers Retry.
-    this.error.textContent =
-      s.error ||
-      (this.connection.pendingPrompt ? UI_STRINGS.agent.pendingPrompt : "") ||
-      (s.interruptedResponse && s.reconcilableIntents.length === 0
-        ? UI_STRINGS.agent.interruptedResponse
-        : "");
+    const signingIn = !this.signInBar.hidden;
+    const connStatus = deriveConnectionStatus({
+      ready: s.ready,
+      starting: this.connection.starting,
+      pendingPrompt: Boolean(this.connection.pendingPrompt),
+      authenticating:
+        signingIn ||
+        Boolean((s.authChoice && !s.ready) || s.elicitations.length > 0 || s.terminalAuth !== null),
+      error: signingIn ? "" : s.error,
+      agentName: this.identity.name,
+    });
+    this.element.dataset.connectionStatus = connStatus.phase;
+    this.connectionBadge.dataset.status = connStatus.phase;
+    this.connectionBadge.title = connStatus.summary;
+    // Dormant ("idle") restored chats show no "Connect" prompt; active phases announce via aria-live.
+    const showBadge = connStatus.phase !== "idle";
+    this.connectionBadge.hidden = !showBadge;
+    this.connectionBadge.textContent = showBadge ? connStatus.label : "";
+
     this.start.textContent = UI_STRINGS.agent.retry;
     this.start.disabled = this.connection.starting;
     this.start.hidden = this.connection.starting || !s.error;
-    this.status.hidden = !this.error.textContent;
-    this.busyMark.hidden = !s.busy && !this.connection.pendingPrompt;
+
+    if (s.error && !signingIn) {
+      const diagnostic = classifyAcpError(s.error, this.identity.name);
+      const settingsAction = this.resolveSettingsAction();
+      const settingsLabel =
+        this.identity.agentId === "hilo-local-acp" ? "Open Agent Settings" : "Open External Agents";
+      this.error.textContent = "";
+      this.status.hidden = true;
+      this.connectionDiagnostic.render(diagnostic, {
+        retryButton: this.start,
+        ...(this.canSignOut() ? { onReauthenticate: () => this.reauthenticate() } : {}),
+        ...(settingsAction ? { onOpenSettings: settingsAction, settingsLabel } : {}),
+      });
+    } else {
+      this.connectionDiagnostic.clear(this.status, this.start);
+      // No Connect step: a dormant chat reconnects by itself.
+      this.error.textContent = signingIn
+        ? ""
+        : (this.connection.pendingPrompt ? UI_STRINGS.agent.pendingPrompt : "") ||
+          (s.interruptedResponse && s.reconcilableIntents.length === 0
+            ? UI_STRINGS.agent.interruptedResponse
+            : "");
+      this.status.hidden = !this.error.textContent;
+    }
+
+    this.busyMark.hidden =
+      signingIn || (!s.busy && !this.connection.starting && !this.connection.pendingPrompt);
     this.options.update(s.options, !s.ready || s.busy || !this.connection.handle?.setOption);
     this.showElapsed(s);
     // Nothing said yet: a roomy composer in the middle; afterwards a compact one at the bottom.
@@ -506,12 +584,19 @@ export class AgentPanel {
     const prompts = authenticationCards(doc, this.store, this.connection.handle, (action) =>
       this.run(action),
     );
+    const settingsAction = this.resolveSettingsAction();
     const choice =
       s.authChoice && !s.ready
-        ? authChoiceCard(doc, this.identity.name, s.authChoice, (methodId) => {
-            this.store.chose();
-            this.connection.runCurrent((handle) => handle.chooseAuth?.(methodId));
-          })
+        ? authChoiceCard(
+            doc,
+            this.identity.name,
+            s.authChoice,
+            (methodId) => {
+              this.store.chose();
+              this.connection.runCurrent((handle) => handle.chooseAuth?.(methodId));
+            },
+            settingsAction ? { openSettings: settingsAction } : undefined,
+          )
         : null;
     const bar = [
       ...(choice ? [choice] : []),
@@ -523,10 +608,6 @@ export class AgentPanel {
       bar.every((node, index) => this.signInBar.children[index] === node);
     if (!same) this.signInBar.replaceChildren(...bar);
     this.signInBar.hidden = bar.length === 0;
-    if (bar.length > 0) {
-      this.status.hidden = true;
-      this.busyMark.hidden = true;
-    }
     this.login.render(s.terminalAuth);
   }
   /**

@@ -1,8 +1,16 @@
 import { UI_STRINGS } from "../ui/ui-strings.js";
+import type { AcpErrorDiagnostic } from "./diagnostics.js";
 import { diffLines } from "./diff.js";
 import type { ReconcilableIntent, ReconciliationResolution, RestoredProposalSet } from "./store.js";
 import { CardView, diffView } from "./tool-card-view.js";
 import { isWorktreePath } from "./tool-details.js";
+
+export interface ConnectionDiagnosticActions {
+  readonly retryButton: HTMLButtonElement;
+  readonly onReauthenticate?: () => void;
+  readonly onOpenSettings?: () => void;
+  readonly settingsLabel?: string;
+}
 
 export interface RecoveryActions {
   readonly openLocation: (path: string, line: number) => void;
@@ -186,5 +194,100 @@ export class RecoveryView {
       true,
     );
     return view.element;
+  }
+}
+
+/**
+ * Renders structured, human-readable ACP connection diagnostics, actionable recovery buttons,
+ * and collapsible redacted technical details (`<details>`) above the chat composer.
+ */
+export class ConnectionDiagnosticView {
+  readonly element: HTMLElement;
+  private signature = "";
+
+  constructor(private readonly doc: Document) {
+    this.element = el(doc, "div", "hilo-agent-auth-bar hilo-agent-connection-recovery");
+    this.element.setAttribute("role", "alert");
+    this.element.setAttribute("aria-live", "polite");
+    this.element.hidden = true;
+  }
+
+  render(diagnostic: AcpErrorDiagnostic, actions: ConnectionDiagnosticActions): void {
+    const canReauth = Boolean(diagnostic.canReauthenticate && actions.onReauthenticate);
+    const canSettings = Boolean(diagnostic.canOpenSettings && actions.onOpenSettings);
+    const settingsLabel = actions.settingsLabel ?? "Open Agent Settings";
+    const nextSignature = JSON.stringify({
+      diagnostic,
+      canReauth,
+      canSettings,
+      settingsLabel,
+    });
+    if (
+      nextSignature === this.signature &&
+      !this.element.hidden &&
+      this.element.contains(actions.retryButton)
+    ) {
+      return;
+    }
+    const previousOpen =
+      this.element.querySelector<HTMLDetailsElement>("details.hilo-agent-diagnostic-details")
+        ?.open ?? false;
+    const sameTechnicalDetails =
+      this.element.querySelector(".hilo-agent-diagnostic-details pre")?.textContent ===
+      diagnostic.technicalDetails;
+    this.signature = nextSignature;
+
+    const card = el(this.doc, "section", "hilo-agent-auth-choice");
+    card.dataset.diagnosticCategory = diagnostic.category;
+    card.setAttribute("aria-label", "Agent connection issue");
+
+    card.append(
+      el(this.doc, "strong", "hilo-agent-diagnostic-title", diagnostic.title),
+      el(this.doc, "p", "hilo-agent-diagnostic-explanation", diagnostic.explanation),
+      el(this.doc, "p", "hilo-agent-diagnostic-hint", diagnostic.hint),
+    );
+
+    if (diagnostic.technicalDetails) {
+      const details = el(this.doc, "details", "hilo-agent-diagnostic-details");
+      if (previousOpen && sameTechnicalDetails) details.open = true;
+      const summary = el(this.doc, "summary", "", "Technical details");
+      const raw = el(this.doc, "pre", "hilo-agent-card-note", diagnostic.technicalDetails);
+      details.append(summary, raw);
+      card.append(details);
+    }
+
+    const buttonRow = el(this.doc, "div", "hilo-agent-auth-choice-actions");
+    buttonRow.append(actions.retryButton);
+
+    if (canReauth && actions.onReauthenticate) {
+      const reauthenticate = actions.onReauthenticate;
+      const signInAgain = el(this.doc, "button", "", "Sign in again");
+      signInAgain.type = "button";
+      signInAgain.dataset.action = "reauthenticate";
+      signInAgain.addEventListener("click", () => reauthenticate());
+      buttonRow.append(signInAgain);
+    }
+
+    if (canSettings && actions.onOpenSettings) {
+      const openSettings = actions.onOpenSettings;
+      const settingsButton = el(this.doc, "button", "", settingsLabel);
+      settingsButton.type = "button";
+      settingsButton.dataset.action = "open-settings";
+      settingsButton.addEventListener("click", () => openSettings());
+      buttonRow.append(settingsButton);
+    }
+
+    card.append(buttonRow);
+    this.element.replaceChildren(card);
+    this.element.hidden = false;
+  }
+
+  clear(parkRetryContainer?: HTMLElement, retryButton?: HTMLButtonElement): void {
+    this.signature = "";
+    this.element.replaceChildren();
+    this.element.hidden = true;
+    if (parkRetryContainer && retryButton && retryButton.parentElement !== parkRetryContainer) {
+      parkRetryContainer.append(retryButton);
+    }
   }
 }

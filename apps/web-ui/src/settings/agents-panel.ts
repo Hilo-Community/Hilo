@@ -1,3 +1,4 @@
+import { redactDiagnosticText } from "../agent/diagnostics.js";
 import {
   type AgentPreferences,
   NEW_MESSAGE_MODES,
@@ -5,17 +6,33 @@ import {
   readAgentPreferences,
   saveAgentPreferences,
 } from "../state/agent-preferences.js";
+import type { AgentRegistryHost, InstalledAgent } from "./agent-registry.js";
 import { Picker, card, row, toggle } from "./controls.js";
 
 type MenuChoice = NewMessageMode | "Steer";
 
-/** How the agent conversation takes what is typed into it. */
+export interface AgentsPanelOptions {
+  /** Optional registry host to display live installed ACP agent counts and 1-click launch. */
+  readonly registryHost?: AgentRegistryHost;
+  /** Optional navigation callback when opening External Agents from a quick-setup preset. */
+  readonly onOpenExternalAgents?: (presetQuery?: string) => void;
+}
+
+const SUPPORTED_ACP_PRESETS = [
+  { id: "claude", label: "Claude Code", query: "Claude" },
+  { id: "codex", label: "Codex", query: "Codex" },
+  { id: "copilot", label: "GitHub Copilot", query: "Copilot" },
+] as const;
+
+/** How the agent conversation takes what is typed into it, plus ACP quick setup & overview. */
 export class AgentsPanel {
   readonly element: HTMLElement;
   private readonly picker: Picker<MenuChoice>;
   private readonly queuePicker: Picker<"Steer" | "Interrupt">;
+  private stopRegistryWatch: (() => void) | undefined;
+  private disposed = false;
 
-  constructor(doc: Document) {
+  constructor(doc: Document, options?: AgentsPanelOptions) {
     let state = readAgentPreferences(doc);
     const save = (change: Partial<AgentPreferences>) => {
       state = { ...state, ...change };
@@ -100,8 +117,140 @@ export class AgentsPanel {
         ] as const
       ).map(([id, name, about]) => row(doc, `exec-${id}`, name, about)),
     );
+    const openExternalAgents = (presetQuery?: string) => {
+      if (options?.onOpenExternalAgents) {
+        options.onOpenExternalAgents(presetQuery);
+        return;
+      }
+      const page = this.element.closest(".hilo-settings-page");
+      const navButton = [
+        ...(page?.querySelectorAll<HTMLButtonElement>(".hilo-settings-categories button") ?? []),
+      ].find((btn) => btn.textContent === "External Agents");
+      navButton?.click();
+      const searchInput = page?.querySelector<HTMLInputElement>(".hilo-registry-search input");
+      if (searchInput) {
+        searchInput.value = presetQuery ?? "";
+        searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+        searchInput.focus({ preventScroll: true });
+      }
+    };
+
+    const plainButton = (label: string, click: () => void, ariaLabel?: string) => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "hilo-general-trigger is-plain";
+      btn.textContent = label;
+      if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
+      btn.addEventListener("click", click);
+      return btn;
+    };
+
+    const acpHeading = doc.createElement("h3");
+    acpHeading.textContent = "ACP Agents & Quick Setup";
+    const overviewRow = row(
+      doc,
+      "acp-overview",
+      "Connection & Registry Overview",
+      options?.registryHost
+        ? "Checking installed ACP agents…"
+        : "Install, configure provider credentials, and launch ACP agents from External Agents.",
+      plainButton("Browse ACP Registry", () => openExternalAgents("")),
+    );
+    overviewRow.dataset.acpOverview = options?.registryHost ? "loading" : "ready";
+    const overviewDescription = overviewRow.querySelector("p");
+    if (overviewDescription) overviewDescription.setAttribute("aria-live", "polite");
+
+    const presetButtons = doc.createElement("div");
+    presetButtons.className = "hilo-acp-preset-actions";
+    for (const preset of SUPPORTED_ACP_PRESETS) {
+      const btn = plainButton(
+        preset.label,
+        () => openExternalAgents(preset.query),
+        `Set up ${preset.label} in External Agents`,
+      );
+      btn.dataset.preset = preset.id;
+      presetButtons.append(btn);
+    }
+    const presetsRow = row(
+      doc,
+      "acp-presets",
+      "Quick Setup Presets",
+      "Jump straight to a supported ACP agent to install, sign in, or save an API key",
+      presetButtons,
+    );
+    const acpCard = card(doc, overviewRow, presetsRow);
+
+    if (options?.registryHost) {
+      const registryHost = options.registryHost;
+      const renderInstalled = (installed: readonly InstalledAgent[]) => {
+        if (this.disposed) return;
+        overviewRow.dataset.acpOverview = installed.length > 0 ? "installed" : "empty";
+        if (overviewDescription) {
+          overviewDescription.textContent =
+            installed.length > 0
+              ? `${installed.length} ACP ${installed.length === 1 ? "agent" : "agents"} installed (${installed.map((item) => item.name).join(", ")}).`
+              : "No external ACP agents installed yet. Pick a preset below to install and connect.";
+        }
+        for (const existing of acpCard.querySelectorAll("[data-installed-agent]")) {
+          existing.remove();
+        }
+        for (const agent of installed) {
+          const actions = doc.createElement("div");
+          actions.className = "hilo-acp-preset-actions";
+          if (registryHost.open) {
+            const openFn = registryHost.open;
+            actions.append(
+              plainButton(
+                "Open",
+                () => void openFn.call(registryHost, agent.agentId),
+                `Open ${agent.name}`,
+              ),
+            );
+          }
+          actions.append(
+            plainButton(
+              "Configure",
+              () => openExternalAgents(agent.name),
+              `Configure ${agent.name}`,
+            ),
+          );
+          const agentRow = row(
+            doc,
+            `installed-${agent.agentId}`,
+            agent.name,
+            `Installed v${agent.version}`,
+            actions,
+          );
+          agentRow.dataset.installedAgent = agent.agentId;
+          acpCard.append(agentRow);
+        }
+      };
+
+      const refreshOverview = () => {
+        void registryHost
+          .list(false)
+          .then((listing) => renderInstalled(listing.installed))
+          .catch((error: unknown) => {
+            if (this.disposed) return;
+            overviewRow.dataset.acpOverview = "error";
+            if (overviewDescription) {
+              const detail = redactDiagnosticText(
+                error instanceof Error ? error.message : String(error),
+              );
+              overviewDescription.textContent = detail
+                ? `Could not read installed ACP agents: ${detail}`
+                : "Could not read installed ACP agents.";
+            }
+          });
+      };
+      refreshOverview();
+      this.stopRegistryWatch = registryHost.onChanged?.(() => refreshOverview());
+    }
+
     this.element.append(
       title,
+      acpHeading,
+      acpCard,
       heading,
       card(
         doc,
@@ -138,6 +287,8 @@ export class AgentsPanel {
   }
 
   destroy(): void {
+    this.disposed = true;
+    this.stopRegistryWatch?.();
     this.picker.close();
     this.queuePicker.close();
     this.element.remove();

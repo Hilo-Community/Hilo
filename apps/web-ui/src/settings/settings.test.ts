@@ -867,3 +867,56 @@ describe("hidden agents", () => {
     expect(visibleRows(state).map((row) => row.agent.id)).toEqual(["opencode", "sigit"]);
   });
 });
+
+describe("registry status badges and diagnostic redaction", () => {
+  it("shows installed/update/blocked badges, updates the catalog summary, and redacts secrets in failures", async () => {
+    const fake = fakeHost(
+      listing(
+        [
+          agent("claude", { name: "Claude Code", version: "2.0.0" }),
+          agent("codex", { name: "Codex", version: "1.0.0" }),
+          agent("blocked-agent", { name: "Blocked", blocked: "Missing SHA-256" }),
+        ],
+        [installed("claude", "1.0.0"), installed("codex", "1.0.0")],
+        {
+          origin: "saved",
+          refreshError: "401 from https://user:ghp_secret1234567890abcdef@registry.example",
+        },
+      ),
+    );
+    vi.mocked(fake.host.install).mockRejectedValueOnce(
+      new Error("npm error: token=sk-ant-leakedtoken1234567890"),
+    );
+
+    const panel = new AgentRegistryPanel(document, fake.host);
+    await settle();
+
+    const intro = panel.element.querySelector(".hilo-registry-intro");
+    expect(intro?.getAttribute("aria-live")).toBe("polite");
+    expect(intro?.textContent).toContain("2 agents installed · 1 update available");
+    expect(panel.element.textContent).not.toContain("ghp_secret1234567890abcdef");
+    expect(panel.element.querySelector(".hilo-registry-alert")?.textContent).toContain(
+      "[REDACTED]",
+    );
+
+    const byId = (id: string) =>
+      panel.element.querySelector<HTMLElement>(`.hilo-registry-card[data-agent="${id}"]`);
+    expect(byId("claude")?.querySelector(".hilo-registry-badge")?.textContent).toBe(
+      "Update available",
+    );
+    expect(byId("codex")?.querySelector(".hilo-registry-badge")?.textContent).toBe("Installed");
+    expect(byId("blocked-agent")?.querySelector(".hilo-registry-badge")?.textContent).toBe(
+      "Unavailable",
+    );
+
+    await panel.store.install(
+      panel.store.getState().agents.find((item) => item.id === "claude") as RegistryAgent,
+    );
+    await settle();
+    expect(byId("claude")?.querySelector(".hilo-registry-badge")?.textContent).toBe("Error");
+    expect(byId("claude")?.textContent).toContain("[REDACTED]");
+    expect(panel.element.textContent).not.toContain("sk-ant-leakedtoken1234567890");
+
+    panel.destroy();
+  });
+});
