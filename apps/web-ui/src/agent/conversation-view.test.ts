@@ -241,6 +241,32 @@ describe("conversation extras", () => {
     view.dispose();
     vi.useRealTimers();
   });
+  it("keeps completed reasoning paragraphs in place while the last paragraph streams", () => {
+    const state = new AgentStore(() => {}).getState();
+    const view = new ConversationView(null);
+    const render = (text: string, running: boolean) =>
+      view.elements(
+        document,
+        {
+          ...state,
+          thoughts: [{ id: "thought", text, running, startedAt: 0 }],
+          timeline: [{ type: "thought", id: "thought" }],
+        },
+        button,
+        actions(),
+      )[0];
+    try {
+      const card = render("First paragraph\n\nChecking", true);
+      const first = card?.querySelector("p");
+      expect(first?.textContent).toBe("First paragraph");
+      render("First paragraph\n\nChecking the implementation", true);
+      expect(card?.querySelector("p")).toBe(first);
+      render("First paragraph\n\nChecking the implementation", false);
+      expect(card?.querySelector("p")).toBe(first);
+    } finally {
+      view.dispose();
+    }
+  });
   it("preserves permission disclosure and action focus while other content streams", () => {
     const store = new AgentStore(() => {});
     const state = { ...store.getState(), permissions: [{ id: "p", reason: "Review" }] };

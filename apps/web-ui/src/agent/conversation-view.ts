@@ -1,5 +1,8 @@
-import { enhanceCodeBlocks } from "../ui/code-blocks.js";
-import { IncrementalMarkdownCache, renderChatMessage } from "../ui/stream-renderer.js";
+import {
+  IncrementalMarkdownCache,
+  renderChatMessage,
+  renderMarkdownContent,
+} from "../ui/stream-renderer.js";
 import { UI_STRINGS, uiText } from "../ui/ui-strings.js";
 import {
   type ActivityEntry,
@@ -505,10 +508,13 @@ export class ConversationView {
       cache: new IncrementalMarkdownCache(),
     };
     this.thoughtText.set(thought.id, kept);
-    if (kept.source !== source || !view.body.firstChild) {
+    if (
+      kept.source !== source ||
+      !view.body.firstChild ||
+      this.wasRunning.get(thought.id) !== thought.running
+    ) {
       kept.source = source;
-      view.body.innerHTML = kept.cache.update(source).join("");
-      enhanceCodeBlocks(view.body);
+      renderMarkdownContent(view.body, source, kept.cache.update(source), thought.running);
     }
     const label = thought.running
       ? UI_STRINGS.agent.thinking
