@@ -33,6 +33,9 @@
     "vitest": "^4.1.12"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["@biomejs/biome", "@parcel/watcher", "esbuild"]
+    "onlyBuiltDependencies": ["@biomejs/biome", "@parcel/watcher", "esbuild"],
+    "overrides": {
+      "postcss-selector-parser": "^6.1.6"
+    }
   }
 }

@@ -41,7 +41,10 @@ openidconnect = { version = "=4.1.0", default-features = false, features = ["req
 
 # Cloudflare Pages API + R2 (S3-compatible) object storage; the only place in the workspace these
 # credentials are held.
-aws-sdk-s3 = "=1.162.0"
+# Drop the legacy `rustls` feature (`aws-smithy-runtime/tls-rustls` -> hyper 0.14 / rustls 0.21 /
+# rustls-webpki 0.101); `default-https-client` already selects the current hyper 1.x / rustls 0.23
+# connector.
+aws-sdk-s3 = { version = "=1.162.0", default-features = false, features = ["sigv4a", "http-1x", "default-https-client", "rt-tokio"] }
 aws-config = "=1.13.4"
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "blocking", "multipart"] }
 base64 = "=0.22.1"

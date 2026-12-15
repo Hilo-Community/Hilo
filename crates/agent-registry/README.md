@@ -49,8 +49,8 @@ What contains it instead:
 
 `sha2`, `flate2` (reused from the lockfile), `ureq` 2.12.1 with rustls and bundled roots only (no
 cookies, no proxies from the environment; already in the lockfile through `hf-hub`), and two new
-read-only crates, `tar` 0.4.46 and `zip` 4.2.0 (the latest compatible with Rust 1.80; deflate
-only). All pinned exactly. `ring` (through rustls) needs a C compiler for the target, so this
+read-only crates, `tar` 0.4.46 and `zip` 9.9.0 (deflate only, with local/central header
+consistency checks). All pinned exactly. `ring` (through rustls) needs a C compiler for the target, so this
 crate cannot be cross-checked from macOS, like `host-core`; Linux and Windows are covered by CI.
 
 ## Not done
