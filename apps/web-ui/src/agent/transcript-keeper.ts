@@ -19,11 +19,14 @@ export class TranscriptKeeper {
   private restoring: Promise<void> | undefined;
   private draft = "";
   private draftEdited = false;
+  private closing = false;
+  private saveFailed = false;
   constructor(
     private readonly store: AgentStore,
     private readonly transcripts: AgentTranscripts,
     private readonly chatId: string,
     private readonly agentId: string,
+    private readonly saveStatus: (failed: boolean) => void = () => {},
   ) {}
 
   /** Show the conversation of the previous run, unless the panel already has one. */
@@ -31,9 +34,12 @@ export class TranscriptKeeper {
     this.restoring = this.transcripts
       .load(this.chatId)
       .then((json) => {
-        if (this.done || !json || this.store.getState().timeline.length > 0) return;
+        if (this.done || json === null || this.store.getState().timeline.length > 0) return;
         const snapshot = parseTranscript(json, this.agentId);
-        if (!snapshot) return;
+        if (!snapshot) {
+          this.diagnose("load-invalid");
+          return;
+        }
         this.onDisk = true;
         this.saved = json;
         if (!this.draftEdited && snapshot.draft) {
@@ -42,7 +48,7 @@ export class TranscriptKeeper {
         }
         this.store.restore(snapshot);
       })
-      .catch(() => undefined)
+      .catch(() => this.diagnose("load"))
       .finally(() => {
         this.restoring = undefined;
         this.changed();
@@ -57,9 +63,9 @@ export class TranscriptKeeper {
     this.changed();
   }
 
-  /** The panel's state changed: save soon, or at once when a turn has just ended. */
+  /** Save a turn's start and end immediately so restart can tell whether it was interrupted. */
   changed(): void {
-    if (this.done || this.restoring) return;
+    if (this.done || this.closing || this.restoring) return;
     const state = this.store.getState();
     if (!this.draft && !state.timeline.length && !state.sessionId && !state.savedOptions?.length) {
       clearTimeout(this.timer);
@@ -67,9 +73,9 @@ export class TranscriptKeeper {
       if (this.onDisk) this.erase();
       return;
     }
-    const turnEnded = this.wasBusy && !state.busy;
+    const turnChanged = this.wasBusy !== state.busy;
     this.wasBusy = state.busy;
-    if (turnEnded) this.flush();
+    if (turnChanged) this.flush();
     else if (!this.timer) this.timer = setTimeout(() => this.flush(), SAVE_DELAY_MS);
   }
 
@@ -84,11 +90,34 @@ export class TranscriptKeeper {
     this.saved = json;
     this.onDisk = true;
     this.writes = this.writes
-      .then(() => this.transcripts.save(this.chatId, json))
+      .then(async () => {
+        await this.transcripts.save(this.chatId, json);
+        if (this.saveFailed) {
+          this.saveFailed = false;
+          this.saveStatus(false);
+        }
+      })
       .catch(() => {
         if (this.saved === json) this.saved = "";
+        this.diagnose("save");
+        if (!this.saveFailed) {
+          this.saveFailed = true;
+          this.saveStatus(true);
+        }
       });
     return this.writes;
+  }
+
+  /** Flush once on teardown; no later restoration/change may schedule a timer. */
+  close(): Promise<void> {
+    const write = this.flush();
+    this.closing = true;
+    return write;
+  }
+
+  private diagnose(operation: "load" | "load-invalid" | "save" | "remove"): void {
+    // Backend errors can contain prompts, source text, paths or credentials.
+    console.warn(`[TranscriptKeeper] ${operation} failed`);
   }
 
   /** The chat was deleted: remove its conversation after any pending writes. */
@@ -103,7 +132,16 @@ export class TranscriptKeeper {
     this.onDisk = false;
     this.saved = "";
     this.writes = this.writes
-      .then(() => this.transcripts.remove(this.chatId))
-      .catch(() => undefined);
+      .then(async () => {
+        await this.transcripts.remove(this.chatId);
+        if (this.saveFailed) {
+          this.saveFailed = false;
+          this.saveStatus(false);
+        }
+      })
+      .catch(() => {
+        this.onDisk = true;
+        this.diagnose("remove");
+      });
   }
 }

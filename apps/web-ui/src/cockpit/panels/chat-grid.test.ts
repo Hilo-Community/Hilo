@@ -221,7 +221,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     expect(rootLayout?.classList.contains("hilo-layout-split")).toBe(true);
 
     // Streaming-style state changes update cells in place: same split containers, same cells.
-    stores.zone3.setState((prev) => ({
+    stores.sessionsStore.setState((prev) => ({
       ...prev,
       terminalLogsByChatId: { ...prev.terminalLogsByChatId, c3: ["[stdout] building…"] },
     }));
@@ -348,13 +348,13 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
       (item) => item.textContent?.trim() === UI_STRINGS.chat.localChat,
     );
     entry?.click();
-    const chatId = stores.zone3.getState().activeChatId;
+    const chatId = stores.sessionsStore.getState().activeChatId;
     expect(chatId).not.toBe("a");
     const cell = root.querySelector(`[data-chat-id="${chatId}"].hilo-chat-cell`);
     promptInputOf(cell?.querySelector(".hilo-agent-composer .cm-editor") ?? null)?.setText("Hello");
     cell?.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() =>
-      expect(stores.zone3.getState().messagesByChatId[chatId]).toMatchObject([
+      expect(stores.sessionsStore.getState().messagesByChatId[chatId]).toMatchObject([
         { role: "user", content: "Hello" },
         { role: "assistant", content: "Local answer" },
       ]),
@@ -362,7 +362,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), [
       { role: "user", content: "Hello" },
     ]);
-    expect(stores.zone3.getState().messagesByChatId.a).toEqual([]);
+    expect(stores.sessionsStore.getState().messagesByChatId.a).toEqual([]);
     cleanup();
   });
 
@@ -391,7 +391,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
       (item) => item.textContent?.trim() === UI_STRINGS.chat.localChat,
     );
     entry?.click();
-    const chatId = stores.zone3.getState().activeChatId;
+    const chatId = stores.sessionsStore.getState().activeChatId;
     const cell = root.querySelector(`[data-chat-id="${chatId}"].hilo-chat-cell`);
     const submit = (text: string) => {
       promptInputOf(cell?.querySelector(".hilo-agent-composer .cm-editor") ?? null)?.setText(text);
@@ -419,12 +419,12 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     // Composer remains operational and editor was never remounted.
     submit("Try again");
     await vi.waitFor(() =>
-      expect(stores.zone3.getState().messagesByChatId[chatId]?.at(-1)).toMatchObject({
+      expect(stores.sessionsStore.getState().messagesByChatId[chatId]?.at(-1)).toMatchObject({
         role: "assistant",
         content: "Ready now",
       }),
     );
-    expect(stores.zone3.getState().messagesByChatId.a).toEqual([]);
+    expect(stores.sessionsStore.getState().messagesByChatId.a).toEqual([]);
     expect(editorView.getStoreSnapshot().mountCount).toBe(1);
     cleanup();
   });
@@ -432,7 +432,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
   it("creates sessions from the header + and from each panel's split buttons", async () => {
     const { root, stores, cells, editorView, cleanup } = mount();
     await addSessionFromMenu(root);
-    const agentChatId = stores.zone3.getState().activeChatId;
+    const agentChatId = stores.sessionsStore.getState().activeChatId;
     expect(agentChatId).toMatch(/^[0-9a-f-]{36}$/);
     expect(cells().map((cell) => cell.dataset.chatId)).toContain(agentChatId);
 
@@ -441,7 +441,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     cellA.querySelector<HTMLButtonElement>(".hilo-split-down")?.click();
     expect(cells()).toHaveLength(5);
     // Acting on a panel's button must not also select that panel through its header.
-    expect(stores.zone3.getState().activeChatId).toBe("chat-5");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("chat-5");
     expect(editorView.getStoreSnapshot().mountCount).toBe(1);
     cleanup();
   });
@@ -496,7 +496,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
       distribution: "npm",
     });
     await settle();
-    const chatId = stores.zone3.getState().chats.at(-1)?.chatId ?? "";
+    const chatId = stores.sessionsStore.getState().chats.at(-1)?.chatId ?? "";
     const tabDot = () =>
       root.querySelector<HTMLElement>(
         `.hilo-header-tab[data-chat-id="${chatId}"] .hilo-header-tab-status-dot`,
@@ -659,7 +659,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     const last = close("a");
     expect(last?.disabled).toBe(false);
     last?.click();
-    expect(stores.zone3.getState().chats).toHaveLength(0);
+    expect(stores.sessionsStore.getState().chats).toHaveLength(0);
     expect(cells()).toHaveLength(0);
     expect(document.querySelector(".hilo-group-empty")).not.toBeNull();
     cleanup();
@@ -691,7 +691,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     const { root, stores, cells, cleanup } = mount();
     stores.setPanelArea({ widthPx: 440, heightPx: 270 });
     // Any state change refreshes the buttons (in the app the ResizeObserver also does).
-    stores.zone3.setState((prev) => ({ ...prev }));
+    stores.sessionsStore.setState((prev) => ({ ...prev }));
     const add = root.querySelector<HTMLButtonElement>(".hilo-header-tab-add");
     expect(add?.disabled).toBe(true);
     expect(add?.title).toBe("No room for another panel");
@@ -701,7 +701,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     expect(cells()).toHaveLength(2);
 
     stores.setPanelArea({ widthPx: 1400, heightPx: 900 });
-    stores.zone3.setState((prev) => ({ ...prev }));
+    stores.sessionsStore.setState((prev) => ({ ...prev }));
     expect(add?.disabled).toBe(false);
     expect(add?.title).toBe("New session");
     expect(cellA.querySelector<HTMLButtonElement>(".hilo-split-down")?.disabled).toBe(false);
@@ -736,13 +736,13 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
     expect(root.querySelector(".hilo-work-group-tab")).toBeNull();
 
     tabs()[0]?.click();
-    expect(stores.zone3.getState().activeChatId).toBe("a");
+    expect(stores.sessionsStore.getState().activeChatId).toBe("a");
     expect(tabs()[0]?.getAttribute("aria-selected")).toBe("true");
     expect(tabs()[1]?.getAttribute("aria-selected")).toBe("false");
 
     // New sessions appear as tabs as they are created; closing one removes its tab and panel.
     await addSessionFromMenu(root);
-    const agentChatId = stores.zone3.getState().activeChatId;
+    const agentChatId = stores.sessionsStore.getState().activeChatId;
     expect(tabs().map((tab) => tab.dataset.chatId)).toEqual(["a", "b", agentChatId]);
     expect(tabs()[2]?.getAttribute("aria-selected")).toBe("true");
     tabs()[1]?.querySelector<HTMLButtonElement>(".hilo-header-tab-close")?.click();
@@ -986,7 +986,7 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
 
     it("keeps each panel's content and scroll while it is hidden by another one", () => {
       const { root, stores, controller, button, shown } = setup();
-      stores.zone3.setState((prev) => ({
+      stores.sessionsStore.setState((prev) => ({
         ...prev,
         messagesByChatId: {
           ...prev.messagesByChatId,

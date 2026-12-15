@@ -174,14 +174,13 @@ describe("what the agent lets the user choose", () => {
       }),
     };
     const store = new AgentStore((callback) => callback());
-    const panel = new AgentPanel(
-      document,
-      host,
-      async () => undefined,
-      { agentId: "codex", name: "Codex" },
-      true,
-      store,
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: async () => undefined,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: true,
+      store: store,
+    });
     document.body.append(panel.element);
     for (let i = 0; i < 10; i++) await Promise.resolve();
     store.enqueue({ type: "ready", sessionId: "s" });

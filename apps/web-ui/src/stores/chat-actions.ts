@@ -28,7 +28,7 @@ type ChatActions = Pick<
 
 /** Zone 3 sessions: creating them into a tab's layout, selecting (syncing Zone 4), renaming, closing. */
 export function createChatActions(ctx: StoreContext, followChatDocuments: boolean): ChatActions {
-  const { zone2, zone3, zone4, navigation, documents } = ctx;
+  const { sidebarStore, sessionsStore, inspectorStore, navigation, documents } = ctx;
   let panelArea: AreaSize | null = null;
 
   /** Where and whether a new panel fits in a tab; null when it does not. */
@@ -39,7 +39,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
     );
     if (!group) return null;
     const hidden = new Set(
-      zone3
+      sessionsStore
         .getState()
         .chats.flatMap((chat) => (chat.kind === "agent" && chat.panelHidden ? [chat.chatId] : [])),
     );
@@ -56,7 +56,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
       panelArea
         ? placePanel(current, chatId, panelArea, placement)
         : addPanel(current, chatId, { ...placement, aspect: DEFAULT_LAYOUT_ASPECT });
-    const active = zone3.getState().activeChatId;
+    const active = sessionsStore.getState().activeChatId;
     const anchor = visibleIds.includes(active) ? active : group.lastActiveChatId;
     const inOrder =
       options?.nextToActive && !options.from && anchor && visibleIds.includes(anchor)
@@ -74,7 +74,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
   };
 
   const nextChatId = () => {
-    const taken = new Set(zone3.getState().chats.map((chat) => chat.chatId));
+    const taken = new Set(sessionsStore.getState().chats.map((chat) => chat.chatId));
     let n = taken.size + 1;
     while (taken.has(`chat-${n}`)) n += 1;
     return `chat-${n}`;
@@ -85,7 +85,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
    */
   const selectChat = (chatId: string): number => {
     const t0 = performance.now();
-    const chatState = zone3.getState();
+    const chatState = sessionsStore.getState();
     const targetChat = chatState.chats.find((c) => c.chatId === chatId);
     if (!targetChat) {
       return 0;
@@ -119,7 +119,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
       chatState.activeChatId !== chatId ||
       (targetChat.kind === "agent" && targetChat.panelHidden)
     )
-      zone3.setState((prev) => ({
+      sessionsStore.setState((prev) => ({
         ...prev,
         activeChatId: chatId,
         chats: prev.chats.map((chat) =>
@@ -144,16 +144,16 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
 
     const syncDurationMs = Math.max(0, performance.now() - t0);
     if (!followChatDocuments) {
-      zone4.setState((prev) => ({
+      inspectorStore.setState((prev) => ({
         ...prev,
         syncedChatId: chatId,
         lastSyncDurationMs: syncDurationMs,
       }));
       return syncDurationMs;
     }
-    const nextDocId = targetChat.targetDocumentId ?? zone4.getState().activeDocumentId;
+    const nextDocId = targetChat.targetDocumentId ?? inspectorStore.getState().activeDocumentId;
     const bufRecord = documents.get(nextDocId);
-    zone4.setState((prev) => ({
+    inspectorStore.setState((prev) => ({
       ...prev,
       syncedChatId: chatId,
       activeDocumentId: nextDocId,
@@ -210,7 +210,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
     },
 
     createChat(options?: CreateChatOptions): string | null {
-      const z3 = zone3.getState();
+      const z3 = sessionsStore.getState();
       const neighbour = z3.chats.find((chat) => chat.chatId === (options?.from ?? z3.activeChatId));
       // A new session takes the model of the one next to it, but a shell has no model to share.
       const sibling = neighbour?.kind === "terminal" ? undefined : neighbour;
@@ -254,7 +254,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
               ...(cwd ? { cwd } : {}),
               lastActiveAt: createdAt,
             };
-      zone3.setState((prev) => ({
+      sessionsStore.setState((prev) => ({
         ...prev,
         chats: [...prev.chats, chat],
         messagesByChatId: { ...prev.messagesByChatId, [chatId]: [] },
@@ -262,7 +262,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
       }));
       // The sidebar lists agent sessions; a shell is only a panel.
       if (chat.kind === "agent") {
-        zone2.setState((prev) => ({
+        sidebarStore.setState((prev) => ({
           ...prev,
           sessions: [
             ...prev.sessions,
@@ -272,7 +272,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
               title: chat.title,
               modelName: chat.modelName,
               validationState: chat.validationState,
-              targetDocumentId: zone4.getState().activeDocumentId,
+              targetDocumentId: inspectorStore.getState().activeDocumentId,
             },
           ],
         }));
@@ -299,14 +299,14 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
       const trimmed = title.trim();
       if (
         !trimmed ||
-        !zone3.getState().chats.some((chat) => chat.chatId === id && chat.title !== trimmed)
+        !sessionsStore.getState().chats.some((chat) => chat.chatId === id && chat.title !== trimmed)
       )
         return;
-      zone3.setState((prev) => ({
+      sessionsStore.setState((prev) => ({
         ...prev,
         chats: prev.chats.map((chat) => (chat.chatId === id ? { ...chat, title: trimmed } : chat)),
       }));
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         sessions: prev.sessions.map((session) =>
           session.chatId === id ? { ...session, title: trimmed } : session,
@@ -317,14 +317,14 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
     applyAgentTitle(id: string, title: string): void {
       // One line, of a length a header can hold; anything else from the agent is not a title.
       const named = title.replace(/\s+/g, " ").trim().slice(0, 120);
-      const chat = zone3.getState().chats.find((item) => item.chatId === id);
+      const chat = sessionsStore.getState().chats.find((item) => item.chatId === id);
       if (!named || isAcpContextTitle(named) || chat?.kind !== "agent") return;
       const untouched =
         chat.title === chat.agentTitle ||
         chat.title === chat.agentName ||
         /^#\d+ New session$/.test(chat.title);
       if (!untouched || (chat.title === named && chat.agentTitle === named)) return;
-      zone3.setState((prev) => ({
+      sessionsStore.setState((prev) => ({
         ...prev,
         chats: prev.chats.map((item) =>
           item.chatId === id && item.kind === "agent"
@@ -332,7 +332,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
             : item,
         ),
       }));
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         sessions: prev.sessions.map((session) =>
           session.chatId === id ? { ...session, title: named } : session,
@@ -343,7 +343,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
     selectChat,
 
     hideChatPanel(chatId: string): void {
-      const state = zone3.getState();
+      const state = sessionsStore.getState();
       const chat = state.chats.find((item) => item.chatId === chatId);
       if (chat?.kind !== "agent" || chat.panelHidden) return;
       const group = navigation.getState().groups.find((item) => item.chatIds.includes(chatId));
@@ -356,7 +356,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
                 (item.kind === "terminal" || !item.panelHidden),
             )?.chatId
           : state.activeChatId;
-      zone3.setState((prev) => ({
+      sessionsStore.setState((prev) => ({
         ...prev,
         activeChatId: nextId ?? "",
         chats: prev.chats.map((item) => (item === chat ? { ...chat, panelHidden: true } : item)),
@@ -368,7 +368,7 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
     },
 
     closeChat(chatId: string): void {
-      const z3 = zone3.getState();
+      const z3 = sessionsStore.getState();
       if (!z3.chats.some((c) => c.chatId === chatId)) return;
       const nextChats = z3.chats.filter((c) => c.chatId !== chatId);
       const group = navigation.getState().groups.find((group) => group.chatIds.includes(chatId));
@@ -380,12 +380,12 @@ export function createChatActions(ctx: StoreContext, followChatDocuments: boolea
           ? (visibleChats.find((chat) => group?.chatIds.includes(chat.chatId)) ?? visibleChats[0])
           : undefined;
 
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         sessions: prev.sessions.filter((s) => s.chatId !== chatId),
       }));
 
-      zone3.setState((prev) => ({
+      sessionsStore.setState((prev) => ({
         ...prev,
         chats: nextChats,
         activeChatId:

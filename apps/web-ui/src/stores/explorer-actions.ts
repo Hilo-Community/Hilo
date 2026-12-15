@@ -17,10 +17,10 @@ type ExplorerActions = Pick<
 
 /** Zone 2 explorer data: the file tree and the AST / impacted tests of the shown file. */
 export function createExplorerActions(ctx: StoreContext): ExplorerActions {
-  const { zone2 } = ctx;
+  const { sidebarStore } = ctx;
   return {
     setFileTree(fileTree: readonly CockpitFileTreeNode[]): void {
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         fileTree,
         focusedFileIndex: 0,
@@ -32,7 +32,7 @@ export function createExplorerActions(ctx: StoreContext): ExplorerActions {
       astSymbols: readonly CockpitAstSymbolItem[],
       impactedTests: readonly CockpitImpactedTestItem[],
     ): void {
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         astSymbols,
         impactedTests,
@@ -44,9 +44,9 @@ export function createExplorerActions(ctx: StoreContext): ExplorerActions {
       const impactedTests = inferImpactedTestsHeuristically(
         filePath,
         astSymbols,
-        zone2.getState().fileTree,
+        sidebarStore.getState().fileTree,
       );
-      zone2.setState((prev) => ({
+      sidebarStore.setState((prev) => ({
         ...prev,
         astSymbols,
         impactedTests,

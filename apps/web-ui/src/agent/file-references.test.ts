@@ -21,14 +21,13 @@ describe("files the agent mentions", () => {
   it("open in the editor at their line; web pages open in the browser", async () => {
     const open = vi.fn(async () => undefined);
     const store = new AgentStore((callback) => callback());
-    const panel = new AgentPanel(
-      document,
-      host,
-      open,
-      { agentId: "codex", name: "Codex" },
-      false,
-      store,
-    );
+    const panel = new AgentPanel(document, {
+      host: host,
+      openLocation: open,
+      identity: { agentId: "codex", name: "Codex" },
+      autoStart: false,
+      store: store,
+    });
     document.body.append(panel.element);
     store.enqueue({
       type: "update",

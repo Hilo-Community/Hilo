@@ -29,6 +29,7 @@ export interface Snapshot {
   agentId: string;
   sessionId?: string;
   draft?: string;
+  interruptedResponse?: boolean;
   savedOptions?: readonly SavedAgentOption[];
   messages: { id: string; role: string; text: string; at?: number }[];
   timeline: TimelineRef[];
@@ -56,6 +57,7 @@ export function serializeTranscript(state: AgentState, agentId: string, draft = 
       agentId,
       ...(draft ? { draft } : {}),
       ...(state.sessionId ? { sessionId: state.sessionId } : {}),
+      ...(state.busy || state.interruptedResponse ? { interruptedResponse: true } : {}),
       ...(state.savedOptions?.length ? { savedOptions: state.savedOptions } : {}),
       messages: state.messages.map(({ id, role, text, at }) => ({
         id,
@@ -228,6 +230,7 @@ export function parseTranscript(json: string, agentId: string): Snapshot | null 
     agentId,
     ...(sessionId ? { sessionId } : {}),
     ...(draft ? { draft } : {}),
+    ...(data.interruptedResponse === true ? { interruptedResponse: true } : {}),
     ...(savedOptions.length ? { savedOptions } : {}),
     messages,
     timeline,

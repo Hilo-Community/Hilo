@@ -55,14 +55,19 @@ describe("searchDocumentBuffers", () => {
 
 describe("store bundle composition", () => {
   it("keeps actions usable detached from the bundle (no reliance on this)", () => {
-    const { setActivitySection, handleActivityBarShortcut, runGlobalSearch, zone1, zone2 } =
-      createCockpitStoreBundle();
+    const {
+      setActivitySection,
+      handleActivityBarShortcut,
+      runGlobalSearch,
+      activityStore,
+      sidebarStore,
+    } = createCockpitStoreBundle();
     handleActivityBarShortcut("2", true);
-    expect(zone1.getState().activeSection).toBe("search");
+    expect(activityStore.getState().activeSection).toBe("search");
     setActivitySection("debug");
-    expect(zone1.getState().activeSection).toBe("debug");
+    expect(activityStore.getState().activeSection).toBe("debug");
     runGlobalSearch("LoginView");
-    expect(zone2.getState().searchQuery).toBe("LoginView");
-    expect(zone2.getState().searchResults.length).toBeGreaterThan(0);
+    expect(sidebarStore.getState().searchQuery).toBe("LoginView");
+    expect(sidebarStore.getState().searchResults.length).toBeGreaterThan(0);
   });
 });

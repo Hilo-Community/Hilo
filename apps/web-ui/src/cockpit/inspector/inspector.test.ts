@@ -46,7 +46,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     expect(tree()?.querySelectorAll(".cm-hilo-virtual-tree-row")).toHaveLength(1);
     tree()?.querySelector<HTMLElement>('[data-path="src"]')?.click();
     tree()?.querySelectorAll<HTMLElement>(".cm-hilo-virtual-tree-row")[1]?.click();
-    expect(stores.zone4.getState().activeDocumentId).toBe("src/app.ts");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("src/app.ts");
     expect(
       rootContainer
         .querySelector('.hilo-zone-4-header .hilo-header-tab[data-path="src/app.ts"]')
@@ -104,7 +104,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
       expect(document.activeElement?.classList.contains("hilo-file-tree-filter")).toBe(true);
       const tab = rootContainer.querySelector<HTMLElement>('[data-files-tab="true"]');
       expect(["hello.py", "monitor.c"]).toContain(tab?.textContent);
-      expect(tab?.textContent).toBe(stores.zone4.getState().activeDocumentId);
+      expect(tab?.textContent).toBe(stores.inspectorStore.getState().activeDocumentId);
 
       const icons: (string | undefined)[] = [];
       for (const path of ["hello.py", "monitor.c"]) {
@@ -113,7 +113,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
           ?.click();
         expect(rootContainer.querySelector('[data-files-tab="true"]')).toBe(tab);
         expect(tab?.textContent).toBe(path);
-        expect(stores.zone4.getState().activeDocumentId).toBe(path);
+        expect(stores.inspectorStore.getState().activeDocumentId).toBe(path);
         icons.push(tab?.querySelector(".hilo-header-tab-icon")?.innerHTML);
       }
       expect(icons[0]).toBeTruthy();
@@ -149,7 +149,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     rootContainer
       .querySelector<HTMLButtonElement>('.hilo-inspector-launcher [aria-keyshortcuts="1"]')
       ?.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
-    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(true);
     expect(
       rootContainer.querySelector('[data-review-tab="true"]')?.getAttribute("aria-selected"),
     ).toBe("true");
@@ -213,7 +213,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
         rootContainer.querySelectorAll<HTMLElement>(".hilo-zone-4-header .hilo-header-tab"),
       );
     const paths = () => tabs().map((tab) => tab.dataset.path);
-    const active = () => stores.zone4.getState().activeDocumentId;
+    const active = () => stores.inspectorStore.getState().activeDocumentId;
     const first = active();
     stores.selectFileFromTree("src/a.cpp");
     stores.selectFileFromTree("src/b.cpp");
@@ -276,7 +276,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
 
     stores.setProjectPath("/projects/a");
     expect(paths()).toEqual(["a1.ts", "a2.ts"]);
-    expect(stores.zone4.getState().activeDocumentId).toBe("a2.ts");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("a2.ts");
     expect(empty()).toBe(false);
     controller.destroy();
     rootContainer.remove();
@@ -365,9 +365,9 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     expect(labels()).toEqual([initial, "hello.py", "Changes", "monitor.c"]);
 
     firstFiles?.click();
-    expect(stores.zone4.getState().activeDocumentId).toBe("hello.py");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("hello.py");
     secondFiles?.click();
-    expect(stores.zone4.getState().activeDocumentId).toBe("monitor.c");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("monitor.c");
 
     add.click();
     choose("1");
@@ -421,14 +421,14 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     expect(dialog()).toBeNull();
     expect(tab("src/a.ts")).not.toBeNull();
     expect(stores.isDocumentUnsaved("src/a.ts")).toBe(true);
-    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(true);
 
     close("src/a.ts");
     choose("discard");
     await settle();
     expect(tab("src/a.ts")).toBeNull();
     expect(stores.getDocumentContent("src/a.ts")).toBeUndefined();
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
 
     stores.toggleInspector(true);
     stores.selectFileFromTree("src/c.ts", "const c = 1;");
@@ -439,7 +439,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     await settle();
     expect(tab("src/c.ts")).toBeNull();
     expect(stores.isDocumentUnsaved("src/c.ts")).toBe(false);
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
   });
 
   it("closes a tab without asking when it has no unsaved changes", () => {
@@ -471,12 +471,12 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     }
 
     close("src/first.ts");
-    expect(stores.zone1.getState().inspectorOpen).toBe(true);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(true);
     expect(header?.querySelectorAll('[role="tab"]')).toHaveLength(1);
     expect(header?.querySelector('[role="tab"]')?.textContent).toBe(label);
 
     close(label);
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
     expect(header?.hidden).toBe(true);
     expect(shell?.style.gridTemplateColumns.endsWith(" 0px")).toBe(true);
 
@@ -716,7 +716,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     expect(await small).toBe(true);
     pending.get("big.ts")?.("big");
     expect(await big).toBe(false);
-    expect(stores.zone4.getState().activeDocumentId).toBe("small.ts");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("small.ts");
     expect(editorView.getDocumentText()).toBe("small");
 
     // A read still running when the group changes never lands in the new group.
@@ -724,7 +724,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     stores.createWorkGroup("Other");
     pending.get("late.ts")?.("late");
     expect(await late).toBe(false);
-    expect(stores.zone4.getState().activeDocumentId).toBe("small.ts");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("small.ts");
   });
 
   it("saving from the close dialog waits for the tab to be shown, then saves that file", async () => {
@@ -759,7 +759,7 @@ describe("@hilo/web-ui — Zone 4 inspector (editor, tabs, file tree)", () => {
     // shown again and keeps its own unsaved edit.
     expect(saved).toEqual(["one.ts"]);
     expect(root.querySelector('[aria-label="Close one.ts"]')).toBeNull();
-    expect(stores.zone4.getState().activeDocumentId).toBe("two.ts");
+    expect(stores.inspectorStore.getState().activeDocumentId).toBe("two.ts");
     expect(stores.isDocumentUnsaved("two.ts")).toBe(true);
   });
 });

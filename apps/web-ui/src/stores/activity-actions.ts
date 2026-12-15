@@ -27,15 +27,15 @@ const SECTION_BY_DIGIT: Record<string, ActivityBarSection> = {
 
 /** Zone 1 (activity bar, persona, panel visibility, zoom) and the Zone 4 tab selector. */
 export function createActivityActions(ctx: StoreContext): ActivityActions {
-  const { zone1, zone3, zone4, documents } = ctx;
+  const { activityStore, sessionsStore, inspectorStore, documents } = ctx;
 
   const setActivitySection = (section: ActivityBarSection): void => {
     if (section === "debug") {
-      const activeDocId = zone4.getState().activeDocumentId;
+      const activeDocId = inspectorStore.getState().activeDocumentId;
       const activeContent = documents.get(activeDocId)?.content ?? "";
       ctx.bundle().refreshAstAndImpactedTests(activeDocId, activeContent);
     }
-    zone1.setState((prev) => ({
+    activityStore.setState((prev) => ({
       ...prev,
       activeSection: section,
       sidebarOpen: true,
@@ -65,8 +65,9 @@ export function createActivityActions(ctx: StoreContext): ActivityActions {
      * 3. Changing persona never alters execution permissions (`permissionsLevel: "standard-enforced"`).
      */
     setPersona(persona: CockpitPersonaMode, duringActiveTask = false): void {
-      const hasRunningTask = duringActiveTask || zone3.getState().activeRunningAgentChatId !== null;
-      zone1.setState((prev) => ({
+      const hasRunningTask =
+        duringActiveTask || sessionsStore.getState().activeRunningAgentChatId !== null;
+      activityStore.setState((prev) => ({
         ...prev,
         activePersona: persona,
         // Never hide sidebar automatically during a task; keep open if already open or in Develop mode
@@ -77,14 +78,14 @@ export function createActivityActions(ctx: StoreContext): ActivityActions {
     },
 
     toggleSidebar(open?: boolean): void {
-      zone1.setState((prev) => ({
+      activityStore.setState((prev) => ({
         ...prev,
         sidebarOpen: open ?? !prev.sidebarOpen,
       }));
     },
 
     toggleInspector(open?: boolean): void {
-      zone1.setState((prev) => ({
+      activityStore.setState((prev) => ({
         ...prev,
         inspectorOpen: open ?? !prev.inspectorOpen,
       }));
@@ -92,14 +93,14 @@ export function createActivityActions(ctx: StoreContext): ActivityActions {
 
     setUiZoomPercent(zoomPercent: number): void {
       const clamped = Math.min(200, Math.max(50, Math.round(zoomPercent)));
-      zone1.setState((prev) => ({
+      activityStore.setState((prev) => ({
         ...prev,
         uiZoomPercent: clamped,
       }));
     },
 
     setInspectorTab(tab: InspectorTab): void {
-      zone4.setState((prev) => ({
+      inspectorStore.setState((prev) => ({
         ...prev,
         activeInspectorTab: tab,
       }));

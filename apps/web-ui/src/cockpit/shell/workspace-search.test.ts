@@ -48,7 +48,7 @@ describe("Workspace search", () => {
     });
     root.querySelector<HTMLButtonElement>('button[data-section="search"]')?.click();
     expect(root.querySelector<HTMLDialogElement>(".hilo-search-dialog")?.open).toBe(true);
-    expect(stores.zone1.getState().activeSection).toBe("sessions");
+    expect(stores.activityStore.getState().activeSection).toBe("sessions");
     expect(
       [...root.querySelectorAll(".hilo-search-suggestion")].map((row) => row.textContent),
     ).toEqual(["New session", "Open project…", "Recent session", "#1 Login UI"]);
@@ -88,7 +88,7 @@ describe("Workspace search", () => {
     pending.get("old")?.([hit("src/old.ts")]);
     await Promise.resolve();
 
-    const shown = stores.zone2.getState();
+    const shown = stores.sidebarStore.getState();
     expect(shown.searchQuery).toBe("new");
     expect(shown.searchResults.map((result) => result.filePath)).toEqual(["src/new.ts"]);
 
@@ -98,8 +98,8 @@ describe("Workspace search", () => {
     expect(openWorkspace).toHaveBeenCalledOnce();
     expect(root.querySelector<HTMLDialogElement>(".hilo-search-dialog")?.open).toBe(false);
     root.querySelector<HTMLButtonElement>('button[data-section="search"]')?.click();
-    const sessionCount = stores.zone3.getState().chats.length;
+    const sessionCount = stores.sessionsStore.getState().chats.length;
     root.querySelector<HTMLButtonElement>(".hilo-search-suggestion")?.click();
-    expect(stores.zone3.getState().chats).toHaveLength(sessionCount + 1);
+    expect(stores.sessionsStore.getState().chats).toHaveLength(sessionCount + 1);
   });
 });

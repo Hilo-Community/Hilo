@@ -7,16 +7,16 @@ import { IncrementalMarkdownCache } from "../ui/stream-renderer.js";
 import type { DocumentBuffers } from "./documents.js";
 import { ACTIVITY_BAR_SECTIONS } from "./types.js";
 import type {
+  ActivityState,
   CockpitChatMessage,
   CockpitChatTab,
   CockpitStoreOptions,
-  Zone1ActivityState,
-  Zone2SidebarState,
-  Zone3MultiChatState,
-  Zone4InspectorState,
+  InspectorState,
+  SessionsState,
+  SidebarState,
 } from "./types.js";
 
-/** The four zone stores and the document buffers, seeded from the options. */
+/** The functional stores and the document buffers, seeded from the options. */
 export function createInitialStores(options?: CockpitStoreOptions) {
   const initialPersona = options?.initialPersona ?? "Develop";
   const loadedAt = Date.now();
@@ -76,7 +76,7 @@ export function createInitialStores(options?: CockpitStoreOptions) {
     initialFileTree,
   );
 
-  const zone1 = new AtomicStore<Zone1ActivityState>({
+  const activityStore = new AtomicStore<ActivityState>({
     // A cache written by an older version may name a section that no longer exists.
     activeSection:
       options?.initialActiveSection && ACTIVITY_BAR_SECTIONS.includes(options.initialActiveSection)
@@ -91,7 +91,7 @@ export function createInitialStores(options?: CockpitStoreOptions) {
     permissionsLevel: "standard-enforced",
   });
 
-  const zone2 = new AtomicStore<Zone2SidebarState>({
+  const sidebarStore = new AtomicStore<SidebarState>({
     sessions: initialChats
       .filter((c) => c.kind === "agent")
       .map((c) => ({
@@ -141,7 +141,7 @@ export function createInitialStores(options?: CockpitStoreOptions) {
     initialLogs[chat.chatId] = [];
   }
 
-  const zone3 = new AtomicStore<Zone3MultiChatState>({
+  const sessionsStore = new AtomicStore<SessionsState>({
     activeChatId: initialChatId,
     chats: initialChats,
     messagesByChatId: initialMessages,
@@ -150,7 +150,7 @@ export function createInitialStores(options?: CockpitStoreOptions) {
     sequentialAgentQueue: [],
   });
 
-  const zone4 = new AtomicStore<Zone4InspectorState>({
+  const inspectorStore = new AtomicStore<InspectorState>({
     activeInspectorTab: options?.initialInspectorTab ?? "code-diff",
     syncedChatId: initialChatId,
     activeDocumentId: initialDocId,
@@ -161,5 +161,5 @@ export function createInitialStores(options?: CockpitStoreOptions) {
     recoveredFromWal: options?.initialRecoveredFromWal ?? false,
   });
 
-  return { zone1, zone2, zone3, zone4, documents, initialChats };
+  return { activityStore, sidebarStore, sessionsStore, inspectorStore, documents, initialChats };
 }

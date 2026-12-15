@@ -74,7 +74,7 @@ describe("closing the window with unsaved changes", () => {
   it("asks over the whole window (the right panel starts closed), counting the files", async () => {
     const { root, stores, controller, overlay, choose, edit } = setup();
     stores.setProjectPath("/projects/a");
-    expect(stores.zone1.getState().inspectorOpen).toBe(false);
+    expect(stores.activityStore.getState().inspectorOpen).toBe(false);
     await edit("a.ts");
     await edit("b.ts");
     const pending = controller.confirmClose();

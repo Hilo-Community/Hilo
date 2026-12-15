@@ -89,7 +89,7 @@ function bootDesktopApp(host: HTMLElement): () => void {
     : null;
   const persistSession = () => {
     if (!desktop) return;
-    const state = desktop.stores.zone3.getState();
+    const state = desktop.stores.sessionsStore.getState();
     const payload = Array.from(desktop.exportSessionCacheBinary(!nativeHistory));
     const write = sessionWrite.then(async () => {
       await nativeHistory?.save(state);

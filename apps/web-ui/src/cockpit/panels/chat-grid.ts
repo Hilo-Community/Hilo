@@ -1,6 +1,4 @@
-import type { FileChange } from "../../agent/changes-view.js";
-import { AgentPanel, type ChatNote } from "../../agent/panel.js";
-import type { AgentHost, AgentState } from "../../agent/store.js";
+import type { ChatNote } from "../../agent/panel.js";
 import { type LayoutNode, panel, panelIds, reconcileLayout } from "../../layout/layout-tree.js";
 import { SPINNER_ICON } from "../../settings/agent-marks.js";
 import type { AgentRegistryHost, InstalledAgent } from "../../settings/agent-registry.js";
@@ -16,19 +14,13 @@ import {
   resolveGroupLayout,
   resolveGroupMaximized,
 } from "../../stores/index.js";
-import { type AgentBadgeInputs, nextAgentBadge } from "../../stores/session-status.js";
 import { SETTINGS_ICON } from "../../theme/icons.js";
-import { ChatComposer, type NativeChatHost } from "../../ui/chat-composer.js";
+import type { NativeChatHost } from "../../ui/chat-composer.js";
 import { ChatScroll } from "../../ui/chat-scroll.js";
 import { reconcile } from "../../ui/dom-utils.js";
 import { attachMarquee } from "../../ui/marquee.js";
-import { IncrementalMarkdownCache, renderChatMessage } from "../../ui/stream-renderer.js";
+import { renderChatMessage } from "../../ui/stream-renderer.js";
 import { UI_STRINGS, uiText } from "../../ui/ui-strings.js";
-import {
-  type TerminalHost,
-  TerminalPane,
-  type TerminalViewFactory,
-} from "../terminal/terminal-pane.js";
 import { type HeaderTabSpec, HeaderTabs } from "./header-tabs.js";
 import {
   type LayoutHandleHost,
@@ -45,16 +37,12 @@ import {
   settingsShortcutLabel,
   shortcutLabel,
 } from "./panel-shortcuts.js";
+import {
+  type AgentPanelServices,
+  SessionPanels,
+  type SessionTerminalServices,
+} from "./session-panels.js";
 import { sessionIcon, sessionStatusDot, sessionTitle } from "./session-presentation.js";
-
-/** The part of an agent panel's state its sidebar/tab badge follows. */
-function badgeInputs(state: AgentState): AgentBadgeInputs {
-  return {
-    busy: state.busy,
-    pendingPermissions: state.permissions.length,
-    error: state.error,
-  };
-}
 
 /** The icon of a session's header tab: the terminal glyph, the Codex mark, or its state glyph. */
 function tabIcon(chat: CockpitChatTab, stateGlyph: string): { svg: string } | { text: string } {
@@ -63,11 +51,8 @@ function tabIcon(chat: CockpitChatTab, stateGlyph: string): { svg: string } | { 
   return { text: stateGlyph };
 }
 
-/** What shells need: the host that starts them and the emulator that draws them. */
-export interface ChatGridTerminals {
-  readonly host: TerminalHost;
-  readonly createView: TerminalViewFactory;
-}
+// Keep the public host options type compatible; the session owner defines its contract.
+export type { SessionTerminalServices as ChatGridTerminals } from "./session-panels.js";
 
 /** An entry of a panel's menu; `id` when a keyboard shortcut also runs it. */
 type PanelMenuAction = SidebarMenuAction & { readonly id?: PanelShortcutAction };
@@ -89,20 +74,6 @@ interface ChatCellNodes {
   readonly kind: "agent" | "terminal";
 }
 
-/**
- * Zone 3: a header tab per session of the active group, and the panels of that group arranged
- * by its layout tree (any number of panels). Tabs and cells are keyed (by group and chat id) and updated in
- * place, so token streaming does not rebuild anything. The split containers are only rebuilt
- * when the shape of the layout changes; a resize just updates the sizes.
- */
-/** A chat without an agent: its messages, composer and status in one pane. */
-interface NativePane {
-  wrapper: HTMLElement;
-  composer: ChatComposer;
-  status: HTMLElement;
-  requestId: string | undefined;
-}
-
 interface Transcript {
   scroll: ChatScroll;
   rows: Map<string, { message: CockpitChatMessage; element: HTMLElement }>;
@@ -111,6 +82,12 @@ interface Transcript {
 
 const TIP_INTERVAL_MS = 8000;
 
+/**
+ * Session workspace: a header tab per session of the active group, and the panels of that group arranged
+ * by its layout tree (any number of panels). Tabs and cells are keyed (by group and chat id) and updated in
+ * place, so token streaming does not rebuild anything. The split containers are only rebuilt
+ * when the shape of the layout changes; a resize just updates the sizes.
+ */
 export class ChatGrid {
   readonly element: HTMLElement;
   private readonly grid: HTMLElement;
@@ -137,14 +114,9 @@ export class ChatGrid {
   private actionsKey = "";
   private readonly resizeObserver: ResizeObserver | null;
   private readonly transcripts = new Map<string, Transcript>();
-  /** One pane per terminal session, alive for as long as the session exists (any group). */
-  private readonly panes = new Map<string, TerminalPane>();
-  private readonly agentPanes = new Map<string, AgentPanel>();
-  private readonly nativePanes = new Map<string, NativePane>();
+  private readonly sessionPanels: SessionPanels;
   private readonly newPanelMenu: NewPanelMenu;
-  private readonly restoredChats: Set<string>;
   private readonly stopOpenRequests: (() => void) | undefined;
-  private readonly stopNativeStatusChanges: (() => void) | undefined;
   private readonly stopPanelShortcuts: () => void;
   private focusedTerminalId: string | null = null;
   /** Moves a panel by its header. */
@@ -156,12 +128,8 @@ export class ChatGrid {
     doc: Document,
     private readonly stores: CockpitStoreBundle,
     header: HTMLElement,
-    private readonly terminals: ChatGridTerminals | null = null,
-    private readonly agents: {
-      host: AgentHost;
-      openLocation: (path: string, line: number) => Promise<void>;
-      openReview?: (chatId: string, changes: readonly FileChange[]) => boolean;
-    } | null = null,
+    private readonly terminals: SessionTerminalServices | null = null,
+    private readonly agents: AgentPanelServices | null = null,
     private readonly settings?: {
       select(): void;
       selectAgents?(): void;
@@ -173,22 +141,17 @@ export class ChatGrid {
     private readonly openProject?: () => void,
     private readonly nativeChat?: NativeChatHost,
   ) {
-    this.restoredChats = new Set(
-      stores.zone3
-        .getState()
-        .chats.filter((chat) => chat.kind === "agent" && chat.agentId)
-        .map((chat) => chat.chatId),
+    this.sessionPanels = new SessionPanels(
+      doc,
+      stores,
+      terminals,
+      agents,
+      nativeChat,
+      settings,
+      (chatId) => this.transcripts.get(chatId)?.scroll.startTurn(),
     );
     this.newPanelMenu = new NewPanelMenu(doc, registry);
     this.stopOpenRequests = registry?.onOpenRequested?.((agent) => this.openAgent(agent));
-    this.stopNativeStatusChanges = nativeChat?.onStatusChanged?.(() => {
-      for (const pane of this.nativePanes.values()) {
-        if (!pane.requestId) {
-          pane.status.replaceChildren();
-          pane.status.hidden = true;
-        }
-      }
-    });
     const onPanelShortcut = (event: KeyboardEvent) => this.runPanelShortcut(event);
     doc.addEventListener("keydown", onPanelShortcut);
     this.stopPanelShortcuts = () => doc.removeEventListener("keydown", onPanelShortcut);
@@ -357,11 +320,11 @@ export class ChatGrid {
 
   /** Enables the buttons that create or close panels depending on room and running agents. */
   private updateActions(force = false): void {
-    const z3 = this.stores.zone3.getState();
+    const sessionsState = this.stores.sessionsStore.getState();
     const { navigation } = this.stores;
     const nav = navigation.getState();
     const area = this.stores.getPanelArea();
-    const key = `${nav.activeGroupId}|${this.layoutShape}|${z3.chats.length}|${area?.widthPx}x${area?.heightPx}|${z3.activeRunningAgentChatId}|${z3.sequentialAgentQueue.join(",")}|${this.maximizedId}`;
+    const key = `${nav.activeGroupId}|${this.layoutShape}|${sessionsState.chats.length}|${area?.widthPx}x${area?.heightPx}|${sessionsState.activeRunningAgentChatId}|${sessionsState.sequentialAgentQueue.join(",")}|${this.maximizedId}`;
     if (!force && key === this.actionsKey) return;
     this.actionsKey = key;
     const noRoom = UI_STRINGS.chat.noRoom;
@@ -402,15 +365,17 @@ export class ChatGrid {
   }
 
   async flushTranscripts(): Promise<void> {
-    await Promise.all(Array.from(this.agentPanes.values(), (pane) => pane.flushTranscript()));
+    await Promise.all(
+      Array.from(this.sessionPanels.agentsById.values(), (pane) => pane.flushTranscript()),
+    );
   }
 
   /** Attaches a note to the next message of the specified chat, or the active chat if omitted. */
   attachToAgent(
     note: ChatNote,
-    chatId = this.stores.zone3.getState().activeChatId,
+    chatId = this.stores.sessionsStore.getState().activeChatId,
   ): (() => void) | null {
-    return this.agentPanes.get(chatId)?.attachNote(note) ?? null;
+    return this.sessionPanels.agentsById.get(chatId)?.attachNote(note) ?? null;
   }
 
   destroy(): void {
@@ -419,13 +384,8 @@ export class ChatGrid {
     this.resizeObserver?.disconnect();
     this.newPanelMenu.destroy();
     this.stopOpenRequests?.();
-    this.stopNativeStatusChanges?.();
     this.stopPanelShortcuts();
-    for (const pane of this.panes.values()) pane.destroy();
-    this.panes.clear();
-    for (const pane of this.agentPanes.values()) pane.destroy();
-    this.agentPanes.clear();
-    for (const id of this.nativePanes.keys()) this.removeNativePane(id);
+    this.sessionPanels.destroy();
     for (const { scroll } of this.transcripts.values()) scroll.destroy();
     this.transcripts.clear();
     this.tabs.destroy();
@@ -433,31 +393,15 @@ export class ChatGrid {
 
   /** One header tab per session of the active group; selecting one focuses its panel. */
   private updateTabs(): void {
-    const z3 = this.stores.zone3.getState();
+    const sessionsState = this.stores.sessionsStore.getState();
     const navigation = this.stores.navigation.getState();
     const activeGroup = navigation.groups.find((group) => group.id === navigation.activeGroupId);
-    const chatsById = new Map(z3.chats.map((chat) => [chat.chatId, chat]));
-    for (const id of this.nativePanes.keys()) {
-      if (!chatsById.has(id)) this.removeNativePane(id);
-    }
+    const chatsById = new Map(sessionsState.chats.map((chat) => [chat.chatId, chat]));
+    this.sessionPanels.reconcile(sessionsState.chats);
     for (const [id, { scroll }] of this.transcripts) {
       if (!chatsById.has(id)) {
         scroll.destroy();
         this.transcripts.delete(id);
-      }
-    }
-    for (const id of this.restoredChats) {
-      if (chatsById.has(id)) continue;
-      this.restoredChats.delete(id);
-      if (!this.agentPanes.has(id))
-        void this.agents?.host.transcripts?.remove(id).catch(() => undefined);
-    }
-    for (const [id, pane] of this.agentPanes) {
-      if (!chatsById.has(id)) {
-        // The session was closed: its saved conversation goes with it.
-        pane.discard();
-        pane.destroy();
-        this.agentPanes.delete(id);
       }
     }
     const chats = (activeGroup?.chatIds ?? [])
@@ -472,7 +416,7 @@ export class ChatGrid {
         title: chat.kind === "terminal" ? title : `${title} · ${chat.modelName}`,
         icon: tabIcon(chat, token.icon),
         statusDot: sessionStatusDot(chat),
-        selected: !this.settingsActive && chat.chatId === z3.activeChatId,
+        selected: !this.settingsActive && chat.chatId === sessionsState.activeChatId,
         closable: this.canCloseSession(chat.chatId),
         data: { validationState: chat.validationState },
       };
@@ -500,7 +444,7 @@ export class ChatGrid {
       return { ...entry, id, ...(hint ? { hint } : {}) };
     };
     const actions: PanelMenuAction[] = [];
-    const pane = this.agentPanes.get(chatId);
+    const pane = this.sessionPanels.agentsById.get(chatId);
     if (pane) {
       actions.push(keyed("reload", { label: text.reloadAgent, run: () => pane.reload() }));
       if (pane.canSignOut())
@@ -534,7 +478,7 @@ export class ChatGrid {
   /** A panel shortcut acts on the active panel, as its menu entry would. */
   private runPanelShortcut(event: KeyboardEvent): void {
     const id = panelShortcutAction(this.element.ownerDocument, event);
-    const chatId = this.stores.zone3.getState().activeChatId;
+    const chatId = this.stores.sessionsStore.getState().activeChatId;
     if (!id || !chatId) return;
     const entry = this.panelActions(chatId).find((action) => action.id === id);
     if (!entry || entry.disabled) return;
@@ -543,23 +487,26 @@ export class ChatGrid {
   }
 
   private closePanel(chatId: string): void {
-    const chat = this.stores.zone3.getState().chats.find((item) => item.chatId === chatId);
+    const chat = this.stores.sessionsStore.getState().chats.find((item) => item.chatId === chatId);
     if (chat?.kind === "agent" && chat.agentId) this.stores.hideChatPanel(chatId);
     else this.stores.closeChat(chatId);
   }
 
   /** A session with a running or queued agent cannot be closed. */
   private canCloseSession(chatId: string): boolean {
-    const z3 = this.stores.zone3.getState();
-    return !(z3.activeRunningAgentChatId === chatId || z3.sequentialAgentQueue.includes(chatId));
+    const sessionsState = this.stores.sessionsStore.getState();
+    return !(
+      sessionsState.activeRunningAgentChatId === chatId ||
+      sessionsState.sequentialAgentQueue.includes(chatId)
+    );
   }
 
   private updateGrid(): void {
-    const z3 = this.stores.zone3.getState();
+    const sessionsState = this.stores.sessionsStore.getState();
     const navigation = this.stores.navigation.getState();
     const activeGroup = navigation.groups.find((group) => group.id === navigation.activeGroupId);
     const chatsById = new Map(
-      z3.chats
+      sessionsState.chats
         .filter((chat) => chat.kind === "terminal" || !chat.panelHidden)
         .map((chat) => [chat.chatId, chat]),
     );
@@ -572,13 +519,6 @@ export class ChatGrid {
       );
     }
 
-    // A shell ends with its session, wherever the session was shown.
-    for (const [id, pane] of this.panes) {
-      if (!chatsById.has(id)) {
-        pane.destroy();
-        this.panes.delete(id);
-      }
-    }
     this.shownLayout = layout;
     this.shownGroupId = activeGroup?.id ?? null;
     const maximized = activeGroup ? resolveGroupMaximized(activeGroup) : null;
@@ -594,7 +534,7 @@ export class ChatGrid {
     }
     for (const id of shownIds) {
       const chat = chatsById.get(id);
-      if (chat) this.updateCell(chat, z3.activeChatId === id);
+      if (chat) this.updateCell(chat, sessionsState.activeChatId === id);
     }
 
     // A session shown alone is the whole layout; the other panels stay out of the page (their
@@ -603,31 +543,36 @@ export class ChatGrid {
     const shape = layoutShape(displayed);
     if (this.layoutRoot?.isConnected && shape === this.layoutShape) {
       applySizes(displayed, this.layoutRoot, true);
-      this.startVisibleTerminals(z3.activeChatId);
+      this.startVisibleTerminals(sessionsState.activeChatId);
       return;
     }
     this.layoutRoot = this.buildLayout(displayed, true, []);
     this.layoutShape = shape;
     reconcile(this.grid, [this.layoutRoot]);
     for (const id of panelIds(displayed)) {
-      this.agentPanes.get(id)?.restoreScroll();
+      this.sessionPanels.agentsById.get(id)?.restoreScroll();
       this.transcripts.get(id)?.scroll.restore();
     }
-    this.startVisibleTerminals(z3.activeChatId);
+    this.startVisibleTerminals(sessionsState.activeChatId);
   }
 
   /** Starts the shells that are on screen and gives the keyboard to a newly selected one. */
   private startVisibleTerminals(activeChatId: string): void {
-    for (const [id, pane] of this.panes) {
+    for (const [id, pane] of this.sessionPanels.terminalsById) {
       if (!pane.element.isConnected) continue;
       void pane.ensureStarted().then(() => {
-        if (this.focusedTerminalId !== activeChatId && id === activeChatId) {
-          this.focusedTerminalId = activeChatId;
+        // Starting is asynchronous: the user may have hidden/closed the panel meanwhile.
+        if (
+          pane.element.isConnected &&
+          this.stores.sessionsStore.getState().activeChatId === id &&
+          this.focusedTerminalId !== id
+        ) {
+          this.focusedTerminalId = id;
           pane.focus();
         }
       });
     }
-    if (!this.panes.has(activeChatId)) this.focusedTerminalId = null;
+    if (!this.sessionPanels.terminalsById.has(activeChatId)) this.focusedTerminalId = null;
   }
 
   /** `path` is the child indices from the root to `node`; separators remember it. */
@@ -653,7 +598,7 @@ export class ChatGrid {
   }
 
   private updateCell(chat: CockpitChatTab, active: boolean): HTMLElement {
-    const z3 = this.stores.zone3.getState();
+    const sessionsState = this.stores.sessionsStore.getState();
     let cell = this.cells.get(chat.chatId);
     if (!cell) {
       cell = this.createCell(chat.chatId, chat.kind === "terminal" ? "terminal" : "agent");
@@ -673,23 +618,7 @@ export class ChatGrid {
       cell.titleStatusDot.innerHTML = "";
     }
     if (chat.kind === "terminal") {
-      let pane = this.panes.get(chat.chatId);
-      if (!pane && this.terminals) {
-        pane = new TerminalPane(
-          this.grid.ownerDocument,
-          this.terminals.host,
-          this.terminals.createView,
-          (running) => this.stores.setTerminalRunning(chat.chatId, running),
-          (status) =>
-            this.stores.setTerminalAgentStatus(
-              chat.chatId,
-              status.agentId,
-              status.busy,
-              status.title,
-            ),
-        );
-        this.panes.set(chat.chatId, pane);
-      }
+      const pane = this.sessionPanels.ensureTerminal(chat);
       if (pane && pane.element.parentElement !== cell.el) cell.el.append(pane.element);
       cell.el.dataset.kind = "terminal";
       cell.el.dataset.active = String(active);
@@ -700,35 +629,7 @@ export class ChatGrid {
     }
     const token = HILO_DESIGN_TOKENS[chat.validationState];
     if (this.agents && chat.agentId) {
-      let pane = this.agentPanes.get(chat.chatId);
-      if (!pane) {
-        const cwd = chat.cwd ?? this.stores.navigation.getState().projectPath;
-        pane = new AgentPanel(
-          this.grid.ownerDocument,
-          this.agents.host,
-          this.agents.openLocation,
-          { agentId: chat.agentId, name: chat.agentName ?? chat.title },
-          !this.restoredChats.has(chat.chatId),
-          undefined,
-          {
-            chatId: chat.chatId,
-            restore: this.restoredChats.has(chat.chatId),
-            ...(cwd ? { cwd } : {}),
-          },
-          (query) => this.mentionPaths(cwd, query),
-          (changes) => this.agents?.openReview?.(chat.chatId, changes) ?? false,
-        );
-        this.agentPanes.set(chat.chatId, pane);
-        pane.store.subscribe((state, prevState) => {
-          // The agent named its session: that name becomes the panel's and the sidebar's.
-          if (state.sessionTitle && state.sessionTitle !== prevState.sessionTitle)
-            this.stores.applyAgentTitle(chat.chatId, state.sessionTitle);
-          const tab = this.stores.zone3.getState().chats.find((c) => c.chatId === chat.chatId);
-          const current = tab?.kind === "agent" ? tab.statusBadge : undefined;
-          const badge = nextAgentBadge(badgeInputs(prevState), badgeInputs(state), current);
-          if (badge !== current) this.stores.setChatStatusBadge(chat.chatId, badge);
-        });
-      }
+      const pane = this.sessionPanels.ensureAgent(chat);
       if (pane.element.parentElement !== cell.el) cell.el.append(pane.element);
       cell.logs.hidden = true;
     }
@@ -750,16 +651,16 @@ export class ChatGrid {
       const transcript = this.transcript(chat.chatId);
       const thread = transcript.scroll.element;
       if (!chat.agentId && this.nativeChat) {
-        const pane = this.nativePanes.get(chat.chatId) ?? this.createNativePane(chat.chatId);
+        const pane = this.sessionPanels.ensureNative(chat.chatId);
         if (pane.wrapper.parentElement !== cell.el) cell.el.append(pane.wrapper);
         if (thread.parentElement !== pane.wrapper) pane.wrapper.prepend(thread);
-        this.updateNativeComposer(chat.chatId);
+        pane.update();
       } else if (thread.parentElement !== cell.el) {
         cell.el.insertBefore(thread, cell.logs);
       }
-      this.renderTranscript(transcript, z3.messagesByChatId[chat.chatId] ?? []);
+      this.renderTranscript(transcript, sessionsState.messagesByChatId[chat.chatId] ?? []);
     }
-    const logs = z3.terminalLogsByChatId[chat.chatId] ?? [];
+    const logs = sessionsState.terminalLogsByChatId[chat.chatId] ?? [];
     cell.logs.dataset.logCount = String(logs.length);
     cell.logs.textContent = logs.slice(-5).join("\n");
     return cell.el;
@@ -798,143 +699,6 @@ export class ChatGrid {
     transcript.scroll.rendered(prompt);
   }
 
-  private createNativePane(chatId: string) {
-    const doc = this.grid.ownerDocument;
-    const wrapper = doc.createElement("div");
-    wrapper.className = "hilo-agent-panel hilo-native-chat-composer";
-    const status = doc.createElement("div");
-    status.className = "hilo-agent-status";
-    status.setAttribute("role", "status");
-    status.hidden = true;
-    const composer = new ChatComposer(
-      doc,
-      (text) => void this.sendNativePrompt(chatId, text),
-      () => this.cancelNativePrompt(chatId),
-      (query) => this.mentionPaths(this.stores.navigation.getState().projectPath, query),
-    );
-    wrapper.append(status, composer.element);
-    const pane: NativePane = { wrapper, status, composer, requestId: undefined };
-    this.nativePanes.set(chatId, pane);
-    return pane;
-  }
-
-  private renderNativeStatusError(pane: NativePane, error: unknown): void {
-    const doc = this.grid.ownerDocument;
-    const message = error instanceof Error ? error.message : String(error);
-    const text = doc.createElement("p");
-    text.textContent = message;
-    pane.status.replaceChildren(text);
-    const needsOllamaSetup = /ollama|not found|not running|not enough memory|model/i.test(message);
-    if (needsOllamaSetup && this.settings) {
-      const openSettings = doc.createElement("button");
-      openSettings.type = "button";
-      openSettings.className = "hilo-agent-connect";
-      openSettings.dataset.action = "open-agents-settings";
-      openSettings.textContent = "Open Agents Settings";
-      openSettings.addEventListener("click", () => {
-        if (this.settings?.selectAgents) this.settings.selectAgents();
-        else this.settings?.select();
-      });
-      pane.status.append(openSettings);
-    }
-    pane.status.hidden = false;
-  }
-
-  private updateNativeComposer(chatId: string): void {
-    const pane = this.nativePanes.get(chatId);
-    if (!pane) return;
-    pane.composer.update({
-      started: Boolean(this.stores.zone3.getState().messagesByChatId[chatId]?.length),
-      busy: Boolean(pane.requestId),
-      canCancel: Boolean(pane.requestId),
-      pendingLabel: "",
-    });
-  }
-
-  private async sendNativePrompt(chatId: string, text: string): Promise<void> {
-    const pane = this.nativePanes.get(chatId);
-    const host = this.nativeChat;
-    if (!host || !pane || pane.requestId) return;
-    const requestId = crypto.randomUUID();
-    pane.requestId = requestId;
-    pane.status.replaceChildren();
-    pane.status.hidden = true;
-    this.transcripts.get(chatId)?.scroll.startTurn();
-    this.appendNativeMessage(chatId, "user", text);
-    pane.composer.clearSent(text);
-    this.updateNativeComposer(chatId);
-    const history = (this.stores.zone3.getState().messagesByChatId[chatId] ?? [])
-      .filter(
-        (item): item is typeof item & { role: "user" | "assistant" } => item.role !== "system",
-      )
-      .slice(-12)
-      .map(({ role, content }, index, items) => ({
-        role,
-        content: index === items.length - 1 ? content : content.slice(-4000),
-      }));
-    try {
-      const reply = await host.send(requestId, history);
-      if (pane.requestId === requestId && reply)
-        this.appendNativeMessage(chatId, "assistant", reply);
-    } catch (error) {
-      if (pane.requestId === requestId) {
-        this.renderNativeStatusError(pane, error);
-      }
-    } finally {
-      if (pane.requestId === requestId) {
-        pane.requestId = undefined;
-        this.updateNativeComposer(chatId);
-      }
-    }
-  }
-
-  private appendNativeMessage(chatId: string, role: "user" | "assistant", content: string): void {
-    const message = {
-      chatId,
-      messageId: crypto.randomUUID(),
-      role,
-      content,
-      streaming: false,
-      renderedHtmlBlocks: new IncrementalMarkdownCache().update(content),
-    };
-    this.stores.zone3.setState((state) => ({
-      ...state,
-      messagesByChatId: {
-        ...state.messagesByChatId,
-        [chatId]: [...(state.messagesByChatId[chatId] ?? []), message],
-      },
-    }));
-  }
-
-  private cancelNativePrompt(chatId: string): void {
-    const pane = this.nativePanes.get(chatId);
-    if (!pane?.requestId) return;
-    const requestId = pane.requestId;
-    pane.requestId = undefined;
-    this.updateNativeComposer(chatId);
-    void this.nativeChat?.cancel(requestId).catch(() => undefined);
-  }
-
-  private removeNativePane(chatId: string): void {
-    this.cancelNativePrompt(chatId);
-    const pane = this.nativePanes.get(chatId);
-    pane?.composer.destroy();
-    this.nativePanes.delete(chatId);
-  }
-
-  private mentionPaths(cwd: string, query: string): readonly string[] {
-    if (cwd !== this.stores.navigation.getState().projectPath) return [];
-    const needle = query.toLowerCase();
-    const matches: string[] = [];
-    for (const file of this.stores.zone2.getState().fileTree) {
-      if (!file.isDirectory && file.path.toLowerCase().includes(needle)) {
-        matches.push(file.path);
-        if (matches.length === 12) break;
-      }
-    }
-    return matches;
-  }
-
   private openAgent(agent: InstalledAgent): void {
     this.settings?.selectWorkspace();
     this.stores.createChat({
@@ -955,7 +719,8 @@ export class ChatGrid {
     // Working inside a panel (clicking its body, or focusing its terminal) selects it, so the
     // header tab and the active panel follow where the user is.
     const selectFromInside = () => {
-      if (this.stores.zone3.getState().activeChatId !== chatId) this.stores.selectChat(chatId);
+      if (this.stores.sessionsStore.getState().activeChatId !== chatId)
+        this.stores.selectChat(chatId);
     };
     el.addEventListener("pointerdown", selectFromInside);
     el.addEventListener("focusin", selectFromInside);

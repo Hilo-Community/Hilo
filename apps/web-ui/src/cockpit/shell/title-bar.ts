@@ -1,4 +1,4 @@
-import type { CockpitStoreBundle, Zone1ActivityState } from "../../stores/index.js";
+import type { ActivityState, CockpitStoreBundle } from "../../stores/index.js";
 import { INSPECTOR_TOGGLE_ICONS, NAV_BACK_ICON } from "../../theme/index.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 
@@ -55,7 +55,7 @@ export class TitleBar {
 
     // Pinned to the corners so they stay reachable when the side panels collapse.
     this.inspectorToggle = this.button(doc, "hilo-inspector-toggle", () => {
-      const open = !stores.zone1.getState().inspectorOpen;
+      const open = !stores.activityStore.getState().inspectorOpen;
       stores.toggleInspector(open);
       if (open) onInspectorOpened();
     });
@@ -76,7 +76,7 @@ export class TitleBar {
     );
   }
 
-  update(z1: Zone1ActivityState, gridColumns: string): void {
+  update(z1: ActivityState, gridColumns: string): void {
     this.element.style.gridTemplateColumns = gridColumns;
     // Lets the header keep its tabs clear of the corner toggles and the traffic lights.
     this.element.dataset.sidebarOpen = String(z1.sidebarOpen);
@@ -142,7 +142,7 @@ export class TitleBar {
 
   /** Nearest entry in `delta` direction whose chat still exists, or -1. */
   private findHistoryTarget(delta: -1 | 1): number {
-    const open = new Set(this.stores.zone3.getState().chats.map((chat) => chat.chatId));
+    const open = new Set(this.stores.sessionsStore.getState().chats.map((chat) => chat.chatId));
     for (let i = this.historyIndex + delta; i >= 0 && i < this.history.length; i += delta) {
       if (open.has(this.history[i] as string)) return i;
     }

@@ -21,7 +21,7 @@ export const ACTIVITY_BAR_SECTIONS: readonly ActivityBarSection[] = [
 
 export type InspectorTab = "preview" | "code-diff";
 
-export interface Zone1ActivityState {
+export interface ActivityState {
   readonly activeSection: ActivityBarSection;
   readonly activePersona: CockpitPersonaMode;
   readonly sidebarOpen: boolean;
@@ -72,7 +72,7 @@ export interface CockpitSearchResultItem {
   readonly secretsRedacted: number;
 }
 
-export interface Zone2SidebarState {
+export interface SidebarState {
   readonly sessions: readonly CockpitSessionSummary[];
   readonly fileTree: readonly CockpitFileTreeNode[];
   readonly fileTreeScrollTop: number;
@@ -144,7 +144,7 @@ export interface CockpitTerminalSession extends SessionBase {
 }
 export type CockpitChatTab = CockpitAgentSession | CockpitTerminalSession;
 
-export interface Zone3MultiChatState {
+export interface SessionsState {
   readonly activeChatId: string;
   readonly chats: readonly CockpitChatTab[];
   readonly messagesByChatId: Readonly<Record<string, readonly CockpitChatMessage[]>>;
@@ -153,7 +153,7 @@ export interface Zone3MultiChatState {
   readonly sequentialAgentQueue: readonly string[];
 }
 
-export interface Zone4InspectorState {
+export interface InspectorState {
   readonly activeInspectorTab: InspectorTab;
   readonly syncedChatId: string;
   readonly activeDocumentId: string;
@@ -221,10 +221,18 @@ export interface CockpitStoreBundle extends WorkspaceNavigationActions {
   /** Size in pixels of the area holding the panels; unknown (null) means no size limit. */
   setPanelArea(area: AreaSize | null): void;
   getPanelArea(): AreaSize | null;
-  readonly zone1: AtomicStore<Zone1ActivityState>;
-  readonly zone2: AtomicStore<Zone2SidebarState>;
-  readonly zone3: AtomicStore<Zone3MultiChatState>;
-  readonly zone4: AtomicStore<Zone4InspectorState>;
+  readonly activityStore: AtomicStore<ActivityState>;
+  readonly sidebarStore: AtomicStore<SidebarState>;
+  readonly sessionsStore: AtomicStore<SessionsState>;
+  readonly inspectorStore: AtomicStore<InspectorState>;
+  /** @deprecated Use activityStore. Same instance; retained for API compatibility. */
+  readonly zone1: AtomicStore<ActivityState>;
+  /** @deprecated Use sidebarStore. */
+  readonly zone2: AtomicStore<SidebarState>;
+  /** @deprecated Use sessionsStore. */
+  readonly zone3: AtomicStore<SessionsState>;
+  /** @deprecated Use inspectorStore. */
+  readonly zone4: AtomicStore<InspectorState>;
   setActivitySection(section: ActivityBarSection): void;
   handleActivityBarShortcut(key: string, metaOrCtrlKey: boolean): boolean;
   setPersona(persona: CockpitPersonaMode, duringActiveTask?: boolean): void;
@@ -292,3 +300,12 @@ export interface CockpitStoreOptions {
   initialUiZoomPercent?: number | undefined;
   initialRecoveredFromWal?: boolean | undefined;
 }
+
+/** @deprecated Use ActivityState. */
+export type Zone1ActivityState = ActivityState;
+/** @deprecated Use SidebarState. */
+export type Zone2SidebarState = SidebarState;
+/** @deprecated Use SessionsState. */
+export type Zone3MultiChatState = SessionsState;
+/** @deprecated Use InspectorState. */
+export type Zone4InspectorState = InspectorState;
