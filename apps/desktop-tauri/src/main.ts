@@ -1,12 +1,16 @@
 import type { InlineCompletionResponse } from "@hilo/editor-cm6";
 import type { DocumentDiagnostics, LanguageFeatureResponse } from "@hilo/protocol-types";
-import { readNotificationPreferences } from "@hilo/web-ui";
+import {
+  mountOnboardingLab,
+  readNotificationPreferences,
+  readOnboardingPreferences,
+} from "@hilo/web-ui";
 import { matchesIgnored, readCodePreferences } from "@hilo/web-ui";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { cloudHost } from "./cloud-host.js";
-import { readWorkspaceFile } from "./workspace-reader.js";
+import { cloudHost } from "./hosts/cloud-host.js";
+import { readWorkspaceFile } from "./workspace/workspace-reader.js";
 import "@hilo/web-ui/theme.css";
 import type { NativeMigrationReport, WorkspaceTrustReport } from "@hilo/web-ui";
 import {
@@ -17,17 +21,18 @@ import {
 } from "./index.js";
 import "./shell.css";
 import type { AcpEvent } from "@hilo/web-ui";
-import { createAgentFinishedAlert } from "./agent-alert.js";
-import { NativeThreadHistory } from "./native-thread-history.js";
-import { createTauriAgentHost } from "./tauri-agent-host.js";
-import { createTauriAgentRegistryHost } from "./tauri-agent-registry-host.js";
-import { TauriBinaryHostBridge } from "./tauri-binary-host-bridge.js";
-import { createTauriDebugHost } from "./tauri-debug-host.js";
-import { createTauriJudgeHost } from "./tauri-judge-host.js";
-import { createTauriTerminalHost } from "./tauri-terminal-host.js";
+import { createTauriAgentHost } from "./hosts/tauri-agent-host.js";
+import { createTauriAgentRegistryHost } from "./hosts/tauri-agent-registry-host.js";
+import { TauriBinaryHostBridge } from "./hosts/tauri-binary-host-bridge.js";
+import { createTauriDebugHost } from "./hosts/tauri-debug-host.js";
+import { createTauriJudgeHost } from "./hosts/tauri-judge-host.js";
+import { createTauriTerminalHost } from "./hosts/tauri-terminal-host.js";
+import { createAgentFinishedAlert } from "./window/agent-alert.js";
+import { NativeThreadHistory } from "./workspace/native-thread-history.js";
 
-import { mountSettingsWindow } from "./settings-window.js";
-import { watchWindowZoom } from "./window-zoom.js";
+import { mountFirstRunOnboardingWindow } from "./window/onboarding-window.js";
+import { mountSettingsWindow } from "./window/settings-window.js";
+import { watchWindowZoom } from "./window/window-zoom.js";
 
 interface NativeWorkspaceNode {
   readonly path: string;
@@ -66,6 +71,9 @@ const DOCUMENT_DIAGNOSTICS_EVENT = "hilo-document-diagnostics";
 /** Sent by the Rust side when closing or quitting was held back because of unsaved changes. */
 const CLOSE_REQUESTED_EVENT = "hilo-close-requested";
 
+/** Sent by the Rust side when the transparent first-run onboarding stage finishes. */
+const ONBOARDING_COMPLETED_EVENT = "hilo-onboarding-completed";
+
 function mapWorkspaceNodes(nodes: readonly NativeWorkspaceNode[]) {
   return nodes.map((node) => ({
     ...node,
@@ -83,6 +91,7 @@ function bootDesktopApp(host: HTMLElement): () => void {
   let sessionPersistenceTimer: number | undefined;
   let stopListeningForClose: (() => void) | undefined;
   let stopListeningForDiagnostics: (() => void) | undefined;
+  let stopListeningForOnboarding: (() => void) | undefined;
   let sessionWrite = Promise.resolve();
   const agentHost = createTauriAgentHost(invoke, () => new Channel<AcpEvent>());
   const nativeHistory = agentHost.transcripts
@@ -259,6 +268,19 @@ function bootDesktopApp(host: HTMLElement): () => void {
         if (cancelled) stopListening();
         else stopListeningForDiagnostics = stopListening;
       });
+      // Apply keymap & enabled ACP choices live in place when first-run onboarding completes (0 remounts).
+      void listen<string>(ONBOARDING_COMPLETED_EVENT, () => {
+        const prefs = readOnboardingPreferences(document);
+        if (prefs.completed) {
+          desktop?.editorView.setKeymapPreset(prefs.keymap);
+          for (const agentId of prefs.enabledAgents) {
+            void invoke("agent_registry_open_command", { agentId }).catch(() => undefined);
+          }
+        }
+      }).then((stopListening) => {
+        if (cancelled) stopListening();
+        else stopListeningForOnboarding = stopListening;
+      });
       // Flush the chat history and session cache before letting Rust close the window.
       void listen(CLOSE_REQUESTED_EVENT, async () => {
         const allowed = (await desktop?.domController?.confirmClose()) ?? true;
@@ -279,6 +301,7 @@ function bootDesktopApp(host: HTMLElement): () => void {
     if (sessionPersistenceTimer !== undefined) window.clearInterval(sessionPersistenceTimer);
     stopListeningForClose?.();
     stopListeningForDiagnostics?.();
+    stopListeningForOnboarding?.();
     if (desktop) {
       void persistSession()?.catch(() => undefined);
       desktop.destroy();
@@ -289,8 +312,13 @@ function bootDesktopApp(host: HTMLElement): () => void {
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("Missing #root desktop mount point");
 
-if (new URLSearchParams(window.location.search).get("view") === "settings") {
+const searchParams = new URLSearchParams(window.location.search);
+if (searchParams.get("view") === "settings") {
   mountSettingsWindow(rootElement);
+} else if (searchParams.get("view") === "onboarding") {
+  mountFirstRunOnboardingWindow(rootElement);
+} else if (searchParams.get("view") === "onboarding-lab" || searchParams.has("onboarding-lab")) {
+  mountOnboardingLab(rootElement);
 } else {
   watchWindowZoom();
   const host = document.createElement("div");

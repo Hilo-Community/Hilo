@@ -1,6 +1,6 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { readTerminalPreferences } from "../../state/terminal-preferences.js";
+import { readTerminalPreferences } from "../../stores/preferences/terminal-preferences.js";
 import type { TerminalView } from "./terminal-pane.js";
 
 /** xterm.js behind a terminal panel's `TerminalView`; same background as the other panels. */

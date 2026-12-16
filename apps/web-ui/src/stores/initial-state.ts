@@ -2,8 +2,8 @@ import {
   extractSymbolsHeuristically,
   inferImpactedTestsHeuristically,
 } from "../analysis/cockpit-analysis.js";
-import { AtomicStore } from "../state/atomic-store.js";
 import { IncrementalMarkdownCache } from "../ui/stream-renderer.js";
+import { AtomicStore } from "./atomic-store.js";
 import type { DocumentBuffers } from "./documents.js";
 import { ACTIVITY_BAR_SECTIONS } from "./types.js";
 import type {

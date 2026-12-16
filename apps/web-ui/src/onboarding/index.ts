@@ -5,3 +5,21 @@ export { resolveExternalIdePaths } from "./ide-paths.js";
 export { parseJsonc, sanitizeJsoncToJson } from "./jsonc.js";
 export type * from "./types.js";
 export { parseDeclarativeVsixPackage } from "./vsix-import.js";
+export {
+  type FirstRunOnboardingPreferences,
+  ONBOARDING_PREFERENCES_KEY,
+  applyOnboardingStageChoices,
+  readOnboardingPreferences,
+  saveOnboardingPreferences,
+} from "./preferences.js";
+export { mountOnboardingLab } from "./welcome-lab.js";
+export {
+  type CardSurfaceTheme,
+  type EdgeLightSpeed,
+  HiloWelcomeStage,
+  type OnboardingAgentId,
+  type OnboardingKeymapAppId,
+  type OnboardingStepId,
+  type ScreenDimLevel,
+  type WelcomeLogoStageState,
+} from "./welcome-stage.js";

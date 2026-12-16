@@ -1,5 +1,5 @@
-import { agentMark } from "../../settings/agent-marks.js";
-import type { AgentRegistryHost, InstalledAgent } from "../../settings/agent-registry.js";
+import { agentMark } from "../../settings/agents/agent-marks.js";
+import type { AgentRegistryHost, InstalledAgent } from "../../settings/agents/agent-registry.js";
 import { PLUS_ICON } from "../../sidebar/icons.js";
 import { UI_STRINGS } from "../../ui/ui-strings.js";
 import { TERMINAL_ICON } from "./panel-icons.js";

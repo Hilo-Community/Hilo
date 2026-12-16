@@ -27,11 +27,23 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(commands::window::SettingsWindow::default())
+        .manage(commands::window::OnboardingCardBounds::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
-                let _ = webview.window().show();
+                let needs_onboarding = webview
+                    .try_state::<DesktopAppState>()
+                    .is_some_and(|s| !commands::window::has_completed_onboarding(&s.app_data_dir));
+                if needs_onboarding {
+                    if let Err(error) = commands::window::spawn_onboarding_window(webview.app_handle())
+                    {
+                        tracing::warn!(%error, "Could not open onboarding stage; showing main window");
+                        let _ = webview.window().show();
+                    }
+                } else {
+                    let _ = webview.window().show();
+                }
                 let app = webview.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = commands::window::prepare_settings(&app, None).await {
@@ -138,6 +150,7 @@ pub fn run() {
             commands::agent_registry::agent_registry_install_command,
             commands::agent_registry::agent_registry_uninstall_command,
             commands::agent_registry::agent_registry_open_command,
+            commands::agent_registry::detect_local_acp_agents_command,
             commands::documents::open_document_binary_command,
             commands::documents::apply_binary_transaction_command,
             commands::documents::save_document_binary_command,
@@ -177,6 +190,8 @@ pub fn run() {
             commands::trust::revoke_workspace_trust_command,
             commands::window::open_settings_window_command,
             commands::window::settings_ready_command,
+            commands::window::report_onboarding_card_bounds_command,
+            commands::window::complete_first_run_onboarding_command,
             commands::window::report_unsaved_buffers_command,
             commands::window::register_close_handler_command,
             commands::window::confirm_exit_command

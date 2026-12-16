@@ -122,6 +122,110 @@ pub fn agent_registry_open_command(app: tauri::AppHandle, agent_id: String) -> R
         .map_err(|e| e.to_string())
 }
 
+fn is_executable_file(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub(crate) fn scan_local_acp_binaries_in_dirs(dirs: &[std::path::PathBuf]) -> Vec<String> {
+    const BINARY_MAP: &[(&str, &str)] = &[
+        ("claude", "claude-acp"),
+        ("claude-agent-acp", "claude-acp"),
+        ("codex", "codex-acp"),
+        ("codex-acp", "codex-acp"),
+        ("agy", "antigravity-acp"),
+        ("antigravity", "antigravity-acp"),
+        ("github-copilot-cli", "github-copilot-cli"),
+        ("copilot", "github-copilot-cli"),
+        ("opencode", "opencode"),
+        ("droid", "factory-droid"),
+        ("kimi", "kimi-code"),
+        ("kimi-code", "kimi-code"),
+        ("qwen", "qwen-code"),
+        ("cline", "cline"),
+        ("grok", "grok-build"),
+        ("vibe", "mistral-vibe"),
+        ("kilo", "kilo"),
+        ("kilocode", "kilo"),
+        ("kiro", "kiro"),
+        ("kiro-cli", "kiro"),
+    ];
+
+    let mut found = std::collections::BTreeSet::new();
+    for &(binary, agent_id) in BINARY_MAP {
+        for dir in dirs {
+            let candidate = dir.join(binary);
+            if is_executable_file(&candidate) {
+                found.insert(agent_id.to_string());
+                break;
+            }
+            #[cfg(windows)]
+            for ext in ["exe", "cmd", "bat"] {
+                if is_executable_file(&dir.join(format!("{binary}.{ext}"))) {
+                    found.insert(agent_id.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Detects ACP agents already installed in Hilo's registry or present as local CLI binaries.
+#[tauri::command]
+pub async fn detect_local_acp_agents_command(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut detected = std::collections::BTreeSet::new();
+
+        if let Ok(reg) = registry(&app.state::<DesktopAppState>()) {
+            if let Ok(listing) = reg.listing(false) {
+                for item in listing.installed {
+                    detected.insert(item.agent_id);
+                }
+            }
+        }
+
+        let mut search_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+
+        if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+            for rel in [
+                ".local/bin",
+                ".npm-global/bin",
+                ".opencode/bin",
+                ".cargo/bin",
+                "bin",
+            ] {
+                search_dirs.push(home.join(rel));
+            }
+        }
+        for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+            search_dirs.push(std::path::PathBuf::from(sys));
+        }
+
+        for id in scan_local_acp_binaries_in_dirs(&search_dirs) {
+            detected.insert(id);
+        }
+
+        Ok(detected.into_iter().collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +238,28 @@ mod tests {
         let second = registry(&state).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         assert!(data.path().join(REGISTRY_DIR).join("packages").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_local_acp_binaries_maps_executable_clis_to_acp_agent_ids() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for bin in ["claude", "codex", "agy"] {
+            let file = dir.path().join(bin);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            let mut perms = std::fs::metadata(&file).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&file, perms).unwrap();
+        }
+        let detected = scan_local_acp_binaries_in_dirs(&[dir.path().to_path_buf()]);
+        assert_eq!(
+            detected,
+            vec![
+                "antigravity-acp".to_string(),
+                "claude-acp".to_string(),
+                "codex-acp".to_string()
+            ]
+        );
     }
 }

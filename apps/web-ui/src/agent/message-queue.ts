@@ -1,4 +1,4 @@
-import { readAgentPreferences } from "../state/agent-preferences.js";
+import { readAgentPreferences } from "../stores/preferences/agent-preferences.js";
 import type { ChatComposer } from "../ui/chat-composer.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import type { AgentSessionConnection } from "./session-connection.js";

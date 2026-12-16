@@ -4,8 +4,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: [
-      "apps/web-ui/src/cockpit/performance.test.ts",
-      "packages/editor-cm6/src/index.test.ts",
+      "apps/web-ui/tests/cockpit/performance.test.ts",
+      "packages/editor-cm6/tests/index.test.ts",
     ],
     fileParallelism: false,
     maxWorkers: 1,

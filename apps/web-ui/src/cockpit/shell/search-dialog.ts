@@ -1,6 +1,6 @@
 import { FOLDER_ICON, PLUS_ICON } from "../../sidebar/icons.js";
-import { listProjects } from "../../state/workspace-navigation.js";
 import type { CockpitSearchResultItem, CockpitStoreBundle } from "../../stores/index.js";
+import { listProjects } from "../../stores/workspace-navigation.js";
 import { fileTreeIconSvg } from "../../theme/file-tree-icons.js";
 import { textInput } from "../../ui/text-input.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";

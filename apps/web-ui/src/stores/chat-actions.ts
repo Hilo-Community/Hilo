@@ -7,9 +7,9 @@ import {
   addPanel,
   placePanel,
 } from "../layout/layout-tree.js";
-import { resolveGroupLayout, resolveGroupMaximized } from "../state/workspace-navigation.js";
 import type { StoreContext } from "./context.js";
 import type { CockpitChatTab, CockpitStoreBundle, CreateChatOptions } from "./types.js";
+import { resolveGroupLayout, resolveGroupMaximized } from "./workspace-navigation.js";
 
 type ChatActions = Pick<
   CockpitStoreBundle,

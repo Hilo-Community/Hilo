@@ -1,0 +1,911 @@
+/* Hilo Native OS Onboarding Stage:
+   - ZERO card borders, ZERO box-shadows, ZERO blue glows.
+   - Dark OS veil gently dims only while the white logo snaps in Beat 1, then smoothly fades OUT to 0
+     as the Card opens ("al abrirse quita la sombra oscura").
+   - Top-right snake-drawn hairline outline is whisper-subtle and closes 100% around all rounded corners. */
+
+html[data-transparent-stage="true"],
+html[data-transparent-stage="true"] body,
+html[data-transparent-stage="true"] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+.hilo-edge-stage {
+  --hilo-dim-alpha: 0.46;
+
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms
+    cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hilo-edge-stage[data-exiting="true"] {
+  opacity: 0;
+  transform: scale(0.985);
+}
+
+.hilo-edge-stage[data-dim="soft"] {
+  --hilo-dim-alpha: 0.32;
+}
+.hilo-edge-stage[data-dim="medium"] {
+  --hilo-dim-alpha: 0.46;
+}
+.hilo-edge-stage[data-dim="deep"] {
+  --hilo-dim-alpha: 0.62;
+}
+
+/* Stationary two-layer atmospheric bloom:
+   - Bottom dome reaches deep rich darkness (~0.88) at the bottom of the screen
+   - Diffuses smoothly upward into a lighter ~0.36 ambient dim at the top (zero sliding edge!) */
+.hilo-screen-dimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 1;
+  will-change: opacity;
+}
+
+.hilo-dimmer-bottom-bloom {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  will-change: opacity;
+  background: radial-gradient(
+    165% 110% at 50% 105%,
+    rgba(8, 8, 10, 0.86) 0%,
+    rgba(8, 8, 10, 0.72) 28%,
+    rgba(8, 8, 10, 0.42) 56%,
+    rgba(8, 8, 10, 0.14) 80%,
+    rgba(8, 8, 10, 0) 100%
+  );
+}
+
+.hilo-dimmer-full-fill {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  will-change: opacity;
+  background: linear-gradient(
+    0deg,
+    rgba(8, 8, 10, 0.52) 0%,
+    rgba(8, 8, 10, 0.36) 55%,
+    rgba(8, 8, 10, 0.28) 100%
+  );
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-dimmer-bottom-bloom {
+  background: radial-gradient(
+    165% 110% at 50% 105%,
+    rgba(244, 244, 241, 0.88) 0%,
+    rgba(244, 244, 241, 0.72) 28%,
+    rgba(244, 244, 241, 0.42) 56%,
+    rgba(244, 244, 241, 0.14) 80%,
+    rgba(244, 244, 241, 0) 100%
+  );
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-dimmer-full-fill {
+  background: linear-gradient(
+    0deg,
+    rgba(244, 244, 241, 0.52) 0%,
+    rgba(244, 244, 241, 0.36) 55%,
+    rgba(244, 244, 241, 0.28) 100%
+  );
+}
+
+.hilo-center-logo-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Borderless, shadowless 840x530 outer rectangle */
+.hilo-opened-card {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 112px;
+  height: 92px;
+  border-radius: 24px;
+  opacity: 0;
+  overflow: hidden;
+  will-change: width, height, opacity;
+  background: #141415;
+  border: none;
+  box-shadow: none;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-opened-card {
+  background: #efefec;
+  border: none;
+  box-shadow: none;
+}
+
+/* Borderless, shadowless inner Card on the LEFT side — Editorial Welcome Stage */
+.hilo-left-inner-card {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  bottom: 10px;
+  width: 416px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #1d1d1f;
+  border: none;
+  box-shadow: none;
+  opacity: 0;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  will-change: transform, opacity;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", Inter, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-left-inner-card {
+  background: #ffffff;
+  border: none;
+  box-shadow: none;
+}
+
+.hilo-welcome-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 44px;
+}
+
+.hilo-welcome-heading {
+  font-size: 36px;
+  line-height: 1.08;
+  font-weight: 620;
+  letter-spacing: -0.034em;
+  color: #f5f5f7;
+  margin: 0;
+  opacity: 0;
+  will-change: opacity;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-welcome-heading {
+  color: #111111;
+}
+
+.hilo-welcome-body {
+  font-size: 14.5px;
+  line-height: 1.6;
+  letter-spacing: -0.008em;
+  color: rgba(255, 255, 255, 0.56);
+  margin: 0;
+  max-width: 320px;
+  opacity: 0;
+  will-change: opacity;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-welcome-body {
+  color: rgba(17, 17, 17, 0.58);
+}
+
+.hilo-welcome-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  opacity: 0;
+  will-change: opacity;
+}
+
+.hilo-welcome-start-btn {
+  height: 38px;
+  padding: 0 9px 0 15px;
+  border-radius: 9px;
+  border: none;
+  box-shadow: none;
+  background: #f5f5f7;
+  color: #111113;
+  font-size: 13.5px;
+  font-weight: 590;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease;
+}
+
+.hilo-welcome-start-btn:hover {
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
+.hilo-welcome-start-btn:active {
+  transform: scale(0.98);
+}
+
+.hilo-welcome-start-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+  pointer-events: none;
+  transform: none;
+}
+
+.hilo-welcome-enter-kbd {
+  width: 22px;
+  height: 21px;
+  border-radius: 5.5px;
+  background: rgba(17, 17, 19, 0.09);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 150ms ease;
+}
+
+.hilo-welcome-start-btn:hover .hilo-welcome-enter-kbd {
+  background: rgba(17, 17, 19, 0.14);
+}
+
+.hilo-welcome-enter-icon {
+  width: 12.5px;
+  height: 12.5px;
+  opacity: 0.86;
+  flex-shrink: 0;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-welcome-start-btn {
+  background: #111111;
+  color: #ffffff;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-welcome-start-btn:hover {
+  background: #242426;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-welcome-enter-kbd {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-welcome-start-btn:hover .hilo-welcome-enter-kbd {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Smooth transition when switching Dark / Light live on Screen 2 */
+.hilo-opened-card,
+.hilo-left-inner-card {
+  transition: background-color 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ============================================================================
+   MULTI-STEP SINGLE-FOCUS SCREENS INSIDE LEFT INNER CARD (P1 .. P5)
+   One question per step, generous whitespace, zero borders, zero shadows, monochrome.
+   ============================================================================ */
+.hilo-step-pane {
+  position: absolute;
+  inset: 0;
+  padding: 20px 26px 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms ease;
+}
+
+.hilo-step-pane[data-active="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.hilo-step-pane[data-fill-body="true"] {
+  justify-content: flex-start;
+  gap: 18px;
+}
+
+.hilo-step-pane[data-no-footer="true"] {
+  padding-bottom: 26px;
+}
+
+.hilo-step-pane[data-fill-body="true"] .hilo-s2-main {
+  flex: 1;
+  min-height: 0;
+  margin-top: 4px;
+  gap: 16px;
+}
+
+.hilo-step-footer {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.hilo-s2-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.hilo-s2-back-btn {
+  width: 41px;
+  height: 28px;
+  border-radius: 999px;
+  background: #2a2a2e;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  color: rgba(245, 245, 247, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms
+    cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hilo-s2-back-btn:hover {
+  background: #343439;
+  color: #ffffff;
+}
+
+.hilo-s2-back-btn:active {
+  transform: scale(0.96);
+}
+
+.hilo-s2-back-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-s2-back-btn {
+  background: #ecece9;
+  color: rgba(17, 17, 17, 0.88);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-s2-back-btn:hover {
+  background: #e1e1dd;
+  color: #111111;
+}
+
+.hilo-s2-step-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.18;
+}
+
+.hilo-s2-counter {
+  font-size: 11.5px;
+  font-weight: 510;
+  letter-spacing: -0.005em;
+  color: rgba(255, 255, 255, 0.46);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-s2-counter {
+  color: rgba(17, 17, 17, 0.48);
+}
+
+.hilo-s2-step-name {
+  font-size: 12.5px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  color: rgba(245, 245, 247, 0.9);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-s2-step-name {
+  color: rgba(17, 17, 17, 0.88);
+}
+
+.hilo-s2-main {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin-top: -10px;
+}
+
+.hilo-s2-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hilo-s2-title {
+  font-size: 30px;
+  line-height: 1.09;
+  font-weight: 620;
+  letter-spacing: -0.033em;
+  color: #f5f5f7;
+  margin: 0;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-s2-title {
+  color: #111111;
+}
+
+.hilo-s2-subtitle {
+  font-size: 14px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.5);
+  margin: 0;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-s2-subtitle {
+  color: rgba(17, 17, 17, 0.52);
+}
+
+/* Step 2 (Appearance ONLY): Two spacious visual theme cards */
+.hilo-theme-cards-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.hilo-theme-tile {
+  padding: 12px;
+  border-radius: 12px;
+  border: none;
+  box-shadow: none;
+  background: #252528;
+  color: rgba(255, 255, 255, 0.68);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease, transform 180ms
+    cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hilo-theme-tile:hover {
+  background: #2c2c30;
+  transform: translateY(-1px);
+}
+
+.hilo-theme-tile[data-selected="true"] {
+  background: #f5f5f7;
+  color: #111113;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-theme-tile {
+  background: #f2f2ef;
+  color: rgba(17, 17, 17, 0.66);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-theme-tile:hover {
+  background: #e9e9e5;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-theme-tile[data-selected="true"] {
+  background: #111111;
+  color: #ffffff;
+}
+
+.hilo-theme-mini {
+  height: 82px;
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.hilo-theme-mini.is-dark {
+  background: #141415;
+}
+
+.hilo-theme-mini.is-light {
+  background: #f6f6f4;
+}
+
+.hilo-mini-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hilo-mini-line {
+  height: 4px;
+  border-radius: 99px;
+}
+
+.hilo-theme-mini.is-dark .hilo-mini-line {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.hilo-theme-mini.is-dark .hilo-mini-line.strong {
+  background: rgba(255, 255, 255, 0.72);
+  width: 55%;
+}
+
+.hilo-theme-mini.is-light .hilo-mini-line {
+  background: rgba(17, 17, 17, 0.16);
+}
+
+.hilo-theme-mini.is-light .hilo-mini-line.strong {
+  background: rgba(17, 17, 17, 0.75);
+  width: 55%;
+}
+
+.hilo-theme-tile-label {
+  font-size: 13px;
+  font-weight: 590;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Steps 3, 4, 5: Spacious stacked option list (one clean question per screen) */
+.hilo-step-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.hilo-option-row {
+  min-height: 50px;
+  padding: 11px 15px;
+  border-radius: 10px;
+  border: none;
+  box-shadow: none;
+  background: #252528;
+  color: rgba(255, 255, 255, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.hilo-option-row:hover {
+  background: #2d2d31;
+  color: #ffffff;
+}
+
+.hilo-option-row[data-selected="true"] {
+  background: #f5f5f7;
+  color: #111113;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-option-row {
+  background: #f2f2ef;
+  color: rgba(17, 17, 17, 0.8);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-option-row:hover {
+  background: #e8e8e4;
+  color: #111111;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-option-row[data-selected="true"] {
+  background: #111111;
+  color: #ffffff;
+}
+
+.hilo-opt-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hilo-opt-title {
+  font-size: 13.5px;
+  font-weight: 590;
+}
+
+.hilo-opt-sub {
+  font-size: 11.5px;
+  opacity: 0.56;
+}
+
+.hilo-opt-badge {
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: -0.005em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.hilo-option-row[data-selected="true"] .hilo-opt-badge {
+  background: rgba(17, 17, 19, 0.09);
+  opacity: 0.92;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-opt-badge {
+  background: rgba(17, 17, 17, 0.065);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-option-row[data-selected="true"] .hilo-opt-badge {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+/* Unified grouped scrollable list card with clean bottom margin (all 4 corners rounded) */
+.hilo-grouped-card-shell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border-radius: 14px;
+  background: #252528;
+  border: none;
+  box-shadow: none;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-grouped-card-shell {
+  background: #f2f2ef;
+}
+
+.hilo-grouped-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 4px 0;
+}
+
+.hilo-grouped-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.hilo-grouped-row {
+  position: relative;
+  min-height: 56px;
+  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: rgba(255, 255, 255, 0.88);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-grouped-row {
+  color: rgba(17, 17, 17, 0.88);
+}
+
+/* Inset divider line that NEVER touches the left or right walls of the card */
+.hilo-grouped-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-grouped-row:not(:last-child)::after {
+  background: rgba(17, 17, 17, 0.085);
+}
+
+.hilo-set-btn {
+  height: 27px;
+  min-width: 52px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  box-shadow: none;
+  background: rgba(255, 255, 255, 0.095);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  font-weight: 580;
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 140ms ease;
+}
+
+.hilo-set-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.hilo-set-btn:active {
+  transform: scale(0.96);
+}
+
+.hilo-set-btn[data-active="true"] {
+  background: #f5f5f7;
+  color: #111113;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-set-btn {
+  background: rgba(17, 17, 17, 0.075);
+  color: rgba(17, 17, 17, 0.84);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-set-btn:hover {
+  background: rgba(17, 17, 17, 0.13);
+  color: #111111;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-set-btn[data-active="true"] {
+  background: #111111;
+  color: #ffffff;
+}
+
+/* Dynamic top & bottom scroll-edge fades in the EXACT same surface color as the card (zero black!) */
+.hilo-scroll-shadow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 44px;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.hilo-scroll-shadow[data-visible="true"] {
+  opacity: 1;
+}
+
+.hilo-scroll-shadow-top {
+  top: 0;
+  background: linear-gradient(
+    180deg,
+    #252528 0%,
+    rgba(37, 37, 40, 0.92) 34%,
+    rgba(37, 37, 40, 0) 100%
+  );
+}
+
+.hilo-scroll-shadow-bottom {
+  bottom: 0;
+  background: linear-gradient(
+    0deg,
+    #252528 0%,
+    rgba(37, 37, 40, 0.92) 34%,
+    rgba(37, 37, 40, 0) 100%
+  );
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-scroll-shadow-top {
+  background: linear-gradient(
+    180deg,
+    #f2f2ef 0%,
+    rgba(242, 242, 239, 0.92) 34%,
+    rgba(242, 242, 239, 0) 100%
+  );
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-scroll-shadow-bottom {
+  background: linear-gradient(
+    0deg,
+    #f2f2ef 0%,
+    rgba(242, 242, 239, 0.92) 34%,
+    rgba(242, 242, 239, 0) 100%
+  );
+}
+
+/* Shared Hilo 2px file-tree overlay scrollbar inside the grouped keymap card (visible ONLY on hover) */
+.hilo-grouped-card-shell > .hilo-thin-scrollbar--y {
+  top: 10px;
+  bottom: 10px;
+  right: 2px;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-grouped-card-shell .hilo-thin-scrollbar-thumb {
+  background-color: rgba(17, 17, 17, 0.28);
+}
+
+/* Official bundled ACP brand marks inside the Agents grouped card — bare icon, zero background card! */
+.hilo-acp-left-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  cursor: default;
+}
+
+.hilo-acp-brand-mark {
+  width: 18px;
+  height: 18px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hilo-acp-brand-mark svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-acp-brand-mark {
+  background: transparent;
+  color: rgba(17, 17, 17, 0.86);
+}
+
+/* Pure editorial floating tip on the right half (bottom-left), zero card, zero border */
+.hilo-right-editorial-tip {
+  position: absolute;
+  left: 458px;
+  right: 42px;
+  bottom: 32px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  will-change: opacity;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hilo-right-tip-inner {
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+  transition: opacity 780ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.hilo-right-tip-quote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 410;
+  letter-spacing: -0.008em;
+  color: rgba(245, 245, 247, 0.56);
+}
+
+.hilo-edge-stage[data-card-surface="light"] .hilo-right-tip-quote {
+  color: rgba(17, 17, 17, 0.58);
+}
+
+/* Ensure opened card allows clicking the button inside the left card while clip-stage passes clicks through */
+.hilo-opened-card {
+  pointer-events: auto;
+}
+
+.hilo-card-clip-stage {
+  pointer-events: none;
+}
+
+/* Exact 840x530 viewport matching the outer Card */
+.hilo-card-clip-stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 840px;
+  height: 530px;
+  transform: translate(-50%, -50%);
+  border-radius: 24px;
+  overflow: visible;
+  z-index: 3;
+}
+
+.hilo-card-clip-stage[data-clipped="true"] {
+  overflow: hidden;
+}
+
+.hilo-official-logo-svg {
+  width: 840px;
+  height: 530px;
+  display: block;
+  overflow: visible;
+  filter: none;
+}

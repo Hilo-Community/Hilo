@@ -1,7 +1,7 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
 import type { JudgeReviewPanel } from "../../judge/review-panel.js";
-import { UiPreferences, browserStorage } from "../../state/ui-preferences.js";
 import type { CockpitFileTreeNode, CockpitStoreBundle } from "../../stores/index.js";
+import { UiPreferences, browserStorage } from "../../stores/preferences/ui-preferences.js";
 import { fileTreeIconColor, fileTreeIconSvg } from "../../theme/file-tree-icons.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../../ui/thin-scrollbar.js";
 import { UI_STRINGS, uiText } from "../../ui/ui-strings.js";

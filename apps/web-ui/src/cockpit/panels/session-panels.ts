@@ -1,6 +1,6 @@
-import type { FileChange } from "../../agent/changes-view.js";
 import { AgentPanel } from "../../agent/panel.js";
 import type { AgentHost, AgentState } from "../../agent/store.js";
+import type { FileChange } from "../../agent/views/changes-view.js";
 import type { CockpitChatTab, CockpitStoreBundle } from "../../stores/index.js";
 import { type AgentBadgeInputs, nextAgentBadge } from "../../stores/session-status.js";
 import type { NativeChatHost } from "../../ui/chat-composer.js";

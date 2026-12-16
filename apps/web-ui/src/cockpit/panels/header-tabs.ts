@@ -1,4 +1,4 @@
-import { SPINNER_ICON } from "../../settings/agent-marks.js";
+import { SPINNER_ICON } from "../../settings/agents/agent-marks.js";
 import { reconcile } from "../../ui/dom-utils.js";
 import { attachHeaderScroll } from "./header-scroll.js";
 

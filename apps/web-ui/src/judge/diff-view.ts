@@ -1,5 +1,5 @@
-import { type CodePart, highlightedDiffSource } from "../agent/diff-highlighting.js";
-import { type DiffLine, diffLines } from "../agent/diff.js";
+import { type CodePart, highlightedDiffSource } from "../agent/diff/diff-highlighting.js";
+import { type DiffLine, diffLines } from "../agent/diff/diff.js";
 import { JUDGE_STRINGS } from "./strings.js";
 
 /** One file of a review as the reader compares it: the text it replaces and the proposed text. */

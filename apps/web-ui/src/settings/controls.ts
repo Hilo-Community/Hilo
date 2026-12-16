@@ -1,5 +1,5 @@
 import { textInput } from "../ui/text-input.js";
-import { SEARCH_ICON } from "./agent-marks.js";
+import { SEARCH_ICON } from "./agents/agent-marks.js";
 import { focusMenuItem, openSettingsMenu } from "./menu.js";
 /** The controls shared by the Settings pages: cards of rows, switches and menu pickers. */
 const CHECK =

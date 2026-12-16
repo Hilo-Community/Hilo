@@ -1,10 +1,10 @@
 import type { ConfidenceLevel, ExcerptFreshness, HiloValidationState } from "@hilo/protocol-types";
 import type { AreaSize, SplitDirection, SplitPosition } from "../layout/layout-tree.js";
-import type { AtomicStore } from "../state/atomic-store.js";
+import type { AtomicStore } from "./atomic-store.js";
 import type {
   WorkspaceNavigationActions,
   WorkspaceNavigationState,
-} from "../state/workspace-navigation.js";
+} from "./workspace-navigation.js";
 
 export type CockpitPersonaMode = "Create" | "Learn" | "Develop" | "Infrastructure" | "Data";
 

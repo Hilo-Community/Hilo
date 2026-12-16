@@ -12,6 +12,162 @@ use crate::state::DesktopAppState;
 
 /// Event sent to the UI when a close or quit is waiting for it to save its state.
 pub(crate) const CLOSE_REQUESTED_EVENT: &str = "hilo-close-requested";
+/// Event sent to the main window when first-run onboarding finishes.
+pub(crate) const ONBOARDING_COMPLETED_EVENT: &str = "hilo-onboarding-completed";
+const ONBOARDING_MARKER_FILE: &str = "onboarding_completed.json";
+
+pub(crate) fn has_completed_onboarding(app_data_dir: &std::path::Path) -> bool {
+    app_data_dir.join(ONBOARDING_MARKER_FILE).is_file()
+}
+
+pub(crate) fn mark_onboarding_completed(
+    app_data_dir: &std::path::Path,
+    preferences_json: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
+    let payload = if preferences_json.trim().is_empty() {
+        "{\"completed\":true}\n"
+    } else {
+        preferences_json
+    };
+    let tmp_path = app_data_dir.join("onboarding_completed.json.tmp");
+    let final_path = app_data_dir.join(ONBOARDING_MARKER_FILE);
+    {
+        let mut file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        file.write_all(payload.as_bytes())
+            .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+pub(crate) struct OnboardingCardBounds(std::sync::Mutex<Option<(f64, f64, f64, f64)>>);
+
+/// Spawns the transparent, borderless full-screen first-run onboarding overlay window.
+pub(crate) fn spawn_onboarding_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("onboarding") {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.available_monitors().ok()?.into_iter().next());
+
+    let (width, height, pos_x, pos_y) = if let Some(m) = monitor {
+        let scale = m.scale_factor();
+        let size = m.size().to_logical::<f64>(scale);
+        let pos = m.position().to_logical::<f64>(scale);
+        (size.width, size.height, pos.x, pos.y)
+    } else {
+        (1440.0, 900.0, 0.0, 0.0)
+    };
+
+    if let Some(bounds_state) = app.try_state::<OnboardingCardBounds>() {
+        if let Ok(mut slot) = bounds_state.0.lock() {
+            *slot = Some(((width - 840.0) / 2.0, (height - 530.0) / 2.0, 840.0, 530.0));
+        }
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        "onboarding",
+        WebviewUrl::App("index.html?view=onboarding".into()),
+    )
+    .title("Welcome to Hilo")
+    .inner_size(width, height)
+    .position(pos_x, pos_y)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .visible(true)
+    .focused(true)
+    .build()
+    .map_err(|error| error.to_string())?;
+
+    let _ = window.set_ignore_cursor_events(false);
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut currently_ignoring = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(55)).await;
+            let Some(win) = app_handle.get_webview_window("onboarding") else {
+                break;
+            };
+            let rect = app_handle
+                .try_state::<OnboardingCardBounds>()
+                .and_then(|s| s.0.lock().ok().and_then(|g| *g));
+            let Some((rx, ry, rw, rh)) = rect else {
+                continue;
+            };
+            let (Ok(cursor), Ok(win_pos), Ok(scale)) = (
+                win.cursor_position(),
+                win.inner_position(),
+                win.scale_factor(),
+            ) else {
+                continue;
+            };
+            let local_x = (cursor.x - f64::from(win_pos.x)) / scale;
+            let local_y = (cursor.y - f64::from(win_pos.y)) / scale;
+            let pad = 10.0;
+            let inside_card = local_x >= rx - pad
+                && local_x <= rx + rw + pad
+                && local_y >= ry - pad
+                && local_y <= ry + rh + pad;
+            let should_ignore = !inside_card;
+            if should_ignore != currently_ignoring
+                && win.set_ignore_cursor_events(should_ignore).is_ok()
+            {
+                currently_ignoring = should_ignore;
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn report_onboarding_card_bounds_command(
+    bounds: State<'_, OnboardingCardBounds>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) {
+    if width > 0.0 && height > 0.0 {
+        if let Ok(mut slot) = bounds.0.lock() {
+            *slot = Some((x, y, width, height));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn complete_first_run_onboarding_command(
+    app: AppHandle,
+    state: State<'_, DesktopAppState>,
+    preferences_json: String,
+) -> Result<(), String> {
+    mark_onboarding_completed(&state.app_data_dir, &preferences_json)?;
+    let _ = app.emit_to("main", ONBOARDING_COMPLETED_EVENT, &preferences_json);
+
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+    if let Some(onboarding) = app.get_webview_window("onboarding") {
+        let _ = onboarding.destroy();
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub fn report_unsaved_buffers_command(state: State<'_, DesktopAppState>, count: usize) {
@@ -173,5 +329,13 @@ mod tests {
         // "Don't save": the UI confirms the exit, which must not be held back again.
         state.exit_confirmed.store(true, Ordering::SeqCst);
         assert!(!state.close_needs_confirmation());
+    }
+
+    #[test]
+    fn onboarding_completion_marker_persists_inside_app_data_dir() {
+        let data = tempfile::tempdir().unwrap();
+        assert!(!has_completed_onboarding(data.path()));
+        mark_onboarding_completed(data.path(), "{\"completed\":true,\"theme\":\"dark\"}").unwrap();
+        assert!(has_completed_onboarding(data.path()));
     }
 }

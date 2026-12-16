@@ -1,7 +1,7 @@
 import type { HiloEditorView } from "@hilo/editor-cm6";
 import { HILO_STATE_META } from "@hilo/protocol-types";
-import type { FileChange } from "../agent/changes-view.js";
 import type { ChatNote } from "../agent/panel.js";
+import type { FileChange } from "../agent/views/changes-view.js";
 import { type AcceptOutcome, JudgeReviewPanel, type LineNote } from "./review-panel.js";
 import { JUDGE_STRINGS } from "./strings.js";
 import type { JudgeEvent, JudgeHost, JudgeReview } from "./types.js";

@@ -14,7 +14,7 @@
     "icons": "pnpm --filter @hilo/desktop-tauri icons",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.tests.json --noEmit",
     "test": "pnpm -r test",
     "test:lot017": "bash scripts/test-lot017.sh",
     "fetch:js-debug": "node scripts/fetch-js-debug.mjs",
