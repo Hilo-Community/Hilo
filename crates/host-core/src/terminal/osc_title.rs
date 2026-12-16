@@ -1,14 +1,24 @@
-//! The window title a program in the terminal last set through `OSC 0` / `OSC 2`
-//! (`ESC ] 0 ; <title> BEL`, or terminated by `ESC \`).
+//! The window title (`OSC 0` / `OSC 2`) and structured program status (`OSC 7501`) a program in
+//! the terminal last set (`ESC ] <code > ; <payload> BEL`, or terminated by `ESC \`).
 //!
-//! A title is state, not scrollback: the last one written *is* the current one, however long ago
-//! it was written. That makes it a far better busy/idle signal than text on screen for a TUI that
-//! only re-sends the cells that change — Codex, for instance, sets its title from its own
-//! "task running" flag (a braille spinner frame while it works, a bare project name once it's
-//! done), independently of what its status line happens to be painting at that moment.
+//! Both are state, not scrollback: the last one written *is* the current one, however long ago it
+//! was written. That makes them far better busy/idle and title signals than text on screen for a
+//! TUI that only re-sends the cells that change:
+//! - Codex sets its `OSC 0` / `OSC 2` title from its own task-running flag (a braille spinner
+//!   frame while it works, `[ ! ] Action Required` while blocked, and a bare project/session title
+//!   once it's done).
+//! - Antigravity CLI (`agy`, when `AGY_CLI_OSC7501=on`) emits `OSC 7501` (`key=value` pairs
+//!   joined by `:`), reporting `state=working|blocked|done|idle|error|clear` and Base64-encoded
+//!   `title=<base64>` whenever the conversation has a title.
 
-/// Titles are short; anything longer is treated as garbage and ignored rather than buffered.
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::Engine as _;
+
+/// Window titles are short; anything longer is treated as garbage and ignored rather than buffered.
 const MAX_TITLE_BYTES: usize = 1024;
+/// `OSC 7501` carries Base64-encoded `title=` (up to 192 UTF-8 bytes) and `msg=` (up to 2048 UTF-8
+/// bytes) alongside `state=`, `id=`, `kind=`, `progress=` and `app=`.
+const MAX_PROGRAM_STATUS_BYTES: usize = 4096;
 
 /// What a title says about the program that set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +76,84 @@ pub(super) fn conversation_title<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PayloadKind {
+    Ignore,
+    Title,
+    ProgramStatus,
+}
+
+impl PayloadKind {
+    fn max_bytes(self) -> usize {
+        match self {
+            Self::Ignore => 0,
+            Self::Title => MAX_TITLE_BYTES,
+            Self::ProgramStatus => MAX_PROGRAM_STATUS_BYTES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgramState {
+    Working,
+    Blocked,
+    Done,
+    Idle,
+    Error,
+    Clear,
+}
+
+struct ParsedProgramStatus {
+    state: ProgramState,
+    title: Option<String>,
+}
+
+fn decode_osc7501_base64_text(encoded: &str) -> Option<String> {
+    let trimmed = encoded.trim_end_matches('=');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = STANDARD_NO_PAD.decode(trimmed).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let clean = text.trim();
+    (!clean.is_empty() && !clean.chars().any(char::is_control)).then(|| clean.to_owned())
+}
+
+fn parse_program_status(payload: &[u8]) -> Option<ParsedProgramStatus> {
+    let text = std::str::from_utf8(payload).ok()?;
+    if text == "?" {
+        return None;
+    }
+    let mut state = None;
+    let mut title = None;
+    for field in text.split(':') {
+        let Some((key, value)) = field.split_once('=') else {
+            continue;
+        };
+        match key {
+            "state" => {
+                state = Some(match value {
+                    "working" => ProgramState::Working,
+                    "blocked" => ProgramState::Blocked,
+                    "done" => ProgramState::Done,
+                    "idle" => ProgramState::Idle,
+                    "error" => ProgramState::Error,
+                    "clear" => ProgramState::Clear,
+                    _ => return None,
+                });
+            }
+            "title" => {
+                title = decode_osc7501_base64_text(value);
+            }
+            _ => {}
+        }
+    }
+    Some(ParsedProgramStatus {
+        state: state?,
+        title,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Ground,
     Escape,
@@ -75,11 +163,11 @@ enum State {
         has_digits: bool,
     },
     Payload {
-        is_title: bool,
+        kind: PayloadKind,
     },
     /// Saw `ESC` inside a payload: `\` completes it (ST), anything else cancels it.
     PayloadEscape {
-        is_title: bool,
+        kind: PayloadKind,
     },
 }
 
@@ -91,6 +179,9 @@ pub(super) struct TitleTracker {
     overflowed: bool,
     latest: Option<String>,
     activity_seen: bool,
+    program_status_seen: bool,
+    program_turn_active: bool,
+    program_title: Option<String>,
 }
 
 impl Default for TitleTracker {
@@ -101,6 +192,9 @@ impl Default for TitleTracker {
             overflowed: false,
             latest: None,
             activity_seen: false,
+            program_status_seen: false,
+            program_turn_active: false,
+            program_title: None,
         }
     }
 }
@@ -124,8 +218,23 @@ impl TitleTracker {
         self.activity_seen
     }
 
-    /// Forgets the previous program's title, e.g. once it has exited, so the next one starts
-    /// from nothing.
+    /// Busy state reported over `OSC 7501` (`None` before any `OSC 7501` status packet).
+    ///
+    /// `state=working` starts/continues an active turn (`Some(true)`); a mid-turn `state=blocked`
+    /// (waiting on a tool permission or user question) keeps the turn active until `done`, `idle`,
+    /// `error` or `clear`, while a startup `state=blocked` (sign-in or folder-trust prompt before
+    /// any turn ran) stays idle (`Some(false)`).
+    pub(super) fn program_busy(&self) -> Option<bool> {
+        self.program_status_seen.then_some(self.program_turn_active)
+    }
+
+    /// Conversation title last reported in `OSC 7501`'s `title=<base64>` field, if any.
+    pub(super) fn program_title(&self) -> Option<&str> {
+        self.program_title.as_deref()
+    }
+
+    /// Forgets the previous program's title and `OSC 7501` status, e.g. once it has exited, so
+    /// the next one starts from nothing.
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
@@ -159,34 +268,40 @@ impl TitleTracker {
                 b';' => {
                     self.payload.clear();
                     self.overflowed = false;
-                    State::Payload {
-                        is_title: has_digits && (number == 0 || number == 2),
-                    }
+                    let kind = match number {
+                        0 | 2 if has_digits => PayloadKind::Title,
+                        7501 if has_digits => PayloadKind::ProgramStatus,
+                        _ => PayloadKind::Ignore,
+                    };
+                    State::Payload { kind }
                 }
                 BEL => State::Ground,
                 ESC => State::Escape,
-                _ => State::Payload { is_title: false },
+                _ => State::Payload {
+                    kind: PayloadKind::Ignore,
+                },
             },
-            State::Payload { is_title } => match byte {
+            State::Payload { kind } => match byte {
                 BEL => {
-                    self.finish(is_title);
+                    self.finish(kind);
                     State::Ground
                 }
-                ESC => State::PayloadEscape { is_title },
+                ESC => State::PayloadEscape { kind },
                 _ => {
-                    if is_title {
-                        if self.payload.len() < MAX_TITLE_BYTES {
+                    let cap = kind.max_bytes();
+                    if cap > 0 {
+                        if self.payload.len() < cap {
                             self.payload.push(byte);
                         } else {
                             self.overflowed = true;
                         }
                     }
-                    State::Payload { is_title }
+                    State::Payload { kind }
                 }
             },
-            State::PayloadEscape { is_title } => {
+            State::PayloadEscape { kind } => {
                 if byte == b'\\' {
-                    self.finish(is_title);
+                    self.finish(kind);
                     State::Ground
                 } else {
                     // An ESC that is not ST cancels the OSC and starts a new escape sequence.
@@ -198,15 +313,44 @@ impl TitleTracker {
         };
     }
 
-    fn finish(&mut self, is_title: bool) {
-        if !is_title || self.overflowed {
+    fn finish(&mut self, kind: PayloadKind) {
+        if self.overflowed {
             return;
         }
-        let title = String::from_utf8_lossy(&self.payload).into_owned();
-        if title_activity(&title) != TitleActivity::Other {
-            self.activity_seen = true;
+        match kind {
+            PayloadKind::Ignore => {}
+            PayloadKind::Title => {
+                let title = String::from_utf8_lossy(&self.payload).into_owned();
+                if title_activity(&title) != TitleActivity::Other {
+                    self.activity_seen = true;
+                }
+                self.latest = Some(title);
+            }
+            PayloadKind::ProgramStatus => {
+                let Some(parsed) = parse_program_status(&self.payload) else {
+                    return;
+                };
+                self.program_status_seen = true;
+                match parsed.state {
+                    ProgramState::Working => {
+                        self.program_turn_active = true;
+                        self.program_title = parsed.title;
+                    }
+                    ProgramState::Blocked => {
+                        // Keep `program_turn_active` as-is: true mid-turn, false on startup prompts.
+                        self.program_title = parsed.title;
+                    }
+                    ProgramState::Done | ProgramState::Idle | ProgramState::Error => {
+                        self.program_turn_active = false;
+                        self.program_title = parsed.title;
+                    }
+                    ProgramState::Clear => {
+                        self.program_turn_active = false;
+                        self.program_title = None;
+                    }
+                }
+            }
         }
-        self.latest = Some(title);
     }
 }
 
@@ -332,5 +476,64 @@ mod tests {
         tracker.reset();
         assert!(!tracker.activity_seen());
         assert_eq!(tracker.latest(), None);
+    }
+
+    #[test]
+    fn tracks_osc_7501_turn_lifecycle_and_base64_conversation_title() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let mut tracker = TitleTracker::default();
+        assert_eq!(tracker.program_busy(), None);
+        assert_eq!(tracker.program_title(), None);
+
+        // Startup capability query (`?`) and startup folder-trust `blocked` before any turn.
+        tracker.feed(b"\x1b]7501;?\x07");
+        assert_eq!(tracker.program_busy(), None);
+        tracker.feed(b"\x1b]7501;state=blocked:kind=permission:app=agy\x07");
+        assert_eq!(tracker.program_busy(), Some(false));
+        assert_eq!(tracker.program_title(), None);
+
+        // Idle at prompt before a title is generated.
+        tracker.feed(b"\x1b]7501;state=idle:id=conv-1:app=agy\x07");
+        assert_eq!(tracker.program_busy(), Some(false));
+        assert_eq!(tracker.program_title(), None);
+
+        // Turn starts, then auto-generated UTF-8 title arrives mid-turn (split across 1-byte reads).
+        let encoded_title = STANDARD.encode("Añade una nota al README");
+        let working =
+            format!("\x1b]7501;state=working:id=conv-1:title={encoded_title}:app=agy\x07");
+        for chunk in working.as_bytes().chunks(1) {
+            tracker.feed(chunk);
+        }
+        assert_eq!(tracker.program_busy(), Some(true));
+        assert_eq!(tracker.program_title(), Some("Añade una nota al README"));
+
+        // Mid-turn tool permission prompt keeps the turn busy until the turn finishes.
+        let blocked = format!(
+            "\x1b]7501;state=blocked:id=conv-1:kind=permission:title={encoded_title}:app=agy\x1b\\"
+        );
+        tracker.feed(blocked.as_bytes());
+        assert_eq!(tracker.program_busy(), Some(true));
+        assert_eq!(tracker.program_title(), Some("Añade una nota al README"));
+
+        // Turn finishes (`done`): idle again, keeping the conversation title.
+        let done = format!("\x1b]7501;state=done:id=conv-1:title={encoded_title}:app=agy\x07");
+        tracker.feed(done.as_bytes());
+        assert_eq!(tracker.program_busy(), Some(false));
+        assert_eq!(tracker.program_title(), Some("Añade una nota al README"));
+
+        // Starting a fresh untitled conversation (`/new`) clears the previous title.
+        tracker.feed(b"\x1b]7501;state=idle:id=conv-2:app=agy\x07");
+        assert_eq!(tracker.program_busy(), Some(false));
+        assert_eq!(tracker.program_title(), None);
+
+        // `clear` and `reset` drop everything cleanly.
+        tracker.feed(done.as_bytes());
+        assert_eq!(tracker.program_title(), Some("Añade una nota al README"));
+        tracker.feed(b"\x1b]7501;state=clear\x07");
+        assert_eq!(tracker.program_busy(), Some(false));
+        assert_eq!(tracker.program_title(), None);
+        tracker.reset();
+        assert_eq!(tracker.program_busy(), None);
     }
 }
