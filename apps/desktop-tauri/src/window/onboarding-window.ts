@@ -57,19 +57,24 @@ export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => v
   stage.mount(host);
   rootElement.append(host);
 
-  // Wait 2 rAF ticks so WebKit commits a 100% transparent backing store BEFORE showing the NSWindow!
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      if (unmounted) return;
-      void invoke("onboarding_stage_ready_command")
-        .catch(() => undefined)
-        .finally(() => {
+  // Use setTimeout (never suspended on hidden macOS WKWebViews, unlike requestAnimationFrame!)
+  // so `onboarding_stage_ready_command` reveals the already-transparent NSWindow immediately,
+  // then start Beat 0 choreography on the next visible frame.
+  let started = false;
+  const startTimer = window.setTimeout(() => {
+    if (unmounted) return;
+    void invoke("onboarding_stage_ready_command")
+      .catch(() => undefined)
+      .finally(() => {
+        if (unmounted || started) return;
+        started = true;
+        requestAnimationFrame(() => {
           if (!unmounted) {
             stage.replayAll();
           }
         });
-    });
-  });
+      });
+  }, 16);
 
   void invoke<string[]>("detect_local_acp_agents_command")
     .then((detectedIds) => {
@@ -84,6 +89,7 @@ export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => v
 
   return () => {
     unmounted = true;
+    window.clearTimeout(startTimer);
     window.clearInterval(boundsPoll);
     window.removeEventListener("resize", reportCardBounds);
     delete document.documentElement.dataset.transparentStage;

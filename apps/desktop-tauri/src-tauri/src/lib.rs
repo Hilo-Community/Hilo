@@ -29,6 +29,12 @@ pub fn run() {
         .manage(commands::window::SettingsWindow::default())
         .manage(commands::window::OnboardingCardBounds::default())
         .on_page_load(|webview, payload| {
+            if webview.label() == "onboarding"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                let _ = webview.window().show();
+                let _ = webview.window().set_focus();
+            }
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
@@ -211,6 +217,27 @@ pub fn run() {
                 // Durably flush any group-committed WAL entries before the process exits.
                 if let Ok(mut bridge) = state.bridge.lock() {
                     let _ = bridge.flush_journal();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            if let Some(onboarding) = handle.get_webview_window("onboarding") {
+                let _ = onboarding.show();
+                let _ = onboarding.unminimize();
+                let _ = onboarding.set_focus();
+            } else if let Some(main_win) = handle.get_webview_window("main") {
+                let _ = main_win.show();
+                let _ = main_win.unminimize();
+                let _ = main_win.set_focus();
+            } else {
+                let needs_onboarding = handle
+                    .try_state::<DesktopAppState>()
+                    .is_some_and(|s| !commands::window::has_completed_onboarding(&s.app_data_dir));
+                if needs_onboarding {
+                    let _ = commands::window::spawn_onboarding_window(handle);
+                } else {
+                    let _ = commands::window::spawn_main_window(handle);
                 }
             }
         }

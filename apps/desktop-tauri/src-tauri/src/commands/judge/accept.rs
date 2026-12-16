@@ -56,32 +56,113 @@ pub(crate) fn plan_accept_into(
             )
         })
         .ok_or("This file is not part of the review")?;
-    // When a terminal agent already wrote `proposed_text` directly onto disk and the editor opened
-    // that modified file from disk, `session.rope()` already matches `proposed_text`: compile from
-    // `base_text` only to recover the validated ranges, and emit a zero-edit `Apply` plan.
-    if applied_on_disk && session.text() == proposed_text {
-        let base_rope = Rope::from_str(&base_text);
-        if let Ok(mut plan) = plan_accept(&state.judge.authority, &review.change, path, &base_rope)
-        {
-            plan.base_content_hash = session.content_blake3_hash().to_string();
-            plan.changes.clear();
-            if review.invalidated {
-                for (_, state) in &mut plan.ranges {
-                    if *state == HiloValidationState::ValidatedGreen {
-                        *state = HiloValidationState::StaleOrange;
+    // When a terminal agent already wrote directly onto disk (`applied_on_disk`) and the user has
+    // zero unsaved edits in CodeMirror (`!session.has_unsaved_changes()`), never report a false
+    // user-edit conflict just because an open clean tab still cached an older snapshot or a later
+    // terminal command (e.g. formatter) updated the file on disk.
+    if applied_on_disk && !session.has_unsaved_changes() {
+        let current_text = session.text();
+        let disk_text = std::fs::read_to_string(root.join(path))
+            .ok()
+            .unwrap_or_else(|| proposed_text.clone());
+        let end_utf8 = host_core::Utf8ByteOffset::new(session.rope().len_bytes() as u32);
+        let end_utf16 = host_core::utf8_to_utf16(session.rope(), end_utf8)
+            .map_err(|error| error.to_string())?;
+        let replace_clean_buffer = |replacement: String| -> Vec<host_core::TextChange> {
+            if current_text == replacement {
+                Vec::new()
+            } else {
+                vec![host_core::TextChange {
+                    range_utf16: Utf16Span::new(host_core::Utf16CodeUnitOffset::new(0), end_utf16),
+                    range_utf8: Some(host_core::Utf8Span::new(
+                        host_core::Utf8ByteOffset::new(0),
+                        end_utf8,
+                    )),
+                    inserted_text: replacement,
+                }]
+            }
+        };
+
+        if disk_text == proposed_text {
+            let base_rope = Rope::from_str(&base_text);
+            if let Ok(mut plan) =
+                plan_accept(&state.judge.authority, &review.change, path, &base_rope)
+            {
+                plan.base_content_hash = session.content_blake3_hash().to_string();
+                plan.changes = replace_clean_buffer(proposed_text);
+                if review.invalidated {
+                    for (_, state) in &mut plan.ranges {
+                        if *state == HiloValidationState::ValidatedGreen {
+                            *state = HiloValidationState::StaleOrange;
+                        }
                     }
                 }
+                let state_after = plan
+                    .ranges
+                    .first()
+                    .map_or(HiloValidationState::ReviewYellow, |(_, state)| *state);
+                let editor_changes = plan
+                    .changes
+                    .iter()
+                    .map(|change| EditorChange {
+                        from: change.range_utf16.start.as_u32(),
+                        to: change.range_utf16.end.as_u32(),
+                        insert: change.inserted_text.clone(),
+                    })
+                    .collect();
+                let response = AcceptResponse::Apply {
+                    task_id: review.change.changeset.task_id.clone(),
+                    base_revision: session.interactive_revision(),
+                    changes: editor_changes,
+                    state: state_after,
+                };
+                inner.accepts.insert(
+                    (document_id.to_string(), session_generation),
+                    PendingAccept {
+                        review_id: review_id.to_string(),
+                        path: path.to_string(),
+                        base_revision: session.interactive_revision(),
+                        plan,
+                    },
+                );
+                return Ok(response);
             }
-            let state_after = plan
-                .ranges
-                .first()
-                .map_or(HiloValidationState::ReviewYellow, |(_, state)| *state);
+        } else {
+            // Disk moved past `proposed_text` via another external/terminal write while the editor
+            // remained clean: sync to `disk_text` and downgrade state (never grant ValidatedGreen
+            // to unverified content, per AGENTS.md Rule 4).
+            let state_after = match review.change.evidence.evidence.verdict {
+                HiloValidationState::ValidatedGreen => HiloValidationState::StaleOrange,
+                HiloValidationState::FailedRed => HiloValidationState::FailedRed,
+                _ => HiloValidationState::ReviewYellow,
+            };
+            let target_rope = Rope::from_str(&disk_text);
+            let result_content_hash = host_core::compute_rope_blake3_hex(&target_rope);
+            let changes = replace_clean_buffer(disk_text);
+            let editor_changes = changes
+                .iter()
+                .map(|change| EditorChange {
+                    from: change.range_utf16.start.as_u32(),
+                    to: change.range_utf16.end.as_u32(),
+                    insert: change.inserted_text.clone(),
+                })
+                .collect();
+            let plan = AcceptPlan {
+                file_path: path.to_string(),
+                base_content_hash: session.content_blake3_hash().to_string(),
+                changes,
+                result_content_hash,
+                ranges: Vec::new(),
+            };
             let response = AcceptResponse::Apply {
                 task_id: review.change.changeset.task_id.clone(),
                 base_revision: session.interactive_revision(),
-                changes: Vec::new(),
+                changes: editor_changes,
                 state: state_after,
             };
+            if let Some(rev) = inner.reviews.get_mut(review_id) {
+                rev.invalidated = true;
+            }
             inner.accepts.insert(
                 (document_id.to_string(), session_generation),
                 PendingAccept {

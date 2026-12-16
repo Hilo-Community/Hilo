@@ -605,3 +605,128 @@ fn conflicting_acceptance_revokes_existing_plans_and_prevents_reusing_green_evid
     apply_transaction(&setup.state, &payload(base_revision, &changes, agent())).unwrap();
     assert!(setup.state.judge.lock().unwrap().accepted_builds.is_empty());
 }
+
+#[test]
+fn terminal_applied_on_disk_review_accepts_clean_stale_tab_and_post_turn_disk_format_but_protects_unsaved_user_edits(
+) {
+    // 1. Clean open tab still holding an intermediate clean snapshot while disk has `PROPOSED`.
+    {
+        let setup = setup();
+        let root = setup.state.workspace_root().unwrap();
+        let intermediate = "// earlier clean snapshot\n";
+        std::fs::write(root.join("src/a.ts"), intermediate).unwrap();
+        setup
+            .state
+            .bridge
+            .lock()
+            .unwrap()
+            .open_document_with_editor_text_binary(
+                "src/a.ts",
+                1,
+                root.join("src/a.ts"),
+                intermediate,
+            )
+            .unwrap();
+        // Terminal agent subsequently wrote `PROPOSED` directly onto disk.
+        std::fs::write(root.join("src/a.ts"), PROPOSED).unwrap();
+        setup
+            .state
+            .judge
+            .lock()
+            .unwrap()
+            .reviews
+            .get_mut("review-1")
+            .unwrap()
+            .applied_on_disk = true;
+
+        let AcceptResponse::Apply {
+            base_revision,
+            changes,
+            state,
+            ..
+        } = plan_accept_into(&setup.state, "review-1", "src/a.ts", "src/a.ts", 1).unwrap()
+        else {
+            panic!("clean open tab must sync to disk PROPOSED without false user conflict");
+        };
+        assert_eq!(state, HiloValidationState::ValidatedGreen);
+        apply_transaction(&setup.state, &payload(base_revision, &changes, agent())).unwrap();
+        assert_eq!(text(&setup.state), PROPOSED);
+        assert!(!setup
+            .state
+            .bridge
+            .lock()
+            .unwrap()
+            .document_service()
+            .session("src/a.ts", 1)
+            .unwrap()
+            .has_unsaved_changes());
+    }
+
+    // 2. Subsequent terminal command (e.g. formatter) modified disk after `PROPOSED` was snapshotted,
+    // while the user still has zero unsaved edits: accepts cleanly as StaleOrange (never ValidatedGreen).
+    {
+        let setup = setup();
+        let root = setup.state.workspace_root().unwrap();
+        let formatted =
+            "export function add(a: number, b: number): number {\n    return b + a;\n}\n";
+        std::fs::write(root.join("src/a.ts"), formatted).unwrap();
+        setup
+            .state
+            .judge
+            .lock()
+            .unwrap()
+            .reviews
+            .get_mut("review-1")
+            .unwrap()
+            .applied_on_disk = true;
+
+        let AcceptResponse::Apply {
+            base_revision,
+            changes,
+            state,
+            ..
+        } = plan_accept_into(&setup.state, "review-1", "src/a.ts", "src/a.ts", 1).unwrap()
+        else {
+            panic!("post-turn disk format with clean editor must accept without false conflict");
+        };
+        assert_eq!(state, HiloValidationState::StaleOrange);
+        apply_transaction(&setup.state, &payload(base_revision, &changes, agent())).unwrap();
+        assert_eq!(text(&setup.state), formatted);
+        assert!(setup.state.judge.lock().unwrap().accepted_builds.is_empty());
+    }
+
+    // 3. Genuine unsaved user edit in CodeMirror (`TransactionOrigin::User`) still returns Conflict.
+    {
+        let setup = setup();
+        let root = setup.state.workspace_root().unwrap();
+        std::fs::write(root.join("src/a.ts"), PROPOSED).unwrap();
+        setup
+            .state
+            .judge
+            .lock()
+            .unwrap()
+            .reviews
+            .get_mut("review-1")
+            .unwrap()
+            .applied_on_disk = true;
+
+        let start = BASE.find("a + b").unwrap() as u32;
+        apply_transaction(
+            &setup.state,
+            &payload(
+                0,
+                &[EditorChange {
+                    from: start,
+                    to: start + 5,
+                    insert: "a + b + 0".into(),
+                }],
+                TransactionOrigin::User,
+            ),
+        )
+        .unwrap();
+
+        let response =
+            plan_accept_into(&setup.state, "review-1", "src/a.ts", "src/a.ts", 1).unwrap();
+        assert!(matches!(response, AcceptResponse::Conflict { .. }));
+    }
+}

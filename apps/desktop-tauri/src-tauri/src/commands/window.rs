@@ -120,6 +120,18 @@ pub(crate) fn spawn_onboarding_window(app: &AppHandle) -> Result<(), String> {
 
     let _ = window.set_ignore_cursor_events(false);
 
+    let app_for_show = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if let Some(win) = app_for_show
+            .get_webview_window("onboarding")
+            .filter(|w| !w.is_visible().unwrap_or(true))
+        {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
+
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut currently_ignoring = false;
