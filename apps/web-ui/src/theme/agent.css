@@ -572,6 +572,7 @@
   display: grid;
   grid-template-rows: 0fr;
   visibility: hidden;
+  overflow-anchor: none;
   transition: grid-template-rows 180ms ease, visibility 180ms;
 }
 /* A card that folds in the same update its content changed folds at once (`CardView`). */
@@ -585,6 +586,7 @@
 .hilo-agent-card-clip {
   min-height: 0;
   overflow: hidden;
+  contain: layout style;
 }
 .hilo-agent-card-body {
   border: 0;
@@ -718,13 +720,18 @@
   display: grid;
   grid-template-columns: minmax(60px, auto) minmax(0, 1fr);
   gap: 4px 12px;
+  margin: 0;
   padding: 4px 0;
 }
 .hilo-agent-arguments dt {
   color: var(--color-text-muted);
 }
 .hilo-agent-arguments dd {
+  margin: 0;
+  min-width: 0;
   font-family: var(--font-terminal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 .hilo-agent-thinking .hilo-agent-card-verb {
@@ -1824,6 +1831,7 @@
 .hilo-agent-tool > .hilo-agent-card-header > .hilo-agent-card-chevron {
   opacity: 0;
 }
+.hilo-agent-tool[data-open="true"] > .hilo-agent-card-header > .hilo-agent-card-chevron,
 .hilo-agent-tool > .hilo-agent-card-header:is(:hover, :focus-visible) > .hilo-agent-card-chevron {
   opacity: 1;
 }

@@ -199,5 +199,21 @@ describe("choosing how to sign in", () => {
       (id) => chosen.push(id),
     );
     expect(terminalCard?.querySelector("button")?.textContent).toBe("Use OpenAI API key");
+
+    const openSettings = vi.fn();
+    const apiKeyOnlyCard = authChoiceCard(
+      document,
+      "Claude Code",
+      [{ id: "api_key", name: "Anthropic API Key" }],
+      () => {},
+      { openSettings },
+    );
+    expect(apiKeyOnlyCard?.textContent).toContain("managed securely in Settings");
+    const settingsBtn = apiKeyOnlyCard?.querySelector<HTMLButtonElement>(
+      'button[data-action="open-settings"]',
+    );
+    expect(settingsBtn?.textContent).toBe("Configure API key in Settings");
+    settingsBtn?.click();
+    expect(openSettings).toHaveBeenCalledOnce();
   });
 });

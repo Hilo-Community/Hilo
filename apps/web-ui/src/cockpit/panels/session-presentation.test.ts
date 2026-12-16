@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
+import { AGENT_ICONS } from "../../settings/agent-icons.js";
 import type { CockpitTerminalSession } from "../../stores/index.js";
-import { sessionIcon, sessionStatusDot } from "./session-presentation.js";
+import { sessionIcon, sessionStatusDot, sessionTitle } from "./session-presentation.js";
 
 const terminal = (overrides: Partial<CockpitTerminalSession> = {}): CockpitTerminalSession => ({
   kind: "terminal",
@@ -37,6 +38,27 @@ describe("a terminal with a recognized agent CLI typed into it", () => {
       detectedAgentFinished: true,
     });
     expect(sessionStatusDot(finished)).toBe("done");
+  });
+
+  it("shows Antigravity's mark, default name, and OSC 7501 conversation title for agy", () => {
+    const startup = terminal({
+      title: "Terminal 4",
+      detectedAgentId: "agy",
+      detectedAgentBusy: false,
+    });
+    expect(sessionIcon(startup)).toContain("hilo-registry-mark");
+    expect(AGENT_ICONS["antigravity-acp"]).toBeDefined();
+    expect(sessionTitle(startup)).toBe("Antigravity");
+    expect(sessionStatusDot(startup)).toBeNull();
+
+    const active = terminal({
+      title: "Terminal 4",
+      detectedAgentId: "agy",
+      detectedAgentBusy: true,
+      detectedAgentTitle: "Añade soporte de Antigravity",
+    });
+    expect(sessionTitle(active)).toBe("Añade soporte de Antigravity");
+    expect(sessionStatusDot(active)).toBe("running");
   });
 
   it("falls back to the terminal icon for an unrecognized detected id", () => {

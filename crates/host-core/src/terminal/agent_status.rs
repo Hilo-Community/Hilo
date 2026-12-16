@@ -1,10 +1,12 @@
-//! Which known agent CLI (Codex, Claude Code) is a terminal's foreground job, and whether it is
-//! busy. Unix only: the foreground job comes from `tcgetpgrp`, which has no Windows equivalent.
+//! Which known agent CLI (Codex, Claude Code, Antigravity `agy`) is a terminal's foreground job,
+//! and whether it is busy. Unix only: the foreground job comes from `tcgetpgrp`, which has no
+//! Windows equivalent.
 //!
 //! A terminal hooks in at three points (see [`AgentStatusSetup`]): before its shell starts (the
-//! Claude Code hook endpoint goes into the shell's environment), on every output frame and every
-//! write ([`ObservedOutput`]), and once the shell runs (the poller thread). The poller is the only
-//! writer of the published status. The strongest available signal wins: the title the agent sets
+//! Claude Code hook endpoint and `AGY_CLI_OSC7501=on` go into the shell's environment), on every
+//! output frame and every write ([`ObservedOutput`]), and once the shell runs (the poller thread).
+//! The poller is the only writer of the published status. The strongest available signal wins:
+//! structured `OSC 7501` program status (`agy`), else the window title the agent sets
 //! ([`busy_from_title`], Codex), else its own hook and the screen ([`busy_from_hook_or_screen`],
 //! Claude Code).
 
@@ -47,6 +49,9 @@ impl AgentStatusSetup {
         command: &mut CommandBuilder,
     ) -> Option<Self> {
         let status_sink = status_sink?;
+        // Opt Hilo terminals into Antigravity CLI's structured `OSC 7501` status/title reporting
+        // without injecting synthetic probe replies into stdin.
+        command.env("AGY_CLI_OSC7501", "on");
         let registration =
             hook_server.and_then(|server| register_claude_hooks(server, workspace_root, command));
         Some(Self {
@@ -177,6 +182,7 @@ fn known_agent_binary(name: &str) -> Option<&'static str> {
     match name {
         "codex" => Some("codex"),
         "claude" => Some("claude"),
+        "agy" | "antigravity" => Some("agy"),
         _ => None,
     }
 }
@@ -376,17 +382,22 @@ fn spawn_agent_status_poller(
                     }
                     let same_process = detected == last_foreground;
                     let previously_busy = same_process && last.busy;
-                    let (title_busy, title) = {
+                    let (program_busy, title_busy, title) = {
                         let tracker = lock(&observed.title);
-                        let title = tracker
-                            .latest()
-                            .and_then(|title| osc_title::conversation_title(agent, title, project))
-                            .map(str::to_owned);
-                        (busy_from_title(&tracker), title)
+                        let title = tracker.program_title().map(str::to_owned).or_else(|| {
+                            tracker
+                                .latest()
+                                .and_then(|title| {
+                                    osc_title::conversation_title(agent, title, project)
+                                })
+                                .map(str::to_owned)
+                        });
+                        (tracker.program_busy(), busy_from_title(&tracker), title)
                     };
-                    let busy = match title_busy {
-                        Some(busy) => busy && observed.submitted.at_idle_title(),
-                        None if agent == "claude" => {
+                    let busy = match (program_busy, title_busy) {
+                        (Some(busy), _) => busy,
+                        (None, Some(busy)) => busy && observed.submitted.at_idle_title(),
+                        (None, None) if agent == "claude" => {
                             observed.submitted.line() && {
                                 let hook = claude_hooks
                                     .registration
@@ -396,8 +407,8 @@ fn spawn_agent_status_poller(
                                 busy_from_hook_or_screen(hook, signal, previously_busy)
                             }
                         }
-                        // No title activity and no other signal for this agent.
-                        None => false,
+                        // No OSC 7501 status, no title activity, and no other signal for this agent.
+                        (None, None) => false,
                     };
                     TerminalAgentStatus {
                         agent_id: Some(agent.to_string()),
@@ -432,6 +443,8 @@ mod tests {
     fn known_agent_binary_maps_only_recognized_names() {
         assert_eq!(known_agent_binary("codex"), Some("codex"));
         assert_eq!(known_agent_binary("claude"), Some("claude"));
+        assert_eq!(known_agent_binary("agy"), Some("agy"));
+        assert_eq!(known_agent_binary("antigravity"), Some("agy"));
         assert_eq!(known_agent_binary("bash"), None);
     }
 

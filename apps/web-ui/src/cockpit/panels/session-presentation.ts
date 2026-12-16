@@ -10,6 +10,7 @@ import { CODEX_ICON, TERMINAL_ICON } from "./panel-icons.js";
 const DETECTED_AGENTS = new Map([
   ["codex", { registryId: "codex-acp", name: "Codex" }],
   ["claude", { registryId: "claude-acp", name: "Claude Code" }],
+  ["agy", { registryId: "antigravity-acp", name: "Antigravity" }],
 ]);
 
 /** A terminal's automatic label follows the foreground agent until the shell returns. */

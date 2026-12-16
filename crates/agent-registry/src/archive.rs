@@ -181,12 +181,25 @@ pub fn extract(
 
 fn extract_zip(file: File, destination: &Path, budget: &mut Budget) -> Result<(), RegistryError> {
     let mut zip = zip::ZipArchive::new(file).map_err(|error| unsafe_archive(error.to_string()))?;
+    if zip.len() > budget.limits.max_entries {
+        return Err(unsafe_archive("it has too many entries"));
+    }
+    // Reject Zip Cloaking / Dual-Header Smuggling (local vs central header mismatches, overlapping
+    // entry ranges, duplicate central directory names, or unlisted local file headers) up front.
+    zip.validate_header_consistency()
+        .map_err(|error| unsafe_archive(error.to_string()))?;
     for index in 0..zip.len() {
         budget.entry()?;
         let mut entry = zip
-            .by_index(index)
+            .by_index_with_options(
+                index,
+                zip::read::ZipReadOptions::new().enforce_header_consistency(true),
+            )
             .map_err(|error| unsafe_archive(error.to_string()))?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|error| unsafe_archive(error.to_string()))?
+            .into_owned();
         let relative = safe_relative(&name)
             .ok_or_else(|| unsafe_archive(format!("the name {name:?} leaves the folder")))?;
         let mode = entry.unix_mode();
@@ -406,6 +419,73 @@ mod tests {
         let (dir, result) = unpack(&tar, Format::TarGz, Limits::default());
         assert!(reason(result).contains("twice"));
         assert_eq!(fs::read(dir.path().join("out/agent")).unwrap(), b"first");
+
+        // Normalized collision (`./agent` vs `agent`): distinct raw names in the central directory,
+        // same target path on disk — stopped by `create_new(true)` without overwriting `first`.
+        let normalized_dup = zip_with(&[("./agent", b"first", None), ("agent", b"second", None)]);
+        let (dir, result) = unpack(&normalized_dup, Format::Zip, Limits::default());
+        assert!(reason(result).contains("twice"));
+        assert_eq!(fs::read(dir.path().join("out/agent")).unwrap(), b"first");
+    }
+
+    #[test]
+    fn dual_header_zip_cloaking_and_unlisted_local_headers_are_refused() {
+        // 1. Central Directory claims "agent" while Local File Header says "../x!" (same byte
+        //    length so offsets stay aligned — classic Zip Cloaking parser differential).
+        let mut cloaked = zip_with(&[("agent", b"payload", None)]);
+        assert_eq!(&cloaked[0..4], b"PK\x03\x04");
+        assert_eq!(&cloaked[30..35], b"agent");
+        cloaked[30..35].copy_from_slice(b"../x!");
+        let (dir, result) = unpack(&cloaked, Format::Zip, Limits::default());
+        assert!(
+            result.is_err(),
+            "local/central filename mismatch must be rejected"
+        );
+        assert!(
+            fs::read_dir(dir.path().join("out"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "nothing is written when header consistency fails"
+        );
+
+        // 2. Unlisted Local File Header smuggled before a valid archive whose central directory
+        //    offsets are shifted to skip it.
+        let valid = zip_with(&[("agent", b"ok", None)]);
+        let mut smuggled = b"PK\x03\x04".to_vec();
+        let mut lfh_fixed = [0u8; 26];
+        lfh_fixed[22..24].copy_from_slice(&5u16.to_le_bytes()); // filename length = 5
+        smuggled.extend_from_slice(&lfh_fixed);
+        smuggled.extend_from_slice(b"ghost");
+        let shift = smuggled.len() as u32;
+        smuggled.extend_from_slice(&valid);
+        // Patch the Central Directory entry's relative local-header offset and EOCD's CD offset so
+        // the archive would parse cleanly without `validate_header_consistency`.
+        let cd_pos = smuggled
+            .windows(4)
+            .rposition(|w| w == b"PK\x01\x02")
+            .expect("central directory signature");
+        let old_lfh_offset =
+            u32::from_le_bytes(smuggled[cd_pos + 42..cd_pos + 46].try_into().unwrap());
+        smuggled[cd_pos + 42..cd_pos + 46].copy_from_slice(&(old_lfh_offset + shift).to_le_bytes());
+        let eocd_pos = smuggled
+            .windows(4)
+            .rposition(|w| w == b"PK\x05\x06")
+            .expect("EOCD signature");
+        let old_cd_offset =
+            u32::from_le_bytes(smuggled[eocd_pos + 16..eocd_pos + 20].try_into().unwrap());
+        smuggled[eocd_pos + 16..eocd_pos + 20]
+            .copy_from_slice(&(old_cd_offset + shift).to_le_bytes());
+
+        let (dir, result) = unpack(&smuggled, Format::Zip, Limits::default());
+        assert!(
+            result.is_err(),
+            "unlisted local file header must be rejected"
+        );
+        assert!(fs::read_dir(dir.path().join("out"))
+            .unwrap()
+            .next()
+            .is_none());
     }
 
     #[test]

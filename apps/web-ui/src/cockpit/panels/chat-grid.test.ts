@@ -77,6 +77,11 @@ describe("@hilo/web-ui — Zone 3 groups and sessions", () => {
       );
       stores.setTerminalAgentStatus(chatId, "claude", false, "Ajustar el panel");
       expect(panelTitle?.lastElementChild?.textContent).toBe("Ajustar el panel");
+      stores.setTerminalAgentStatus(chatId, "agy", true);
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Antigravity");
+      expect(panelTitle?.querySelector(".hilo-chat-cell-title-icon svg")).not.toBeNull();
+      stores.setTerminalAgentStatus(chatId, "agy", false, "Hoy es tu día de suerte");
+      expect(panelTitle?.lastElementChild?.textContent).toBe("Hoy es tu día de suerte");
       stores.renameChat(chatId, "Mi terminal");
       expect(panelTitle?.lastElementChild?.textContent).toBe("Mi terminal");
       stores.setTerminalAgentStatus(chatId, null, false);

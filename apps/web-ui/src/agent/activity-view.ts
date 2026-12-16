@@ -228,6 +228,7 @@ export function workDuration(
  */
 export class WorkGroupView {
   readonly card: CardView;
+  private wasActive = false;
   constructor(doc: Document) {
     this.card = new CardView(doc);
     // `hilo-agent-exploration` keeps the compact rows and the guide line on the left.
@@ -269,7 +270,18 @@ export class WorkGroupView {
     const compact =
       this.card.element.ownerDocument.documentElement.dataset.toolDensity === "compact";
     const autoOpen = compact ? waiting : active || waiting || running;
-    this.card.update("other", status, label, "", children.length > 0, autoOpen);
+    const instantFold = this.wasActive && !active;
+    this.wasActive = active;
+    this.card.update(
+      "other",
+      status,
+      label,
+      "",
+      children.length > 0,
+      autoOpen,
+      undefined,
+      instantFold,
+    );
     if (!active && durationMs !== undefined)
       this.card.header.title = uiText.workedFor(wholeDuration(durationMs));
     return this.card.element;

@@ -25,6 +25,12 @@ export function isWorktreePath(path: string): boolean {
   );
 }
 
+/** Strips a leading `./` prefix before checking whether a path stays inside the worktree. */
+export function cleanWorktreePath(rawPath: string): string | undefined {
+  const trimmed = rawPath.trim().replace(/^(?:\.\/)+/, "");
+  return isWorktreePath(trimmed) ? trimmed : undefined;
+}
+
 /** Compatibility for agents that describe file discovery with a read kind. */
 export function fileDiscoveryPattern(title: string): string | undefined {
   return /^(?:finding|found|find) files matching\s+(\S.*)$/i.exec(title.trim())?.[1];
@@ -64,7 +70,234 @@ export function stripTerminalEscapes(text: string): string {
     .replace(/\r(?!\n)/g, "");
 }
 export function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+const MAX_JSON_INPUT = 64 * 1024;
+const SHELL_WRAPPERS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+function parseInputRecord(rawInput: unknown): Record<string, unknown> {
+  if (typeof rawInput === "string" && rawInput.length <= MAX_JSON_INPUT) {
+    const trimmed = rawInput.trimStart();
+    if (trimmed.startsWith("{")) {
+      try {
+        return record(JSON.parse(trimmed));
+      } catch {
+        return {};
+      }
+    }
+  }
+  return record(rawInput);
+}
+
+/** Unwraps `["bash", "-lc", "cargo test"]` or argv arrays from Codex/ACP shell calls. */
+function normalizeCommandInput(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const parts: string[] = [];
+  for (const item of value.slice(0, 64)) {
+    if (typeof item !== "string") return undefined;
+    parts.push(item);
+  }
+  let offset = 0;
+  if ((parts[0]?.split("/").at(-1) ?? "") === "env") offset = 1;
+  const binary = (parts[offset]?.split("/").at(-1) ?? "").toLowerCase();
+  const flag = parts[offset + 1] ?? "";
+  if (
+    SHELL_WRAPPERS.has(binary) &&
+    /^-[a-z]*c[a-z]*$/i.test(flag) &&
+    typeof parts[offset + 2] === "string" &&
+    parts.length === offset + 3
+  ) {
+    return parts[offset + 2];
+  }
+  return parts.map((part) => (/\s/.test(part) ? `"${part.replace(/"/g, '\\"')}"` : part)).join(" ");
+}
+
+function boundedDiff(path: string, oldText: string, newText: string): FileDiff {
+  const cut = oldText.length > TOOL_DIFF_TEXT || newText.length > TOOL_DIFF_TEXT;
+  return {
+    path,
+    oldText: oldText.slice(0, TOOL_DIFF_TEXT),
+    newText: newText.slice(0, TOOL_DIFF_TEXT),
+    ...(cut ? { truncated: true } : {}),
+  };
+}
+
+/** Parses Codex `*** Begin Patch` payloads and unified diffs into bounded worktree `FileDiff`s. */
+export function parsePatchDiffs(patchText: string): { diffs: FileDiff[]; truncated: boolean } {
+  const diffs: FileDiff[] = [];
+  let truncated = false;
+  const source =
+    patchText.length > TOOL_DIFF_TEXT * 4 ? patchText.slice(0, TOOL_DIFF_TEXT * 4) : patchText;
+  if (patchText.length > source.length) truncated = true;
+  const lines = source.split(/\r?\n/);
+
+  if (
+    source.includes("*** Begin Patch") ||
+    /^\*\*\*\s+(?:Update|Add|Delete)\s+File:/m.test(source)
+  ) {
+    let currentPath: string | undefined;
+    let mode: "update" | "add" | "delete" = "update";
+    let oldLines: string[] = [];
+    let newLines: string[] = [];
+    const flush = () => {
+      if (!currentPath) return;
+      if (diffs.length >= TOOL_DIFF_FILES) {
+        truncated = true;
+        currentPath = undefined;
+        return;
+      }
+      diffs.push(boundedDiff(currentPath, oldLines.join("\n"), newLines.join("\n")));
+      currentPath = undefined;
+      oldLines = [];
+      newLines = [];
+    };
+    for (const line of lines) {
+      const header = /^\*\*\*\s+(Update|Add|Delete)\s+File:\s+(.+?)\s*$/.exec(line);
+      if (header) {
+        flush();
+        mode = (header[1]?.toLowerCase() as "update" | "add" | "delete") ?? "update";
+        currentPath = cleanWorktreePath(header[2] ?? "");
+        continue;
+      }
+      const moved = /^\*\*\*\s+Move to:\s+(.+?)\s*$/.exec(line);
+      if (moved && currentPath) {
+        currentPath = cleanWorktreePath(moved[1] ?? "") ?? currentPath;
+        continue;
+      }
+      if (line.startsWith("*** ")) {
+        if (line.startsWith("*** End Patch")) flush();
+        continue;
+      }
+      if (!currentPath || line.startsWith("@@")) continue;
+      if (mode === "add") {
+        newLines.push(line.startsWith("+") ? line.slice(1) : line);
+      } else if (mode === "delete") {
+        oldLines.push(line.startsWith("-") ? line.slice(1) : line);
+      } else if (line.startsWith("+")) {
+        newLines.push(line.slice(1));
+      } else if (line.startsWith("-")) {
+        oldLines.push(line.slice(1));
+      } else if (line.startsWith(" ")) {
+        oldLines.push(line.slice(1));
+        newLines.push(line.slice(1));
+      }
+    }
+    flush();
+    return { diffs, truncated };
+  }
+
+  if (/^(?:diff --git |---\s+\S)/m.test(source) && /^\+\+\+\s+\S/m.test(source)) {
+    let pendingOldPath: string | undefined;
+    let currentPath: string | undefined;
+    let inHunk = false;
+    let oldLines: string[] = [];
+    let newLines: string[] = [];
+    const stripGitPrefix = (raw: string): string | undefined => {
+      const token = raw.trim().split(/\t/)[0]?.trim() ?? "";
+      if (!token || token === "/dev/null") return undefined;
+      return cleanWorktreePath(token.replace(/^[ab]\//, ""));
+    };
+    const flush = () => {
+      if (!currentPath) return;
+      if (diffs.length >= TOOL_DIFF_FILES) {
+        truncated = true;
+        currentPath = undefined;
+        return;
+      }
+      diffs.push(boundedDiff(currentPath, oldLines.join("\n"), newLines.join("\n")));
+      currentPath = undefined;
+      oldLines = [];
+      newLines = [];
+      inHunk = false;
+    };
+    for (const line of lines) {
+      if (line.startsWith("diff --git ")) {
+        flush();
+        pendingOldPath = undefined;
+        continue;
+      }
+      if (line.startsWith("--- ")) {
+        flush();
+        pendingOldPath = stripGitPrefix(line.slice(4));
+        continue;
+      }
+      if (line.startsWith("+++ ")) {
+        currentPath = stripGitPrefix(line.slice(4)) ?? pendingOldPath;
+        pendingOldPath = undefined;
+        inHunk = false;
+        continue;
+      }
+      if (line.startsWith("@@")) {
+        inHunk = currentPath !== undefined;
+        continue;
+      }
+      if (!inHunk || !currentPath || line.startsWith("\\ No newline")) continue;
+      if (line.startsWith("+")) newLines.push(line.slice(1));
+      else if (line.startsWith("-")) oldLines.push(line.slice(1));
+      else if (line.startsWith(" ")) {
+        oldLines.push(line.slice(1));
+        newLines.push(line.slice(1));
+      }
+    }
+    flush();
+  }
+  return { diffs, truncated };
+}
+
+const WRITE_TOOL_NAMES = /^(?:write|write[-_]?file|create[-_]?file|overwrite[-_]?file)$/i;
+
+function structuredInputDiffs(
+  update: Record<string, unknown>,
+  input: Record<string, unknown>,
+): { diffs: FileDiff[]; truncated: boolean } {
+  const rawPath = input.file_path ?? input.filePath ?? input.path ?? input.notebook_path;
+  const path = typeof rawPath === "string" ? cleanWorktreePath(rawPath) : undefined;
+  if (path) {
+    const oldStr = input.old_string ?? input.oldString ?? input.old_text ?? input.oldText;
+    const newStr = input.new_string ?? input.newString ?? input.new_text ?? input.newText;
+    if (typeof oldStr === "string" && typeof newStr === "string") {
+      const diff = boundedDiff(path, oldStr, newStr);
+      return { diffs: [diff], truncated: diff.truncated === true };
+    }
+    if (Array.isArray(input.edits) && input.edits.length > 0) {
+      const diffs: FileDiff[] = [];
+      let truncated = input.edits.length > TOOL_DIFF_FILES;
+      for (const entry of input.edits.slice(0, TOOL_DIFF_FILES)) {
+        const item = record(entry);
+        const itemOld = item.old_string ?? item.oldString ?? item.old_text ?? item.oldText;
+        const itemNew = item.new_string ?? item.newString ?? item.new_text ?? item.newText;
+        if (typeof itemOld === "string" && typeof itemNew === "string") {
+          const diff = boundedDiff(path, itemOld, itemNew);
+          if (diff.truncated) truncated = true;
+          diffs.push(diff);
+        }
+      }
+      if (diffs.length) return { diffs, truncated };
+    }
+    const kindHint = typeof update.kind === "string" ? update.kind.trim() : "";
+    const titleHint = typeof update.title === "string" ? update.title.trim() : "";
+    if (
+      typeof input.content === "string" &&
+      oldStr === undefined &&
+      (WRITE_TOOL_NAMES.test(kindHint) || WRITE_TOOL_NAMES.test(titleHint))
+    ) {
+      const diff = boundedDiff(path, "", input.content);
+      return { diffs: [diff], truncated: diff.truncated === true };
+    }
+  }
+  const patchCandidate =
+    input.patch ??
+    input.diff ??
+    (typeof update.rawInput === "string" ? update.rawInput : undefined) ??
+    (typeof input.input === "string" ? input.input : undefined);
+  if (typeof patchCandidate === "string" && patchCandidate.length > 0) {
+    return parsePatchDiffs(patchCandidate);
+  }
+  return { diffs: [], truncated: false };
 }
 
 /** ACP tool content is a replacement snapshot; omitted fields keep the previous preview. */
@@ -74,15 +307,16 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     const pattern = fileDiscoveryPattern(update.title);
     if (pattern) details.discoveryPattern = pattern.slice(0, TOOL_INPUT_LIMIT);
   }
-  const input = record(update.rawInput);
+  const input = parseInputRecord(update.rawInput);
   const output = record(update.rawOutput);
-  const command = input.command ?? input.cmd ?? update.command;
-  if (typeof command === "string") {
+  const command = normalizeCommandInput(input.command ?? input.cmd ?? input.argv ?? update.command);
+  if (typeof command === "string" && command.length > 0) {
     details.command = command.slice(0, TOOL_INPUT_LIMIT);
     if (command.length > TOOL_INPUT_LIMIT) details.truncated = true;
   }
-  if (typeof input.description === "string" && input.description.trim())
-    details.description = input.description.trim().replace(/\s+/g, " ").slice(0, 200);
+  const rawDescription = input.description ?? input.justification ?? input.explanation;
+  if (typeof rawDescription === "string" && rawDescription.trim())
+    details.description = rawDescription.trim().replace(/\s+/g, " ").slice(0, 200);
   if (update.rawInput !== undefined) {
     let remaining = TOOL_INPUT_LIMIT;
     details.arguments = [];
@@ -102,16 +336,23 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     }
   }
   if (output.truncated === true) details.truncated = true;
-  const code = output.exitCode ?? record(output.exitStatus).exitCode ?? update.exitCode;
+  const code =
+    output.exitCode ??
+    output.exit_code ??
+    record(output.exitStatus).exitCode ??
+    record(output.exitStatus).exit_code ??
+    record(output.metadata).exit_code ??
+    update.exitCode;
   if (typeof code === "number" && Number.isSafeInteger(code)) details.exitCode = code;
   let text = "";
   let hasText = false;
   const append = (value: unknown) => {
     if (typeof value !== "string") return;
+    const clean = value.includes("\u001b") ? stripTerminalEscapes(value) : value;
     hasText = true;
     const available = Math.max(0, TOOL_OUTPUT_LIMIT - text.length);
-    if (value.length > available) details.truncated = true;
-    text += value.slice(0, available);
+    if (clean.length > available) details.truncated = true;
+    text += clean.slice(0, available);
   };
   if (Array.isArray(update.content)) {
     for (const block of update.content.slice(0, 128)) {
@@ -120,6 +361,9 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
       if (item.type === "content" && content.type === "text") {
         if (hasText) append("\n");
         append(content.text);
+      } else if (item.type === "text" && typeof item.text === "string") {
+        if (hasText) append("\n");
+        append(item.text);
       }
     }
     if (update.content.length > 128) details.truncated = true;
@@ -127,28 +371,38 @@ export function toolDetails(update: Record<string, unknown>): ToolUpdate {
     const diffs: FileDiff[] = [];
     for (const block of update.content.slice(0, 128)) {
       const item = record(block);
-      if (item.type !== "diff" || typeof item.path !== "string" || !isWorktreePath(item.path))
-        continue;
+      const path = typeof item.path === "string" ? cleanWorktreePath(item.path) : undefined;
+      if (item.type !== "diff" || !path) continue;
       if (typeof item.newText !== "string") continue;
       if (diffs.length >= TOOL_DIFF_FILES) {
         details.truncated = true;
         break;
       }
       const oldText = typeof item.oldText === "string" ? item.oldText : "";
-      const cut = oldText.length > TOOL_DIFF_TEXT || item.newText.length > TOOL_DIFF_TEXT;
-      diffs.push({
-        path: item.path,
-        oldText: oldText.slice(0, TOOL_DIFF_TEXT),
-        newText: item.newText.slice(0, TOOL_DIFF_TEXT),
-        ...(cut ? { truncated: true } : {}),
-      });
+      diffs.push(boundedDiff(path, oldText, item.newText));
     }
     if (diffs.length) details.diffs = diffs;
+  }
+  if (!details.diffs?.length) {
+    const inferred = structuredInputDiffs(update, input);
+    if (inferred.diffs.length) {
+      details.diffs = inferred.diffs;
+      if (inferred.truncated) details.truncated = true;
+    }
   }
   if (!hasText) {
     if (typeof update.rawOutput === "string") append(update.rawOutput);
     else {
-      append(output.stdout ?? output.output);
+      append(output.stdout ?? output.output ?? output.result ?? output.text);
+      if (!hasText && Array.isArray(output.content)) {
+        for (const block of output.content.slice(0, 128)) {
+          const item = record(block);
+          if (item.type === "text" && typeof item.text === "string") {
+            if (hasText) append("\n");
+            append(item.text);
+          }
+        }
+      }
       if (typeof output.stderr === "string") {
         if (hasText) append("\n");
         append(output.stderr);

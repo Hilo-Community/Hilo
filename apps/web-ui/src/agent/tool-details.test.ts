@@ -107,4 +107,142 @@ describe("bounded tool previews", () => {
       durationMs: 8000,
     });
   });
+
+  it("normalizes Codex shell argv arrays, justifications, snake_case exit codes, and ANSI output", () => {
+    const details = toolDetails({
+      rawInput: {
+        command: ["bash", "-lc", "cargo test --workspace"],
+        justification: "Run the workspace test suite",
+      },
+      rawOutput: {
+        stdout: "\u001b[31merror[E0308]\u001b[0m: mismatched types\n",
+        exit_code: 101,
+      },
+    });
+    expect(details).toMatchObject({
+      command: "cargo test --workspace",
+      description: "Run the workspace test suite",
+      output: "error[E0308]: mismatched types\n",
+      exitCode: 101,
+    });
+  });
+
+  it("synthesizes worktree-safe diffs from Codex apply_patch and unified git patches", () => {
+    const patch = [
+      "*** Begin Patch",
+      "*** Update File: ./src/app.ts",
+      "@@ -1,3 +1,3 @@",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 3;",
+      " export { a, b };",
+      "*** Add File: src/added.ts",
+      "+export const added = true;",
+      "*** Delete File: src/removed.ts",
+      "-export const removed = true;",
+      "*** Update File: ../outside.ts",
+      "@@",
+      "-secret",
+      "+leaked",
+      "*** End Patch",
+    ].join("\n");
+    const details = toolDetails({ rawInput: { patch } });
+    expect(details.diffs).toEqual([
+      {
+        path: "src/app.ts",
+        oldText: "const a = 1;\nconst b = 2;\nexport { a, b };",
+        newText: "const a = 1;\nconst b = 3;\nexport { a, b };",
+      },
+      {
+        path: "src/added.ts",
+        oldText: "",
+        newText: "export const added = true;",
+      },
+      {
+        path: "src/removed.ts",
+        oldText: "export const removed = true;",
+        newText: "",
+      },
+    ]);
+
+    const gitDiff = [
+      "diff --git a/src/lib.ts b/src/lib.ts",
+      "--- a/src/lib.ts",
+      "+++ b/src/lib.ts",
+      "@@ -1,2 +1,2 @@",
+      "-export const oldVal = 1;",
+      "+export const newVal = 2;",
+      " export const keep = true;",
+    ].join("\n");
+    expect(toolDetails({ rawInput: { diff: gitDiff } }).diffs).toEqual([
+      {
+        path: "src/lib.ts",
+        oldText: "export const oldVal = 1;\nexport const keep = true;",
+        newText: "export const newVal = 2;\nexport const keep = true;",
+      },
+    ]);
+  });
+
+  it("synthesizes diffs from Claude Code Edit, MultiEdit, and Write inputs", () => {
+    expect(
+      toolDetails({
+        rawInput: {
+          file_path: "./src/view.ts",
+          old_string: "const open = false;",
+          new_string: "const open = true;",
+        },
+      }).diffs,
+    ).toEqual([
+      {
+        path: "src/view.ts",
+        oldText: "const open = false;",
+        newText: "const open = true;",
+      },
+    ]);
+
+    expect(
+      toolDetails({
+        rawInput: {
+          file_path: "src/view.ts",
+          edits: [
+            { old_string: "a = 1", new_string: "a = 2" },
+            { old_string: "b = 1", new_string: "b = 2" },
+          ],
+        },
+      }).diffs,
+    ).toHaveLength(2);
+
+    expect(
+      toolDetails({
+        title: "Write",
+        rawInput: {
+          file_path: "src/new-file.ts",
+          content: "export const ready = true;\n",
+        },
+      }).diffs,
+    ).toEqual([
+      {
+        path: "src/new-file.ts",
+        oldText: "",
+        newText: "export const ready = true;\n",
+      },
+    ]);
+  });
+
+  it("parses JSON-string inputs and MCP CallToolResult content arrays", () => {
+    const details = toolDetails({
+      rawInput: JSON.stringify({ query: "scroll jitter", limit: 5 }),
+      rawOutput: {
+        content: [
+          { type: "text", text: "Issue #78" },
+          { type: "text", text: "Issue #80" },
+        ],
+      },
+    });
+    expect(details.arguments).toEqual([
+      ["query", "scroll jitter"],
+      ["limit", "5"],
+    ]);
+    expect(details.output).toBe("Issue #78\nIssue #80");
+  });
 });

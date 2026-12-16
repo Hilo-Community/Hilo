@@ -436,4 +436,41 @@ describe("configuring an agent account and Host-mediated keys", () => {
     expect(mutated).toHaveBeenCalledOnce();
     panel.dispose();
   });
+
+  it("renders accessible connection readiness badges and redacts secrets from verification errors", async () => {
+    const { host, savedKeys } = statefulHost();
+    const panel = new AgentAccountPanel(document, host, copilot);
+    await settle();
+
+    const readiness = () =>
+      panel.element.querySelector<HTMLElement>(".hilo-agent-account-readiness");
+    expect(readiness()?.getAttribute("aria-live")).toBe("polite");
+    expect(readiness()?.dataset.status).toBe("key-required");
+    expect(readiness()?.textContent).toContain("API key required");
+
+    // Rejected key verification error echoing a raw secret is scrubbed before entering the DOM.
+    vi.mocked(host.setKey).mockRejectedValueOnce(
+      new Error("Provider rejected Bearer sk-proj-leakedsecret1234567890"),
+    );
+    const input = panel.element.querySelector<HTMLInputElement>(
+      'input[aria-label="OpenAI API key"]',
+    );
+    if (!input) throw new Error("Missing OpenAI input");
+    input.value = "sk-proj-leakedsecret1234567890";
+    input.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste" }));
+    await settle();
+
+    const alert = panel.element.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("[REDACTED]");
+    expect(panel.element.textContent).not.toContain("sk-proj-leakedsecret1234567890");
+
+    // Once a key is saved, readiness transitions to "ready".
+    savedKeys.add("openai");
+    panel.reload();
+    await settle();
+    expect(readiness()?.dataset.status).toBe("ready");
+    expect(readiness()?.textContent).toContain("Ready");
+
+    panel.dispose();
+  });
 });

@@ -97,6 +97,10 @@ function conversation(observeEnd = false) {
       content.insertBefore(row, before ?? null);
       return row;
     },
+    setHeight(row: HTMLElement, size: number) {
+      heights.set(row, size);
+      viewport.scrollTop = top;
+    },
     resize(row: HTMLElement, size: number) {
       heights.set(row, size);
       viewport.scrollTop = top;
@@ -317,4 +321,152 @@ it("opens restored history at the end even if a prompt is waiting to be sent", (
   const newPrompt = view.row(50);
   view.thread.rendered(newPrompt);
   expect(newPrompt.getBoundingClientRect().top).toBe(88);
+});
+
+it("stabilizes scroll during busy tool-call height drops without yo-yo bounce or false pause", () => {
+  const view = conversation(true);
+  view.content.setAttribute("data-busy", "");
+  view.row(700);
+  const toolRow = view.row(300);
+  view.thread.rendered(undefined);
+  expect(view.viewport.scrollTop).toBe(600);
+
+  // Tool transitions running -> completed and folds from 300px down to 40px mid-turn.
+  view.resize(toolRow, 40);
+  expect(view.viewport.scrollTop).toBe(600);
+  expect(view.jump?.hidden).toBe(true);
+
+  // Next tool or streamed text grows into the reserved space without bouncing scrollTop.
+  const reply = view.row(120);
+  view.notifyResize();
+  expect(view.viewport.scrollTop).toBe(600);
+
+  // Once streamed content surpasses the previous floor, live following advances smoothly.
+  view.resize(reply, 360);
+  expect(view.viewport.scrollTop).toBe(700);
+
+  // If another tool folds right before turn end, ending busy releases the floor cleanly.
+  view.resize(toolRow, 28);
+  expect(view.viewport.scrollTop).toBe(700);
+  view.content.removeAttribute("data-busy");
+  view.thread.rendered(undefined);
+  expect(view.viewport.scrollTop).toBe(688);
+});
+
+it("keeps following when synchronous DOM shrinkage during render clamps scrollTop before growth", () => {
+  const view = conversation(true);
+  view.content.setAttribute("data-busy", "");
+  const workGroup = view.row(600);
+  const message = view.row(400);
+  view.thread.rendered(undefined);
+  expect(view.viewport.scrollTop).toBe(600);
+
+  // Simulate synchronous fold inside ConversationView.render clamping scrollTop to 380,
+  // followed by markdown growth in the same render pass before ChatScroll.rendered runs.
+  view.setHeight(workGroup, 380);
+  expect(view.viewport.scrollTop).toBe(381);
+  view.setHeight(message, 680);
+  view.content.dataset.clamped = "true";
+  view.thread.rendered(undefined);
+  expect(view.viewport.scrollTop).toBe(660);
+  expect(view.jump?.hidden).toBe(true);
+
+  // Subsequent streaming chunks continue following live to the bottom.
+  view.resize(message, 720);
+  expect(view.viewport.scrollTop).toBe(700);
+});
+
+it("keeps visible text below a partially scrolled-off open work group stationary when the group auto-folds", () => {
+  const view = conversation(true);
+  view.row(300);
+  const workGroup = view.row(240);
+  workGroup.dataset.open = "true";
+  const reply = view.row(500);
+  view.thread.rendered(undefined);
+  // Scroll up so workGroup header is at -100px (above viewport) and reply starts at +140px.
+  view.move(400);
+  expect(workGroup.getBoundingClientRect().top).toBe(-100);
+  expect(reply.getBoundingClientRect().top).toBe(140);
+
+  // WorkGroupView auto-folds from 240px down to 28px while reader is reading reply.
+  workGroup.dataset.open = "false";
+  view.resize(workGroup, 28);
+  expect(reply.getBoundingClientRect().top).toBe(140);
+  expect(view.viewport.scrollTop).toBe(188);
+});
+
+it("does not snap a scrolled-up reader to the bottom when a collapsing tool brings the end marker near view", () => {
+  const view = conversation(true);
+  view.row(500);
+  const collapsible = view.row(500);
+  view.thread.rendered(undefined);
+  // Reader scrolls up, then nudges slightly downward while still well above the bottom.
+  view.move(200);
+  view.move(260);
+  // Collapsing the 500px card down to 160px makes naturalEnd = 260 without user downward intent.
+  view.resize(collapsible, 160);
+  view.intersectEnd(true);
+  const later = view.row(300);
+  view.notifyResize();
+  expect(view.viewport.scrollTop).toBe(260);
+  expect(later.getBoundingClientRect().height).toBe(300);
+});
+
+it("keeps a clicked disclosure card header pinned in the viewport on expand and collapse", () => {
+  const view = conversation(true);
+  view.content.setAttribute("data-busy", "");
+  view.row(500);
+  const card = view.row(40);
+  const header = document.createElement("button");
+  header.type = "button";
+  header.setAttribute("aria-expanded", "false");
+  header.getBoundingClientRect = () => {
+    const rect = card.getBoundingClientRect();
+    return new DOMRect(0, rect.top, 300, 28);
+  };
+  card.append(header);
+  const stream = view.row(460);
+  view.thread.rendered(undefined);
+  expect(view.viewport.scrollTop).toBe(600);
+  expect(header.getBoundingClientRect().top).toBe(-100 + 0); // 500 - 600 = -100; move card into view:
+
+  // Resize stream to 260 so card sits comfortably inside the viewport at offset 100px.
+  view.content.removeAttribute("data-busy");
+  view.thread.rendered(undefined);
+  view.resize(stream, 260);
+  expect(view.viewport.scrollTop).toBe(400);
+  expect(header.getBoundingClientRect().top).toBe(100);
+
+  // User clicks header to expand card from 40px -> 220px while streaming resumes below it.
+  view.content.setAttribute("data-busy", "");
+  header.addEventListener("click", () => {
+    const next = header.getAttribute("aria-expanded") !== "true";
+    header.setAttribute("aria-expanded", String(next));
+  });
+  header.click();
+  view.resize(card, 220);
+  expect(header.getBoundingClientRect().top).toBe(100);
+  expect(view.viewport.scrollTop).toBe(400);
+
+  // Ongoing streaming below the expanded card must not yank the opened card away.
+  view.resize(stream, 420);
+  expect(header.getBoundingClientRect().top).toBe(100);
+  expect(view.viewport.scrollTop).toBe(400);
+
+  // Clicking a nested "Show less" toggle inside an open card keeps the toggle pinned when content above it shrinks.
+  const showLess = document.createElement("button");
+  showLess.type = "button";
+  showLess.setAttribute("aria-expanded", "true");
+  let innerOffset = 180;
+  showLess.getBoundingClientRect = () => {
+    const rect = card.getBoundingClientRect();
+    return new DOMRect(0, rect.top + innerOffset, 300, 24);
+  };
+  card.append(showLess);
+  expect(showLess.getBoundingClientRect().top).toBe(280);
+  showLess.click();
+  innerOffset = 40;
+  view.resize(card, 80);
+  expect(showLess.getBoundingClientRect().top).toBe(280);
+  expect(view.viewport.scrollTop).toBe(260);
 });
