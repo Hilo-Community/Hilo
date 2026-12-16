@@ -176,12 +176,24 @@ export function createPromptInput(parent: HTMLElement, options: PromptInputOptio
           },
           "&.cm-focused": { outline: "none" },
           ".cm-scroller": {
+            height: "auto",
             maxHeight: `${options.maxHeight}px`,
+            overflowX: "hidden",
             overflowY: "auto",
+            scrollbarWidth: "none",
             fontFamily: "inherit",
             lineHeight: "inherit",
           },
-          ".cm-content": { padding: "0", caretColor: "transparent" },
+          ".cm-scroller::-webkit-scrollbar": {
+            display: "none",
+            width: "0",
+            height: "0",
+          },
+          ".cm-content": {
+            padding: "0",
+            minWidth: "0",
+            caretColor: "transparent",
+          },
           ".cm-line": { padding: "0" },
           // One line, cut with an ellipsis in a narrow panel: a wrapped hint would make the
           // empty field two lines tall.

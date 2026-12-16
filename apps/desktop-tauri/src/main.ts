@@ -1,5 +1,9 @@
 import type { InlineCompletionResponse } from "@hilo/editor-cm6";
-import type { DocumentDiagnostics, LanguageFeatureResponse } from "@hilo/protocol-types";
+import {
+  CONTRACT_SCHEMA_VERSION,
+  type DocumentDiagnostics,
+  type LanguageFeatureResponse,
+} from "@hilo/protocol-types";
 import {
   mountOnboardingLab,
   readNotificationPreferences,
@@ -119,29 +123,37 @@ function bootDesktopApp(host: HTMLElement): () => void {
         const candidate = Uint8Array.from(cachedBytes);
         try {
           const snapshot = decodeWorkspaceSessionCacheBinary(candidate);
-          if (nativeHistory) {
-            const chatMessages = await nativeHistory.load(
-              snapshot.chats ?? [],
-              snapshot.chatMessages,
-            );
-            validCachedBytes = encodeWorkspaceSessionCacheBinary({ ...snapshot, chatMessages });
-          } else {
-            validCachedBytes = candidate;
-          }
-          if (snapshot.workspaceRoot && snapshot.workspaceRoot !== "/workspace/hilo") {
-            const nodes = await invoke<NativeWorkspaceNode[]>("load_workspace_command", {
-              root: snapshot.workspaceRoot,
-            }).catch(() => []);
-            restoredWorkspaceNodes = mapWorkspaceNodes(nodes);
-            if (
-              !nodes.some((node) => !node.isDirectory && node.path === snapshot.activeDocumentId)
-            ) {
-              validCachedBytes = encodeWorkspaceSessionCacheBinary({
-                ...decodeWorkspaceSessionCacheBinary(validCachedBytes),
-                activeDocumentId: "untitled:welcome.ts",
-                activeDocumentContent: "",
-                cursorUtf16Offset: 0,
-              });
+          const isLegacyDemoSnapshot =
+            snapshot.workspaceRoot === "/workspace/hilo" &&
+            !snapshot.navigation?.projectPath &&
+            snapshot.chats?.length === 1 &&
+            snapshot.chats[0]?.chatId === "chat-1" &&
+            snapshot.chats[0]?.title === "#1 Login UI";
+          if (!isLegacyDemoSnapshot) {
+            if (nativeHistory) {
+              const chatMessages = await nativeHistory.load(
+                snapshot.chats ?? [],
+                snapshot.chatMessages,
+              );
+              validCachedBytes = encodeWorkspaceSessionCacheBinary({ ...snapshot, chatMessages });
+            } else {
+              validCachedBytes = candidate;
+            }
+            if (snapshot.workspaceRoot && snapshot.workspaceRoot !== "/workspace/hilo") {
+              const nodes = await invoke<NativeWorkspaceNode[]>("load_workspace_command", {
+                root: snapshot.workspaceRoot,
+              }).catch(() => []);
+              restoredWorkspaceNodes = mapWorkspaceNodes(nodes);
+              if (
+                !nodes.some((node) => !node.isDirectory && node.path === snapshot.activeDocumentId)
+              ) {
+                validCachedBytes = encodeWorkspaceSessionCacheBinary({
+                  ...decodeWorkspaceSessionCacheBinary(validCachedBytes),
+                  activeDocumentId: "untitled:welcome.ts",
+                  activeDocumentContent: "",
+                  cursorUtf16Offset: 0,
+                });
+              }
             }
           }
         } catch {
@@ -149,11 +161,26 @@ function bootDesktopApp(host: HTMLElement): () => void {
         }
       }
       if (cancelled) return;
+      const emptyFirstRunCache = encodeWorkspaceSessionCacheBinary({
+        schemaVersion: CONTRACT_SCHEMA_VERSION,
+        workspaceRoot: "",
+        chats: [],
+        activePersona: "Develop",
+        activeActivityPanel: "sessions",
+        activeInspectorTab: "code-diff",
+        activeChatId: "",
+        activeDocumentId: "untitled:welcome.ts",
+        activeDocumentContent: "",
+        cursorUtf16Offset: 0,
+        scrollTopPx: 0,
+        uiZoomPercent: 100,
+        sidebarVisible: true,
+      });
       const ipcChannel = new TauriBinaryHostBridge();
       desktop = lazyBootDesktopCockpit({
         rootContainer: host,
         ipcChannel,
-        ...(validCachedBytes ? { cachedSessionBytes: validCachedBytes } : {}),
+        cachedSessionBytes: validCachedBytes ?? emptyFirstRunCache,
         ...(restoredWorkspaceNodes ? { initialFileTree: restoredWorkspaceNodes } : {}),
         openWorkspace: async () => {
           const selected = await open({ directory: true, multiple: false });

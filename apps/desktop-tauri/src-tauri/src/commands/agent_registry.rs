@@ -122,21 +122,19 @@ pub fn agent_registry_open_command(app: tauri::AppHandle, agent_id: String) -> R
         .map_err(|e| e.to_string())
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &std::path::Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file()
+        && path
+            .metadata()
             .map(|m| m.permissions().mode() & 0o111 != 0)
             .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &std::path::Path) -> bool {
+    path.is_file()
 }
 
 pub(crate) fn scan_local_acp_binaries_in_dirs(dirs: &[std::path::PathBuf]) -> Vec<String> {
