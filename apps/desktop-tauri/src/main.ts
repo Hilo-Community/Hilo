@@ -268,14 +268,11 @@ function bootDesktopApp(host: HTMLElement): () => void {
         if (cancelled) stopListening();
         else stopListeningForDiagnostics = stopListening;
       });
-      // Apply keymap & enabled ACP choices live in place when first-run onboarding completes (0 remounts).
+      // Apply keymap choice live in place when first-run onboarding completes (0 remounts, 0 keychain prompts).
       void listen<string>(ONBOARDING_COMPLETED_EVENT, () => {
         const prefs = readOnboardingPreferences(document);
         if (prefs.completed) {
           desktop?.editorView.setKeymapPreset(prefs.keymap);
-          for (const agentId of prefs.enabledAgents) {
-            void invoke("agent_registry_open_command", { agentId }).catch(() => undefined);
-          }
         }
       }).then((stopListening) => {
         if (cancelled) stopListening();

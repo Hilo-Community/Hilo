@@ -45,11 +45,37 @@ pub(crate) fn mark_onboarding_completed(
 #[derive(Default)]
 pub(crate) struct OnboardingCardBounds(std::sync::Mutex<Option<(f64, f64, f64, f64)>>);
 
-/// Spawns the transparent, borderless full-screen first-run onboarding overlay window.
-pub(crate) fn spawn_onboarding_window(app: &AppHandle) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window("onboarding") {
+/// Spawns the main Hilo cockpit window (hidden until its first frame finishes loading).
+pub(crate) fn spawn_main_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("main") {
         let _ = existing.show();
+        let _ = existing.unminimize();
         let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Hilo")
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(1024.0, 680.0)
+        .resizable(true)
+        .visible(false)
+        .center();
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Spawns the transparent, borderless full-screen first-run onboarding overlay window.
+/// Stays hidden (`visible(false)`) until `onboarding_stage_ready_command` fires after a transparent paint,
+/// preventing any opaque window flash on launch.
+pub(crate) fn spawn_onboarding_window(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window("onboarding").is_some() {
         return Ok(());
     }
 
@@ -87,7 +113,7 @@ pub(crate) fn spawn_onboarding_window(app: &AppHandle) -> Result<(), String> {
     .shadow(false)
     .resizable(false)
     .always_on_top(true)
-    .visible(true)
+    .visible(false)
     .focused(true)
     .build()
     .map_err(|error| error.to_string())?;
@@ -135,6 +161,15 @@ pub(crate) fn spawn_onboarding_window(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn onboarding_stage_ready_command(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("onboarding") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn report_onboarding_card_bounds_command(
     bounds: State<'_, OnboardingCardBounds>,
     x: f64,
@@ -156,16 +191,11 @@ pub fn complete_first_run_onboarding_command(
     preferences_json: String,
 ) -> Result<(), String> {
     mark_onboarding_completed(&state.app_data_dir, &preferences_json)?;
+    // Start the first post-onboarding session clean so no stale pre-install workspace cache
+    // triggers unexpected OS folder permission, trust, or agent keychain dialogs on frame 1.
+    let _ = std::fs::remove_file(state.app_data_dir.join("workspace_session_cache.bin"));
+    spawn_main_window(&app)?;
     let _ = app.emit_to("main", ONBOARDING_COMPLETED_EVENT, &preferences_json);
-
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.unminimize();
-        let _ = main.set_focus();
-    }
-    if let Some(onboarding) = app.get_webview_window("onboarding") {
-        let _ = onboarding.destroy();
-    }
     Ok(())
 }
 

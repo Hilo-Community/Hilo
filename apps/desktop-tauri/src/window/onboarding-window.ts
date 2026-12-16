@@ -3,15 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 
 /**
  * Mounts the transparent, borderless macOS/OS-level First-Run Onboarding Stage (`?view=onboarding`).
- * - Detects installed ACP agents via `detect_local_acp_agents_command` and pre-enables them (`On`).
- * - Reports live card bounds (including after top-bar drag) to Rust so clicks outside the 840x530 card
- *   pass seamlessly through to the OS desktop.
+ * - Mounts 100% transparent (`deferAutoStart: true`), waits two animation frames so WebKit paints
+ *   a completely clear buffer, reveals the native window via `onboarding_stage_ready_command`
+ *   (preventing any opaque window flash), and starts Beat 0 choreography + audio immediately.
+ * - Detects installed ACP agents via `detect_local_acp_agents_command` without touching Keychain or TCC folders.
  * - On "Open Hilo", persists theme, keymap, and enabled ACP agents, plays the smooth 280ms exit fade,
- *   and reveals the already-warmed main Hilo window.
+ *   and spawns the clean main Hilo window.
  */
 export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => void {
   rootElement.replaceChildren();
   document.documentElement.dataset.transparentStage = "true";
+  document.documentElement.style.background = "transparent";
+  document.body.style.background = "transparent";
 
   const host = document.createElement("div");
   host.style.position = "fixed";
@@ -19,6 +22,7 @@ export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => v
   host.style.background = "transparent";
 
   let finishing = false;
+  let unmounted = false;
 
   const reportCardBounds = () => {
     const cardEl = stage.getOpenedCardElement();
@@ -35,6 +39,7 @@ export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => v
   };
 
   const stage = new HiloWelcomeStage({
+    deferAutoStart: true,
     onCardMoved: () => reportCardBounds(),
     onStateChange: () => requestAnimationFrame(reportCardBounds),
     onContinueSetup: () => {
@@ -52,9 +57,23 @@ export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => v
   stage.mount(host);
   rootElement.append(host);
 
+  // Wait 2 rAF ticks so WebKit commits a 100% transparent backing store BEFORE showing the NSWindow!
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (unmounted) return;
+      void invoke("onboarding_stage_ready_command")
+        .catch(() => undefined)
+        .finally(() => {
+          if (!unmounted) {
+            stage.replayAll();
+          }
+        });
+    });
+  });
+
   void invoke<string[]>("detect_local_acp_agents_command")
     .then((detectedIds) => {
-      if (Array.isArray(detectedIds)) {
+      if (!unmounted && Array.isArray(detectedIds)) {
         stage.setDetectedAcpAgents(detectedIds);
       }
     })
@@ -64,6 +83,7 @@ export function mountFirstRunOnboardingWindow(rootElement: HTMLElement): () => v
   window.addEventListener("resize", reportCardBounds);
 
   return () => {
+    unmounted = true;
     window.clearInterval(boundsPoll);
     window.removeEventListener("resize", reportCardBounds);
     delete document.documentElement.dataset.transparentStage;

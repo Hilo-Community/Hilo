@@ -485,10 +485,12 @@ export class HiloWelcomeStage {
   private readonly onContinueSetup: (() => void) | undefined;
   private readonly onStateChange: ((state: WelcomeLogoStageState) => void) | undefined;
   private readonly onCardMoved: (() => void) | undefined;
+  private readonly deferAutoStart: boolean;
 
   constructor(
     options: {
       detectedAcpAgents?: readonly string[];
+      deferAutoStart?: boolean;
       onStateChange?: (state: WelcomeLogoStageState) => void;
       onGetStarted?: () => void;
       onContinueSetup?: () => void;
@@ -498,6 +500,7 @@ export class HiloWelcomeStage {
     this.detectedAgents = readHostDetectedAcpAgents(options.detectedAcpAgents);
     // Every ACP detected on this computer is enabled (`Set`) by default!
     this.enabledAgents = new Set(this.detectedAgents);
+    this.deferAutoStart = options.deferAutoStart === true;
     this.onStateChange = options.onStateChange;
     this.onGetStarted = options.onGetStarted;
     this.onContinueSetup = options.onContinueSetup;
@@ -610,7 +613,17 @@ export class HiloWelcomeStage {
     }
 
     this.applyAttributes();
-    this.replayAll();
+    if (this.deferAutoStart) {
+      this.resetWelcomeCopy();
+      if (this.dimmerBottomEl) this.dimmerBottomEl.style.opacity = "0";
+      if (this.dimmerFullEl) this.dimmerFullEl.style.opacity = "0";
+      if (this.cardEl) this.cardEl.style.opacity = "0";
+      if (this.leftInnerCardEl) this.leftInnerCardEl.style.opacity = "0";
+      this.stageStartPerfMs = performance.now() + 60_000;
+      this.logoStartPerfMs = performance.now() + 70_000;
+    } else {
+      this.replayAll();
+    }
 
     const tick = (ts: number) => {
       this.updateChoreography(ts);
@@ -1472,7 +1485,17 @@ export class HiloWelcomeStage {
   setSpeed(speed: EdgeLightSpeed): void {
     this.speed = speed;
     this.applyAttributes();
-    this.replayAll();
+    if (this.deferAutoStart) {
+      this.resetWelcomeCopy();
+      if (this.dimmerBottomEl) this.dimmerBottomEl.style.opacity = "0";
+      if (this.dimmerFullEl) this.dimmerFullEl.style.opacity = "0";
+      if (this.cardEl) this.cardEl.style.opacity = "0";
+      if (this.leftInnerCardEl) this.leftInnerCardEl.style.opacity = "0";
+      this.stageStartPerfMs = performance.now() + 60_000;
+      this.logoStartPerfMs = performance.now() + 70_000;
+    } else {
+      this.replayAll();
+    }
     this.notify();
   }
 

@@ -183,30 +183,40 @@ pub(crate) fn scan_local_acp_binaries_in_dirs(dirs: &[std::path::PathBuf]) -> Ve
     found.into_iter().collect()
 }
 
-/// Detects ACP agents already installed in Hilo's registry or present as local CLI binaries.
+/// Detects ACP agents already installed in Hilo's registry or present as local CLI binaries,
+/// without touching OS Keychain or macOS TCC-protected folders (`Desktop`, `Documents`, `Downloads`).
 #[tauri::command]
 pub async fn detect_local_acp_agents_command(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut detected = std::collections::BTreeSet::new();
 
-        if let Ok(reg) = registry(&app.state::<DesktopAppState>()) {
-            if let Ok(listing) = reg.listing(false) {
-                for item in listing.installed {
-                    detected.insert(item.agent_id);
+        let installations_path = app
+            .state::<DesktopAppState>()
+            .app_data_dir
+            .join(REGISTRY_DIR)
+            .join("installations.json");
+        if let Ok(bytes) = std::fs::read(&installations_path) {
+            if let Ok(serde_json::Value::Array(items)) = serde_json::from_slice(&bytes) {
+                for item in items {
+                    if let Some(id) = item.get("agentId").and_then(|v| v.as_str()) {
+                        if !id.is_empty() {
+                            detected.insert(id.to_string());
+                        }
+                    }
                 }
             }
         }
 
-        let mut search_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
-
+        let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
         if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
             for rel in [
                 ".local/bin",
                 ".npm-global/bin",
                 ".opencode/bin",
                 ".cargo/bin",
+                ".bun/bin",
+                ".volta/bin",
+                "Library/pnpm",
                 "bin",
             ] {
                 search_dirs.push(home.join(rel));

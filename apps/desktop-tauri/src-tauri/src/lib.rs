@@ -32,17 +32,10 @@ pub fn run() {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
-                let needs_onboarding = webview
-                    .try_state::<DesktopAppState>()
-                    .is_some_and(|s| !commands::window::has_completed_onboarding(&s.app_data_dir));
-                if needs_onboarding {
-                    if let Err(error) = commands::window::spawn_onboarding_window(webview.app_handle())
-                    {
-                        tracing::warn!(%error, "Could not open onboarding stage; showing main window");
-                        let _ = webview.window().show();
-                    }
-                } else {
-                    let _ = webview.window().show();
+                let _ = webview.window().show();
+                let _ = webview.window().set_focus();
+                if let Some(onboarding) = webview.app_handle().get_webview_window("onboarding") {
+                    let _ = onboarding.destroy();
                 }
                 let app = webview.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -110,6 +103,17 @@ pub fn run() {
                     }
                 }
             });
+
+            let needs_onboarding =
+                !commands::window::has_completed_onboarding(&app.state::<DesktopAppState>().app_data_dir);
+            if needs_onboarding {
+                if let Err(error) = commands::window::spawn_onboarding_window(app.handle()) {
+                    tracing::warn!(%error, "Could not open onboarding window; falling back to main");
+                    commands::window::spawn_main_window(app.handle())?;
+                }
+            } else {
+                commands::window::spawn_main_window(app.handle())?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -190,6 +194,7 @@ pub fn run() {
             commands::trust::revoke_workspace_trust_command,
             commands::window::open_settings_window_command,
             commands::window::settings_ready_command,
+            commands::window::onboarding_stage_ready_command,
             commands::window::report_onboarding_card_bounds_command,
             commands::window::complete_first_run_onboarding_command,
             commands::window::report_unsaved_buffers_command,
