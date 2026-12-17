@@ -32,6 +32,6 @@
     "build": "tsc -b tsconfig.json && tailwindcss -i ./src/theme/tailwind.css -o ./dist/tailwind.css",
     "build:css": "tailwindcss -i ./src/theme/tailwind.css -o ./dist/tailwind.css",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run src --exclude src/cockpit/performance.test.ts && vitest run src/cockpit/performance.test.ts --maxWorkers=1 --no-file-parallelism"
+    "test": "vitest run tests --exclude tests/cockpit/performance.test.ts && vitest run tests/cockpit/performance.test.ts --maxWorkers=1 --no-file-parallelism"
   }
 }

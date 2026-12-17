@@ -1,5 +1,4 @@
-import type { AtomicStore } from "../state/atomic-store.js";
-import type { WorkspaceNavigationState } from "../state/workspace-navigation.js";
+import type { AtomicStore } from "./atomic-store.js";
 import type { DocumentBuffers } from "./documents.js";
 import type {
   ActivityState,
@@ -8,6 +7,7 @@ import type {
   SessionsState,
   SidebarState,
 } from "./types.js";
+import type { WorkspaceNavigationState } from "./workspace-navigation.js";
 
 /** What every group of store actions works on. */
 export interface StoreContext {

@@ -1,4 +1,4 @@
-import { AtomicStore } from "../state/atomic-store.js";
+import { AtomicStore } from "../stores/atomic-store.js";
 import { IncrementalMarkdownCache } from "../ui/stream-renderer.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import {
@@ -10,8 +10,8 @@ import {
   fitDetails,
   isWorktreePath,
   toolDetails,
-} from "./tool-details.js";
-import type { AgentTranscripts, Snapshot } from "./transcript.js";
+} from "./tools/tool-details.js";
+import type { AgentTranscripts, Snapshot } from "./transcript/transcript.js";
 
 export interface ProposedEdit {
   id: string;

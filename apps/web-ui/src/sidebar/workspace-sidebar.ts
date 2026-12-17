@@ -4,14 +4,14 @@ import {
   sessionStatusDot,
   sessionTitle,
 } from "../cockpit/panels/session-presentation.js";
-import type { AgentRegistryHost } from "../settings/agent-registry.js";
-import { type WorkGroup, listProjects } from "../state/workspace-navigation.js";
+import type { AgentRegistryHost } from "../settings/agents/agent-registry.js";
 import type {
   CockpitChatTab,
   CockpitFileTreeNode,
   CockpitStoreBundle,
   CreateChatOptions,
 } from "../stores/index.js";
+import { type WorkGroup, listProjects } from "../stores/workspace-navigation.js";
 import { attribute, button, reconcile, visibility } from "../ui/dom-utils.js";
 import { Toast } from "../ui/toast.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";

@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
+    <script>
+      if (window.location.search.includes("view=onboarding")) {
+        document.documentElement.dataset.transparentStage = "true";
+        document.documentElement.style.background = "transparent";
+        document.documentElement.style.backgroundColor = "transparent";
+      }
+    </script>
     <link rel="icon" type="image/png" href="/hilo.png" />
     <link rel="icon" type="image/png" href="/hilo-dark.png" media="(prefers-color-scheme: dark)" />
     <title>Hilo</title>

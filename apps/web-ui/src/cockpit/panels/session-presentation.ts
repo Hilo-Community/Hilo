@@ -1,4 +1,4 @@
-import { agentMark } from "../../settings/agent-marks.js";
+import { agentMark } from "../../settings/agents/agent-marks.js";
 import type { CockpitChatTab } from "../../stores/index.js";
 import { CODEX_ICON, TERMINAL_ICON } from "./panel-icons.js";
 

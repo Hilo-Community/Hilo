@@ -286,6 +286,9 @@ fn evaluate_and_register_terminal_proposals(
         state.judge.emit(JudgeEvent::ReviewReady {
             review: initial_summary,
         });
+        state.judge.emit(JudgeEvent::DiskFilesChanged {
+            paths: proposals.iter().map(|p| p.path.clone()).collect(),
+        });
     }
 
     let agent_id = 0;

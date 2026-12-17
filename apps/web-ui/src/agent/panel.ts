@@ -1,20 +1,20 @@
-import { SPINNER_ICON } from "../settings/agent-marks.js";
+import { SPINNER_ICON } from "../settings/agents/agent-marks.js";
 import { ChatComposer } from "../ui/chat-composer.js";
 import { ChatScroll } from "../ui/chat-scroll.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
-import { authChoiceCard, authenticationCards } from "./auth-panel.js";
-import type { FileChange } from "./changes-view.js";
-import { ConversationView } from "./conversation-view.js";
-import { classifyAcpError, deriveConnectionStatus } from "./diagnostics.js";
-import { formatDuration } from "./duration.js";
 import { AgentMessageQueue, type ChatNote } from "./message-queue.js";
-import { OptionBar } from "./option-bar.js";
-import { ConnectionDiagnosticView, RecoveryView } from "./recovery-view.js";
 import { AgentSessionConnection } from "./session-connection.js";
 import { type AgentHost, type AgentState, AgentStore } from "./store.js";
-import { TerminalLoginView } from "./terminal-login-view.js";
-import { isWorktreePath } from "./tool-details.js";
-import { TranscriptKeeper } from "./transcript-keeper.js";
+import { classifyAcpError, deriveConnectionStatus } from "./tools/diagnostics.js";
+import { isWorktreePath } from "./tools/tool-details.js";
+import { TranscriptKeeper } from "./transcript/transcript-keeper.js";
+import { authChoiceCard, authenticationCards } from "./views/auth-panel.js";
+import type { FileChange } from "./views/changes-view.js";
+import { ConversationView } from "./views/conversation-view.js";
+import { formatDuration } from "./views/duration.js";
+import { OptionBar } from "./views/option-bar.js";
+import { ConnectionDiagnosticView, RecoveryView } from "./views/recovery-view.js";
+import { TerminalLoginView } from "./views/terminal-login-view.js";
 
 export type { ChatNote } from "./message-queue.js";
 

@@ -1,11 +1,10 @@
 import type { ChatNote } from "../../agent/panel.js";
 import { type LayoutNode, panel, panelIds, reconcileLayout } from "../../layout/layout-tree.js";
-import { SPINNER_ICON } from "../../settings/agent-marks.js";
-import type { AgentRegistryHost, InstalledAgent } from "../../settings/agent-registry.js";
+import { SPINNER_ICON } from "../../settings/agents/agent-marks.js";
+import type { AgentRegistryHost, InstalledAgent } from "../../settings/agents/agent-registry.js";
 import { MORE_ICON, PLUS_ICON } from "../../sidebar/icons.js";
 import { SidebarMenu, type SidebarMenuAction } from "../../sidebar/sidebar-menu.js";
 import { sessionDisplayTitle } from "../../sidebar/sidebar-row.js";
-import { readStartupPreferences } from "../../state/startup-preferences.js";
 import {
   type CockpitChatMessage,
   type CockpitChatTab,
@@ -14,6 +13,7 @@ import {
   resolveGroupLayout,
   resolveGroupMaximized,
 } from "../../stores/index.js";
+import { readStartupPreferences } from "../../stores/preferences/startup-preferences.js";
 import { SETTINGS_ICON } from "../../theme/icons.js";
 import type { NativeChatHost } from "../../ui/chat-composer.js";
 import { ChatScroll } from "../../ui/chat-scroll.js";

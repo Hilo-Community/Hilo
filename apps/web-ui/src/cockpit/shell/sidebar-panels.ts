@@ -1,5 +1,5 @@
 import type { OnboardingModalController } from "../../onboarding/index.js";
-import type { AgentRegistryHost } from "../../settings/agent-registry.js";
+import type { AgentRegistryHost } from "../../settings/agents/agent-registry.js";
 import { WorkspaceSidebar } from "../../sidebar/workspace-sidebar.js";
 import type {
   CockpitAstSymbolItem,

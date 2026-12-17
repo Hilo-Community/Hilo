@@ -489,12 +489,9 @@ mod tests {
     use crate::commands::workspace::load_workspace;
     use crate::state::test_state;
 
-    const DISK_TEXT: &str =
-        "export function greet(): string {\n  return \"disk\";\n}\n\nexport function calc(x: number): number {\n  return x + 1;\n}\n";
-    const UNSAVED_ROPE_TEXT: &str =
-        "// unsaved user header\nexport function greet(): string {\n  return \"disk\";\n}\n\nexport function calc(x: number): number {\n  return x + 1;\n}\n";
-    const PROPOSED_NEW_TEXT: &str =
-        "// unsaved user header\nexport function greet(): string {\n  return \"disk\";\n}\n\nexport function calc(x: number): number {\n  return x * 2;\n}\n";
+    const DISK_TEXT: &str = "export function greet(): string {\n  return \"disk\";\n}\n\nexport function calc(x: number): number {\n  return x + 1;\n}\n";
+    const UNSAVED_ROPE_TEXT: &str = "// unsaved user header\nexport function greet(): string {\n  return \"disk\";\n}\n\nexport function calc(x: number): number {\n  return x + 1;\n}\n";
+    const PROPOSED_NEW_TEXT: &str = "// unsaved user header\nexport function greet(): string {\n  return \"disk\";\n}\n\nexport function calc(x: number): number {\n  return x * 2;\n}\n";
 
     #[test]
     fn lost_unsaved_rope_buffer_after_crash_triggers_stale_base_mismatch_in_desktop_host() {

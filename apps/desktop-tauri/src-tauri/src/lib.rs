@@ -27,11 +27,22 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(commands::window::SettingsWindow::default())
+        .manage(commands::window::OnboardingCardBounds::default())
         .on_page_load(|webview, payload| {
+            if webview.label() == "onboarding"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                let _ = webview.window().show();
+                let _ = webview.window().set_focus();
+            }
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
             {
                 let _ = webview.window().show();
+                let _ = webview.window().set_focus();
+                if let Some(onboarding) = webview.app_handle().get_webview_window("onboarding") {
+                    let _ = onboarding.destroy();
+                }
                 let app = webview.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = commands::window::prepare_settings(&app, None).await {
@@ -98,6 +109,17 @@ pub fn run() {
                     }
                 }
             });
+
+            let needs_onboarding =
+                !commands::window::has_completed_onboarding(&app.state::<DesktopAppState>().app_data_dir);
+            if needs_onboarding {
+                if let Err(error) = commands::window::spawn_onboarding_window(app.handle()) {
+                    tracing::warn!(%error, "Could not open onboarding window; falling back to main");
+                    commands::window::spawn_main_window(app.handle())?;
+                }
+            } else {
+                commands::window::spawn_main_window(app.handle())?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -138,6 +160,7 @@ pub fn run() {
             commands::agent_registry::agent_registry_install_command,
             commands::agent_registry::agent_registry_uninstall_command,
             commands::agent_registry::agent_registry_open_command,
+            commands::agent_registry::detect_local_acp_agents_command,
             commands::documents::open_document_binary_command,
             commands::documents::apply_binary_transaction_command,
             commands::documents::save_document_binary_command,
@@ -177,6 +200,9 @@ pub fn run() {
             commands::trust::revoke_workspace_trust_command,
             commands::window::open_settings_window_command,
             commands::window::settings_ready_command,
+            commands::window::onboarding_stage_ready_command,
+            commands::window::report_onboarding_card_bounds_command,
+            commands::window::complete_first_run_onboarding_command,
             commands::window::report_unsaved_buffers_command,
             commands::window::register_close_handler_command,
             commands::window::confirm_exit_command
@@ -191,6 +217,27 @@ pub fn run() {
                 // Durably flush any group-committed WAL entries before the process exits.
                 if let Ok(mut bridge) = state.bridge.lock() {
                     let _ = bridge.flush_journal();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            if let Some(onboarding) = handle.get_webview_window("onboarding") {
+                let _ = onboarding.show();
+                let _ = onboarding.unminimize();
+                let _ = onboarding.set_focus();
+            } else if let Some(main_win) = handle.get_webview_window("main") {
+                let _ = main_win.show();
+                let _ = main_win.unminimize();
+                let _ = main_win.set_focus();
+            } else {
+                let needs_onboarding = handle
+                    .try_state::<DesktopAppState>()
+                    .is_some_and(|s| !commands::window::has_completed_onboarding(&s.app_data_dir));
+                if needs_onboarding {
+                    let _ = commands::window::spawn_onboarding_window(handle);
+                } else {
+                    let _ = commands::window::spawn_main_window(handle);
                 }
             }
         }

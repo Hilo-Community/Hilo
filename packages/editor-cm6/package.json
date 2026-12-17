@@ -33,6 +33,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run src --exclude src/index.test.ts && vitest run src/index.test.ts --maxWorkers=1 --no-file-parallelism"
+    "test": "vitest run tests --exclude tests/index.test.ts && vitest run tests/index.test.ts --maxWorkers=1 --no-file-parallelism"
   }
 }

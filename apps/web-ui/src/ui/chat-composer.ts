@@ -1,5 +1,5 @@
 import { type PromptInput, createPromptInput } from "@hilo/editor-cm6";
-import { readAgentPreferences } from "../state/agent-preferences.js";
+import { readAgentPreferences } from "../stores/preferences/agent-preferences.js";
 import { UI_STRINGS } from "./ui-strings.js";
 
 const SVG =

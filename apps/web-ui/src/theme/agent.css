@@ -220,6 +220,22 @@
   font-size: 14px;
   line-height: 1.5;
 }
+.hilo-agent-composer .cm-scroller {
+  height: auto !important;
+  overflow-x: hidden !important;
+  scrollbar-width: none;
+}
+.hilo-agent-composer:not(.is-multiline) .cm-scroller {
+  overflow-y: hidden !important;
+}
+.hilo-agent-composer .cm-scroller::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.hilo-agent-composer .cm-content {
+  min-width: 0;
+}
 /* editor.css paints every .cm-editor with `!bg-main` inside @layer components, and an important
    declaration in a layer beats an unlayered one, so the override lives in the same layer with
    a more specific selector. */

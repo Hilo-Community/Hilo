@@ -20,6 +20,6 @@
     "icons": "node ../../scripts/generate-icons.mjs",
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run src"
+    "test": "vitest run tests"
   }
 }

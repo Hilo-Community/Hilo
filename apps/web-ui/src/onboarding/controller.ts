@@ -5,7 +5,7 @@ import {
   type HiloEditorView,
   type KeymapPresetId,
 } from "@hilo/editor-cm6";
-import { AtomicStore } from "../state/atomic-store.js";
+import { AtomicStore } from "../stores/atomic-store.js";
 import { UI_STRINGS } from "../ui/ui-strings.js";
 import {
   type ImportedEditorSettings,

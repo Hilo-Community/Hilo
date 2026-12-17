@@ -36,13 +36,48 @@ pnpm dev
 `pnpm dev` opens the desktop app. Use `pnpm dev:web` to work on the web UI in
 a browser.
 
-## Architecture
+## Architecture & Repository Layout
 
-[Tauri and Rust](./apps/desktop-tauri) provide the desktop shell and host.
-[CodeMirror 6](./packages/editor-cm6) powers the editor, and the
-[local context engine](./crates/context-engine) provides workspace search and
-code navigation. The [agent orchestrator](./crates/judge-orchestrator) manages
-agent sessions and authorizes tool calls.
+Every TypeScript package and Rust crate separates production code (`src/`) from automated test suites (`tests/`).
+
+```text
+apps/
+├── desktop-tauri/          # Native Tauri v2 desktop application
+│   ├── src/                # Frontend bootstrap (hosts/, window/, workspace/)
+│   ├── src-tauri/          # Rust IPC commands & desktop state
+│   └── tests/              # Desktop host & window unit tests
+└── web-ui/                 # Workspace UI (pure DOM + atomic stores)
+    ├── src/
+    │   ├── cockpit/        # Shell, grid panels, inspector & integrated terminal
+    │   ├── agent/          # Agent panel (views/, tools/, diff/, transcript/)
+    │   ├── judge/          # Change review diff & accept/reject controller
+    │   ├── stores/         # Atomic stores, session state & preferences/
+    │   ├── settings/       # Settings shell (agents/, panels/)
+    │   ├── explorer/       # Workspace file tree
+    │   ├── sidebar/        # Sessions & project navigation sidebar
+    │   ├── onboarding/     # IDE config & extension migration
+    │   ├── ui/             # Shared markdown, composer, scroll & virtualizer
+    │   └── theme/          # CSS tokens, component stylesheets & SVG icons
+    └── tests/              # UI, store, agent & performance test suites
+
+packages/
+├── editor-cm6/             # Isolated CodeMirror 6 editor (core/, bridge/, features/, theme/)
+└── protocol-types/         # Shared Rust <-> TypeScript IPC types (ts-rs)
+
+crates/
+├── host-core/              # Authoritative Rope buffers, WAL, Git checkpoints, LSP/DAP & PTY terminals
+├── judge-orchestrator/     # PolicyEngine, ACP sessions, task journal & Judge verification
+├── context-engine/         # SQLite FTS5, Tree-sitter indexing, secret scanner & local MCP server
+├── sandbox-runner/         # Fail-closed OS sandboxes (Seatbelt, bwrap/Landlock, AppContainer)
+├── sandbox-windows/        # Windows Job Object & AppContainer primitives
+├── hilo-netguard/          # Network policy proxy & Windows WFP service
+├── agent-registry/         # Verified ACP agent catalog, profiles & isolated homes
+├── agent-gateway/          # Cloud LLM provider adapters
+├── model-gateway/          # Local model adapters (Ollama, llama.cpp, OpenAI-compatible HTTP)
+├── local-acp-adapter/      # Local ACP bridge binary
+├── cloud-service/          # Multi-tenant SSE & static publish service
+└── path-util/              # Cross-platform canonical path utilities
+```
 
 ## License
 

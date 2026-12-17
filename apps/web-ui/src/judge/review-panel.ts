@@ -1,5 +1,5 @@
 import { HILO_STATE_VISUAL_TOKENS, type HiloStateVisualTokens } from "@hilo/editor-cm6";
-import { baseName } from "../agent/tool-presentation.js";
+import { baseName } from "../agent/tools/tool-presentation.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
 import { renderReviewDiff } from "./diff-view.js";
 import { JUDGE_STRINGS } from "./strings.js";

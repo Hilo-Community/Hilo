@@ -1,4 +1,4 @@
-import { SPINNER_ICON } from "../settings/agent-marks.js";
+import { SPINNER_ICON } from "../settings/agents/agent-marks.js";
 import { attribute, button, label, visibility } from "../ui/dom-utils.js";
 import { attachMarquee } from "../ui/marquee.js";
 import { textInput } from "../ui/text-input.js";

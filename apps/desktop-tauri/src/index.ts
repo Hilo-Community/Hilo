@@ -22,10 +22,11 @@ import {
   createCockpitStoreBundle,
   createInitialCockpitShellState,
   createInitialOnboardingState,
+  readOnboardingPreferences,
   restoreCachedSession,
 } from "@hilo/web-ui";
 
-import { collectNativeThreadMessages } from "./native-thread-history.js";
+import { collectNativeThreadMessages } from "./workspace/native-thread-history.js";
 
 export const WORKSPACE_SESSION_CACHE_FILENAME = "workspace_session_cache.bin";
 
@@ -186,8 +187,15 @@ export function lazyBootDesktopCockpit(
     ],
   });
 
+  const savedOnboarding =
+    typeof document !== "undefined" ? readOnboardingPreferences(document) : null;
+  if (savedOnboarding?.completed) {
+    editorView.setKeymapPreset(savedOnboarding.keymap);
+  }
+
   const onboardingController = new OnboardingModalController(editorView, {
     ...createInitialOnboardingState(),
+    ...(savedOnboarding?.completed ? { activeKeymapPreset: savedOnboarding.keymap } : {}),
     modalOpen: false,
   });
   if (options?.loadNativeMigrationReport) {

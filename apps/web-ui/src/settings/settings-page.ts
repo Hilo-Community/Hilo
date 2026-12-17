@@ -1,19 +1,22 @@
-import { browserStorage } from "../state/ui-preferences.js";
-import type { UiPreferences } from "../state/ui-preferences.js";
+import { browserStorage } from "../stores/preferences/ui-preferences.js";
+import type { UiPreferences } from "../stores/preferences/ui-preferences.js";
 import { type ThinScrollbar, attachThinScrollbar } from "../ui/thin-scrollbar.js";
-import { AgentRegistryPanel } from "./agent-registry-panel.js";
-import type { AgentRegistryHost } from "./agent-registry.js";
-import { AgentsPanel } from "./agents-panel.js";
-import { AppearancePanel } from "./appearance-panel.js";
-import { type CloudHost, CloudPanel } from "./cloud-panel.js";
-import { CodePanel } from "./code-panel.js";
+import { AgentRegistryPanel } from "./agents/agent-registry-panel.js";
+import type { AgentRegistryHost } from "./agents/agent-registry.js";
+import { AgentsPanel } from "./agents/agents-panel.js";
 import { textField } from "./controls.js";
-import { GeneralPanel } from "./general-panel.js";
-import { type InlineCompletionHost, InlineCompletionPanel } from "./inline-completion-panel.js";
+import { AppearancePanel } from "./panels/appearance-panel.js";
+import { type CloudHost, CloudPanel } from "./panels/cloud-panel.js";
+import { CodePanel } from "./panels/code-panel.js";
+import { GeneralPanel } from "./panels/general-panel.js";
+import {
+  type InlineCompletionHost,
+  InlineCompletionPanel,
+} from "./panels/inline-completion-panel.js";
+import { ShortcutsPanel } from "./panels/shortcuts-panel.js";
+import { SourceControlPanel } from "./panels/source-control-panel.js";
+import { TerminalPanel } from "./panels/terminal-panel.js";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./settings-content.js";
-import { ShortcutsPanel } from "./shortcuts-panel.js";
-import { SourceControlPanel } from "./source-control-panel.js";
-import { TerminalPanel } from "./terminal-panel.js";
 
 const SECTION_KEY = "hilo.settings.section.v1";
 

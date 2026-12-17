@@ -563,7 +563,7 @@ pub(super) fn runtime_with_key_reader(
             (credentials, network, Some(cred_provider))
         }
         AccountMode::ApiKey => {
-            return Err("Save a provider API key in Settings before starting this agent".into())
+            return Err("Save a provider API key in Settings before starting this agent".into());
         }
         AccountMode::Auto | AccountMode::Account
             if cfg!(target_os = "macos")
